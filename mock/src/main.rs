@@ -3,6 +3,7 @@
 
 mod board;
 mod draft;
+mod parts;
 mod plans;
 mod song;
 
@@ -13,7 +14,7 @@ use volund::view::sheet::DARK;
 
 /// ファイルの名前と、画面を作る関数
 type Plan = (&'static str, fn() -> Board);
-const PLANS: [Plan; 3] = [("a-timeline", plans::timeline), ("b-console", plans::console), ("c-wire", plans::wire)];
+const PLANS: [Plan; 4] = [("parts", parts::sheet), ("a-timeline", plans::timeline), ("b-console", plans::console), ("c-wire", plans::wire)];
 
 fn main() {
     let Some(folder) = std::env::args().nth(1) else {
@@ -26,6 +27,9 @@ fn main() {
             let folder = &folder;
             scope.spawn(move || {
                 for map in [false, true] {
+                    if map && name == "parts" {
+                        continue; // 全部が足す部品なので、見分ける枠は要らない
+                    }
                     let mut board = make();
                     board.map = map;
                     board.play(6.0);

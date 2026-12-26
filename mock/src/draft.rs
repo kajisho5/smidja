@@ -1,5 +1,6 @@
 //! 仮の絵。VOLUND にまだない部品を、VOLUND と同じ線・文字・濃さだけで描く
 
+use crate::parts;
 use crate::song::{self, Note, TRACKS};
 use volund::view::sheet::{FAINT, GROUND, HINT, INK, MARKS, NAME, PLAIN, SOFT, Sheet, Side, TITLE, UNIT, wide};
 use volund::view::{Area, Point, Type, at};
@@ -17,19 +18,6 @@ pub fn project(to: &mut Sheet) {
     to.text("Harbour light", at(68.0, 44.0), TITLE, INK, Side::Left);
     to.text("Saved 2 min ago", at(68.0, 64.0), UNIT, SOFT, Side::Left);
 }
-pub fn to_start(to: &mut Sheet, x: f32) {
-    to.line(at(x + 11.0, 38.0), at(x + 11.0, 58.0), 4.0, INK);
-    to.fill([at(x + 31.0, 37.0), at(x + 31.0, 59.0), at(x + 15.0, 48.0)], INK);
-}
-pub fn stop(to: &mut Sheet, x: f32) {
-    to.block(Area::of(x + 11.0, 38.0, 20.0, 20.0), INK);
-}
-pub fn cycle(to: &mut Sheet, x: f32) {
-    let (l, r, t, b) = (x + 8.0, x + 36.0, 40.0, 56.0);
-    to.path([at(l + 9.0, b), at(l, b), at(l, t), at(r, t), at(r, b), at(l + 18.0, b)], 2.4, INK);
-    to.fill([at(l + 20.0, b - 6.0), at(l + 20.0, b + 6.0), at(l + 11.0, b)], INK);
-    to.line(at(l, 68.0), at(r, 68.0), 4.0, INK);
-}
 pub fn clock(to: &mut Sheet, x: f32) {
     to.text("17.3.02", at(x, 50.0), CLOCK, INK, Side::Left);
     to.text("00:00:33.063", at(x + 1.0, 70.0), UNIT, SOFT, Side::Left);
@@ -37,11 +25,6 @@ pub fn clock(to: &mut Sheet, x: f32) {
 pub fn meter_and_key(to: &mut Sheet, x: f32) {
     to.text("4 / 4", at(x, 44.0), NAME, INK, Side::Left);
     to.text("D minor", at(x, 64.0), UNIT, SOFT, Side::Left);
-}
-pub fn metronome(to: &mut Sheet, x: f32) {
-    to.path([at(x + 14.0, 36.0), at(x + 26.0, 36.0), at(x + 33.0, 60.0), at(x + 7.0, 60.0), at(x + 14.0, 36.0)], 2.0, INK);
-    to.line(at(x + 20.0, 56.0), at(x + 32.0, 34.0), 2.4, INK);
-    to.line(at(x + 6.0, 68.0), at(x + 34.0, 68.0), 4.0, INK);
 }
 pub fn load(to: &mut Sheet, x: f32) {
     for (i, (name, value, share)) in [("CPU", "23%", 0.23), ("Disk", "8%", 0.08), ("Delay", "5.3 ms", 0.3)].into_iter().enumerate() {
@@ -120,13 +103,21 @@ pub struct Clip {
     pub end: f32,
     pub chosen: bool,
     pub muted: bool,
+    /// 始めと終わりのフェード（小節）
+    pub fades: [f32; 2],
+    /// くり返す回数。0 ならくり返さない
+    pub turns: usize,
 }
 
 pub fn clip(to: &mut Sheet, time: &Time, clip: &Clip, y0: f32, y1: f32) {
     let area = Area { x0: time.x(clip.from) + 1.0, y0, x1: time.x(clip.end) - 1.0, y1 };
     to.within(Area { x0: area.x0.max(time.area.x0), x1: area.x1.min(time.area.x1), ..area }, |to| {
-        to.faded(if clip.muted { 0.35 } else { 1.0 }, |to| {
-            to.block(area, INK.times(if clip.chosen { 0.13 } else { 0.07 }));
+        {
+            if clip.muted {
+                to.frame(area, 1.0, HINT.times(1.6));
+            } else {
+                to.block(area, INK.times(if clip.chosen { 0.13 } else { 0.07 }));
+            }
             let top = y0 + 19.0;
             let start = area.x0.max(time.area.x0);
             to.text(clip.name, at(start + 7.0, y0 + 14.0), MARKS, if clip.chosen { INK } else { SOFT }, Side::Left);
@@ -137,8 +128,10 @@ pub fn clip(to: &mut Sheet, time: &Time, clip: &Clip, y0: f32, y1: f32) {
                     for i in 0..((area.x1 - start) / step) as usize {
                         let x = start + 1.5 + i as f32 * step;
                         let bar = time.from + (x - time.area.x0) / (time.area.x1 - time.area.x0) * time.bars;
-                        let high = 0.8 + half * song::height(clip.track, bar);
-                        to.line(at(x, mid - high), at(x, mid + high), 1.7, INK.times(0.88));
+                        let fade = ((bar - clip.from) / clip.fades[0].max(0.001)).min((clip.end - bar) / clip.fades[1].max(0.001)).clamp(0.0, 1.0);
+                        let high = 0.8 + half * fade * song::height(clip.track, bar);
+                        let (thick, shade) = if clip.muted { (0.7, FAINT) } else { (1.7, INK.times(0.88)) };
+                        to.line(at(x, mid - high), at(x, mid + high), thick, shade);
                     }
                 }
                 Kind::Notes => {
@@ -147,27 +140,38 @@ pub fn clip(to: &mut Sheet, time: &Time, clip: &Clip, y0: f32, y1: f32) {
                     let high = notes.iter().map(|n| n.pitch).max().unwrap_or(1) as f32;
                     for Note { pitch, from, long, power } in notes {
                         let y = y1 - 7.0 - (pitch as f32 - low) / (high - low).max(1.0) * (y1 - top - 11.0);
-                        to.line(at(time.x(clip.from + from / 16.0) + 0.5, y), at(time.x(clip.from + (from + long) / 16.0), y), 3.0, INK.times(0.4 + 0.6 * power));
+                        to.line(at(time.x(clip.from + from / 16.0) + 0.5, y), at(time.x(clip.from + (from + long) / 16.0), y), if clip.muted { 0.9 } else { 3.0 }, if clip.muted { FAINT } else { INK.times(0.4 + 0.6 * power) });
                     }
                 }
+            }
+            for (at_start, long) in [(true, clip.fades[0]), (false, clip.fades[1])].into_iter().filter(|(_, long)| *long > 0.0) {
+                let (edge, inner) = if at_start { (area.x0, time.x(clip.from + long)) } else { (area.x1, time.x(clip.end - long)) };
+                to.line(at(edge, y1), at(inner, y0 + 24.0), 2.0, INK);
+                to.dot(at(inner, y0 + 24.0), 5.0, INK);
+                to.dot(at(inner, y0 + 24.0), 2.4, GROUND);
+            }
+            for turn in 1..clip.turns {
+                let x = time.x(clip.from + (clip.end - clip.from) * turn as f32 / clip.turns as f32);
+                to.fill([at(x - 6.0, y0), at(x + 6.0, y0), at(x, y0 + 7.0)], GROUND);
+                to.fill([at(x - 6.0, y1), at(x + 6.0, y1), at(x, y1 - 7.0)], GROUND);
+                to.line(at(x, y0 + 7.0), at(x, y1 - 7.0), 1.0, FAINT);
             }
             if clip.chosen {
                 to.frame(area, 2.0, INK);
             }
-        });
+        }
     });
 }
 
 /// トラックの見出し。M・S・R は VOLUND の部品を上に重ねる
-pub fn header(to: &mut Sheet, track: usize, y: f32, level: f32, db: &str, chosen: bool) {
+pub fn header(to: &mut Sheet, track: usize, y: f32, (level, sound): (f32, [f32; 2]), db: &str, chosen: bool) {
     if chosen {
         to.block(Area::of(0.0, y, 5.0, 84.0), INK);
     }
     to.text(&(track + 1).to_string(), at(18.0, y + 30.0), UNIT, SOFT, Side::Left);
     to.text(TRACKS[track], at(40.0, y + 30.0), TITLE, INK, Side::Left);
     to.text(db, at(172.0, y + 30.0), MARKS, SOFT, Side::Right);
-    to.line(at(40.0, y + 54.0), at(172.0, y + 54.0), THIN, FAINT);
-    to.line(at(40.0, y + 54.0), at(40.0 + 132.0 * level, y + 54.0), 5.0, INK);
+    parts::live(to, 40.0, y + 55.0, 132.0, level, sound);
 }
 
 /// 点をつないだ、動きの線

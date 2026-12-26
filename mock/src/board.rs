@@ -35,6 +35,8 @@ pub struct Board {
     real: Vec<Real>,
     draft: Vec<Draft>,
     pub map: bool,
+    /// 0 なら `SIZE`
+    pub size: (f32, f32),
 }
 
 impl Board {
@@ -131,7 +133,7 @@ impl Board {
 
 impl Piece for Board {
     fn size(&self) -> (f32, f32) {
-        SIZE
+        if self.size.0 > 0.0 { self.size } else { SIZE }
     }
     fn draw(&self, to: &mut Sheet) {
         to.faded(if self.map { 0.3 } else { 1.0 }, |to| {

@@ -2,6 +2,7 @@
 
 use crate::board::Board;
 use crate::draft::{self, Clip, Kind, Roll, Time};
+use crate::parts::{self, Sign};
 use crate::song::{self, KEYS, TRACKS, VOICE};
 use volund::view::gait;
 use volund::view::gauge;
@@ -17,7 +18,7 @@ const H: f32 = 1080.0;
 const SECTIONS: &[(&str, f32, f32)] = &[("Intro", 1.0, 9.0), ("Verse", 9.0, 17.0), ("Chorus", 17.0, 33.0), ("Bridge", 33.0, 37.0), ("Chorus", 37.0, 49.0)];
 
 fn clips() -> Vec<Clip> {
-    let clip = |track, kind, name, from, end| Clip { track, kind, name, from, end, chosen: false, muted: false };
+    let clip = |track, kind, name, from, end| Clip { track, kind, name, from, end, chosen: false, muted: false, fades: [0.0; 2], turns: 0 };
     use Kind::{Notes, Sound};
     vec![
         clip(0, Sound, "Kick 01", 5.0, 17.0),
@@ -51,17 +52,15 @@ fn top(b: &mut Board, page: usize) {
     b.draft("", Area::of(0.0, 0.0, W, TOP), |to| draft::wall(to, at(0.0, TOP - 0.5), at(W, TOP - 0.5)));
     b.cropped("Menu", 12.0, 28.0, Area::of(56.0, 22.0, 48.0, 40.0));
     b.draft("J1", Area::of(62.0, 24.0, 148.0, 50.0), draft::project);
-    b.draft("P1", Area::of(236.0, 24.0, 84.0, 50.0), |to| {
-        draft::to_start(to, 236.0);
-        draft::stop(to, 278.0);
+    b.draft("P1 P2", Area::of(232.0, 24.0, 280.0, 48.0), |to| {
+        for (i, (sign, on)) in [(Sign::Start, false), (Sign::Stop, false), (Sign::Play, true), (Sign::Record, false), (Sign::Cycle, true)].into_iter().enumerate() {
+            parts::key(to, Area::of(236.0 + 55.0 * i as f32, 26.0, 50.0, 44.0), sign, on);
+        }
     });
-    b.cropped("Play", 324.0, 18.0, Area::of(50.0, 20.0, 60.0, 60.0)).key(Key::Enter, 1);
-    b.cropped("Record", 388.0, 18.0, Area::of(50.0, 14.0, 60.0, 60.0));
-    b.draft("P2", Area::of(456.0, 24.0, 46.0, 50.0), |to| draft::cycle(to, 457.0));
     b.draft("P3", Area::of(526.0, 16.0, 142.0, 62.0), |to| draft::clock(to, 534.0));
     b.cropped("Counter", 678.0, 4.0, Area::of(12.0, 0.0, 136.0, 84.0));
     b.draft("P4", Area::of(828.0, 24.0, 68.0, 50.0), |to| draft::meter_and_key(to, 838.0));
-    b.draft("P5", Area::of(906.0, 24.0, 44.0, 50.0), |to| draft::metronome(to, 907.0));
+    b.draft("P5", Area::of(906.0, 24.0, 44.0, 50.0), |to| parts::key(to, Area::of(906.0, 26.0, 44.0, 44.0), Sign::Click, true));
     b.cropped("Undo", 970.0, 14.0, Area::of(24.0, 78.0, 112.0, 40.0));
     b.tabs(gait::GATHER, &["Arrange", "Mix", "Shape"], 1150.0, 30.0, 270.0, page);
     b.part("Ladder", 1488.0, 6.0);
@@ -113,10 +112,11 @@ pub fn timeline() -> Board {
     b.draft("T2", Area { x0: time.x(NOW) - 8.0, x1: time.x(NOW) + 8.0, ..time.area }, move |to| time.head(to, NOW));
 
     // トラックの見出し
-    let levels = [(0.74, "−1.5 dB"), (0.66, "−3.2 dB"), (0.4, "−12.0 dB"), (0.7, "−2.8 dB"), (0.55, "−7.8 dB"), (0.82, "−2.3 dB"), (0.0, "−16.8 dB")];
+    let levels = [(0.74, "−1.5 dB"), (0.66, "−3.2 dB"), (0.4, "−12.0 dB"), (0.7, "−2.8 dB"), (0.55, "−7.8 dB"), (0.82, "−2.3 dB"), (0.36, "−16.8 dB")];
     b.draft("K1", Area { x0: 0.0, y0: FIRST, x1: LEFT, y1: DOCK }, move |to| {
         for (track, (level, db)) in levels.into_iter().enumerate() {
-            draft::header(to, track, row(track), level, db, track == VOICE);
+            let sound = [[0.8, 0.72], [0.5, 0.46], [0.6, 0.66], [0.75, 0.75], [0.7, 0.62], [0.86, 0.8], [0.0, 0.0]][track];
+            draft::header(to, track, row(track), (level, sound), db, track == VOICE);
         }
         to.text("Volume", at(40.0, lane + 30.0), NAME, INK, Side::Left);
         to.text("−2.3 dB", at(172.0, lane + 30.0), MARKS, SOFT, Side::Right);
@@ -195,19 +195,20 @@ pub fn console() -> Board {
         knob: (&'static str, i32),
         other: (&'static str, i32),
         pan: i32,
-        down: usize,
+        volume: f32,
+        sound: Option<[f32; 2]>,
         goal: &'static str,
     }
     let strips = [
-        Strip { name: "Kick", inserts: &["Gate", "EQ"], sends: [0.0, 0.1], knob: ("Ring", 0), other: ("Threshold", -6), pan: 0, down: 6, goal: "Drums" },
-        Strip { name: "Snare", inserts: &["EQ", "Comp"], sends: [0.45, 0.2], knob: ("Ring", 12), other: ("Threshold", 4), pan: 4, down: 10, goal: "Drums" },
-        Strip { name: "Hats", inserts: &["EQ"], sends: [0.3, 0.0], knob: ("Hand", 0), other: ("Swell", -10), pan: -22, down: 24, goal: "Drums" },
-        Strip { name: "Bass", inserts: &["Comp", "Tape"], sends: [0.0, 0.0], knob: ("Coil", -12), other: ("Threshold", -14), pan: 0, down: 9, goal: "Master" },
-        Strip { name: "Keys", inserts: &["Synth", "EQ", "Room"], sends: [0.6, 0.35], knob: ("Coil", 8), other: ("Swell", 20), pan: 18, down: 18, goal: "Master" },
-        Strip { name: "Voice", inserts: &["EQ", "Comp", "Tape"], sends: [0.5, 0.65], knob: ("Ring", -14), other: ("Threshold", 0), pan: 0, down: 8, goal: "Master" },
-        Strip { name: "Room", inserts: &["EQ"], sends: [0.0, 0.0], knob: ("Hand", 20), other: ("Swell", 8), pan: 0, down: 30, goal: "Drums" },
-        Strip { name: "Drums", inserts: &["Comp", "Tape"], sends: [0.15, 0.0], knob: ("Notch", 0), other: ("Threshold", 8), pan: 0, down: 5, goal: "Master" },
-        Strip { name: "Space", inserts: &["Room"], sends: [0.0, 0.0], knob: ("Centre", 0), other: ("Swell", 30), pan: 0, down: 21, goal: "Master" },
+        Strip { name: "Kick", inserts: &["Gate", "EQ"], sends: [0.0, 0.1], knob: ("Ring", 0), other: ("Threshold", -6), pan: 0, volume: -1.5, sound: Some([-8.0, -9.0]), goal: "Drums" },
+        Strip { name: "Snare", inserts: &["EQ", "Comp"], sends: [0.45, 0.2], knob: ("Ring", 12), other: ("Threshold", 4), pan: 4, volume: -3.2, sound: Some([-10.0, -11.0]), goal: "Drums" },
+        Strip { name: "Hats", inserts: &["EQ"], sends: [0.3, 0.0], knob: ("Hand", 0), other: ("Swell", -10), pan: -22, volume: -12.0, sound: Some([-16.0, -17.0]), goal: "Drums" },
+        Strip { name: "Bass", inserts: &["Comp", "Tape"], sends: [0.0, 0.0], knob: ("Coil", -12), other: ("Threshold", -14), pan: 0, volume: -2.8, sound: Some([-9.0, -9.0]), goal: "Master" },
+        Strip { name: "Keys", inserts: &["Synth", "EQ", "Room"], sends: [0.6, 0.35], knob: ("Coil", 8), other: ("Swell", 20), pan: 18, volume: -7.8, sound: Some([-13.0, -12.0]), goal: "Master" },
+        Strip { name: "Voice", inserts: &["EQ", "Comp", "Tape"], sends: [0.5, 0.65], knob: ("Ring", -14), other: ("Threshold", 0), pan: 0, volume: -2.3, sound: Some([-6.0, -7.0]), goal: "Master" },
+        Strip { name: "Room", inserts: &["EQ"], sends: [0.0, 0.0], knob: ("Hand", 20), other: ("Swell", 8), pan: 0, volume: -16.8, sound: None, goal: "Drums" },
+        Strip { name: "Drums", inserts: &["Comp", "Tape"], sends: [0.15, 0.0], knob: ("Notch", 0), other: ("Threshold", 8), pan: 0, volume: -1.2, sound: Some([-5.0, -6.0]), goal: "Master" },
+        Strip { name: "Space", inserts: &["Room"], sends: [0.0, 0.0], knob: ("Centre", 0), other: ("Swell", 30), pan: 0, volume: -9.9, sound: Some([-19.0, -18.0]), goal: "Master" },
     ];
     let (slots, first, second, pan, fader, keys, route) = (SONG + 40.0, SONG + 166.0, SONG + 316.0, SONG + 466.0, SONG + 550.0, SONG + 742.0, SONG + 810.0);
     for (i, strip) in strips.into_iter().enumerate() {
@@ -228,9 +229,10 @@ pub fn console() -> Board {
             b.part(name, x, y).hears(voice).key(if turns < 0 { Key::Left } else { Key::Right }, turns.unsigned_abs() as usize);
         }
         b.part("String", x, pan).key(if strip.pan < 0 { Key::Left } else { Key::Right }, strip.pan.unsigned_abs() as usize);
-        b.cropped("Fader", x + 6.0, fader, Area::of(40.0, 0.0, 84.0, 190.0)).key(Key::Down, strip.down);
-        b.cropped("Peak", x + 106.0, fader - 4.0, Area::of(46.0, 10.0, 38.0, 152.0)).hears(voice);
-        b.draft(if i == 0 { "M2" } else { "" }, Area::of(x, fader - 6.0, COLUMN, 194.0), |_| {});
+        b.draft(if i == 0 { "M2" } else { "" }, Area::of(x, fader - 10.0, COLUMN, 194.0), move |to| {
+            parts::level(to, x + 14.0, fader, 146.0, strip.volume, strip.sound);
+            to.text(&format!("{:.1} dB", strip.volume).replace('-', "−"), at(x + 14.0, fader + 174.0), UNIT, INK, Side::Left);
+        });
         b.cropped("Mute, solo, arm", x + 14.0, keys, Area::of(14.0, 20.0, 132.0, 44.0));
         match i {
             VOICE => b.key(Key::Char('r'), 1),
