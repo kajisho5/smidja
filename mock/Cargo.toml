@@ -1,0 +1,10 @@
+[package]
+name = "smidja-mock"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+volund = { git = "https://github.com/kajisho5/volund", rev = "afdc4ca5699f507e753d9b36fca50eb5db9c49af" }
+png = "0.18"
