@@ -1,4 +1,4 @@
-//! Standard MIDI file interchange for note tracks on one constant tempo grid.
+//! Standard MIDI file interchange for note tracks on a shared tempo map.
 use super::*;
 use crate::project;
 use midly::{
@@ -25,7 +25,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
     };
     let res = u64::from(res.as_int());
     ensure!(res != 0, "zero MIDI resolution");
-    let mut tempo = None;
+    let mut tempos = BTreeMap::new();
     let mut meter = None;
     let mut parts = vec![];
     let mut total = 0;
@@ -47,9 +47,17 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
             ensure!(events <= 200000, "MIDI event limit");
             time += u64::from(ev.delta.as_int());
             at = ((time * PPQ as u64 + res / 2) / res) as usize;
-            ensure!(at <= 2_000 * PPQ, "MIDI too long");
+            ensure!(at <= 6_000 * PPQ, "MIDI too long");
             match ev.kind {
-                Kind::Meta(Meta::Tempo(v)) => constant(&mut tempo, v.as_int(), time, 500000)?,
+                Kind::Meta(Meta::Tempo(v)) => {
+                    let micros = v.as_int();
+                    ensure!(micros > 0, "zero MIDI tempo");
+                    let bpm = u16::try_from((60_000_000 + micros / 2) / micros)?;
+                    ensure!(
+                        tempos.insert(at, bpm).is_none_or(|old| old == bpm),
+                        "conflicting tempo events"
+                    );
+                }
                 Kind::Meta(Meta::TimeSignature(a, b, _, _)) => {
                     constant(&mut meter, (a, b), time, (4, 2))?
                 }
@@ -118,15 +126,21 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
         }
     }
     ensure!(!parts.is_empty(), "No MIDI parts");
-    let micros = tempo.unwrap_or(500000);
-    ensure!(micros > 0, "zero MIDI tempo");
     let (beats, pow) = meter.unwrap_or((4, 2));
-    let grid = Grid {
-        bpm: ((60000000 + micros / 2) / micros).try_into()?,
+    let mut grid = Grid {
+        bpm: tempos.remove(&0).unwrap_or(120),
+        changes: Default::default(),
         beats,
         unit: 1u8.checked_shl(pow as u32).context("invalid meter")?,
         snap: 2,
     };
+    let mut prior = grid.bpm;
+    for (tick, bpm) in tempos {
+        if bpm != prior {
+            grid.set(tick, Some(bpm))?;
+            prior = bpm;
+        }
+    }
     grid.validate()?;
     Ok((grid, parts))
 }
@@ -154,8 +168,17 @@ pub fn write(m: &Mix, path: &Path) -> Result<()> {
             0,
             Kind::Meta(Meta::TimeSignature(g.beats, g.unit.ilog2() as u8, 24, 8)),
         ),
-        event(0, Kind::Meta(Meta::EndOfTrack)),
     ]);
+    let mut last = 0;
+    for p in g.changes.points() {
+        let bpm = p.bpm as u32;
+        smf.tracks[0].push(event(
+            p.tick as usize - last,
+            Kind::Meta(Meta::Tempo(((60_000_000 + bpm / 2) / bpm).into())),
+        ));
+        last = p.tick as usize;
+    }
+    smf.tracks[0].push(event(0, Kind::Meta(Meta::EndOfTrack)));
     let mut total = 0;
     let mut control_count = 0;
     for n in &m.nodes {

@@ -30,6 +30,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja disk WAV_OR_TAKE_DIR [TRUSTED.clap ...]   (desktop)
   smidja disk-snapshot WAV_OR_TAKE_DIR OUT.png   (desktop)
   smidja record PIPEWIRE_TARGET TAKE_DIR FRAMES
+  smidja latency-auto    (desktop, connect output to input first)
   smidja calibration-pulse OUT.wav
   smidja calibrate REFERENCE.wav RETURN_TAKE PROFILE.json
   smidja align-recording TAKE_DIR PROFILE.json NEW_TAKE_DIR
@@ -37,7 +38,11 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
-  smidja session NEW.json INPUT.wav|INPUT.mid [MORE ...]
+  smidja session-disk NEW.json WAV_OR_TAKE_DIR ...
+  smidja session NEW.json INPUT.wav|INPUT.mid|INPUT.musicxml|INPUT.mxl [MORE ...]
+  smidja midi-overdub MIX.json COPY.json NODE INPUT.mid
+  smidja mix-tempo MIX.json COPY.json TICK BPM|remove
+  smidja musicxml-import INPUT.musicxml|INPUT.mxl NEW.json
   smidja midi-inputs  (desktop)
   smidja midi-edit MIX.json COPY.json NODE pedal|bend TICK CHANNEL VALUE | remove-control INDEX
   smidja midi-new NEW.json NAME
@@ -81,6 +86,8 @@ fn main() -> Result<()> {
         #[cfg(not(feature = "desktop"))]
         [] => println!("{HELP}"),
         ["--help"] | ["help"] => println!("{HELP}"),
+        #[cfg(feature = "desktop")]
+        ["latency-auto"] => desktop::latency::calibrate()?,
         ["calibration-pulse", out] => record::alignment::pulse(Path::new(out))?,
         ["calibrate", reference, recorded, out] => {
             record::alignment::calibrate(Path::new(reference), Path::new(recorded), Path::new(out))?
@@ -170,6 +177,10 @@ fn main() -> Result<()> {
         ["snapshot", path, view, out, plugins @ ..] => {
             let path = Path::new(path);
             let m = mix::Mix::read(path)?;
+            if m.on_disk() {
+                ensure!(*view == "Timeline", "disk sessions have a Timeline view");
+                return desktop::stream::tracks::snapshot(path, &m, Path::new(out));
+            }
             let player = playback::Player::new(&m, m.render(path, plugins)?);
             desktop::snapshot(path, &m, &player, view, Path::new(out))?;
         }
@@ -211,6 +222,32 @@ fn main() -> Result<()> {
                 println!("{}", device.display());
             }
         }
+        ["midi-overdub", src, dest, id, file] => {
+            let path = Path::new(src);
+            let m = mix::Mix::read(path)?;
+            let mut next = m.clone();
+            next.overdub_file(id, Path::new(file))?;
+            m.save_copy(path, Path::new(dest), &next)?;
+        }
+        ["mix-tempo", src, dest, t, bpm] => {
+            let path = Path::new(src);
+            let m = mix::Mix::read(path)?;
+            let mut next = m.clone();
+            next.grid.set(
+                t.parse()?,
+                if *bpm == "remove" {
+                    None
+                } else {
+                    Some(bpm.parse()?)
+                },
+            )?;
+            m.save_copy(path, Path::new(dest), &next)?;
+        }
+        ["musicxml-import", score, dest] => {
+            let mut m = mix::Mix::empty();
+            m.import_midi(Path::new(score))?;
+            m.publish_new(Path::new(dest))?;
+        }
         ["midi-new", dest, id] => {
             let mut m = mix::Mix::empty();
             m.grid.snap = 2;
@@ -234,6 +271,9 @@ fn main() -> Result<()> {
         }
         ["midi-export", src, dest] => {
             mix::Mix::read(Path::new(src))?.write_midi(Path::new(dest))?
+        }
+        ["session-disk", path, files @ ..] => {
+            mix::Mix::disk_session(Path::new(path), files)?;
         }
         ["session", path, files @ ..] => {
             mix::Mix::from_files(Path::new(path), files)?;
@@ -261,13 +301,18 @@ fn main() -> Result<()> {
                 beats: beats.parse()?,
                 unit: unit.parse()?,
                 snap: snap.parse()?,
+                changes: base.grid.changes,
             };
             base.save_copy(path, Path::new(dest), &next)?;
         }
         ["mix-new", path, names @ ..] => mix::Mix::create(Path::new(path), names)?,
         ["mix", path, out, plugins @ ..] => {
             let path = Path::new(path);
-            let result = mix::Mix::read(path)?.render(path, plugins)?;
+            let m = mix::Mix::read(path)?;
+            if m.on_disk() {
+                return m.disk_export(path, Path::new(out));
+            }
+            let result = m.render(path, plugins)?;
             project::publish(Path::new(out), false, |f| audio::encode(f, &result.master))?;
             println!(
                 "{} stems, {} frames",

@@ -3,6 +3,7 @@ pub mod arrange;
 #[cfg(feature = "desktop")]
 pub mod graph;
 pub mod grid;
+pub mod multitrack;
 use crate::{
     audio::{self, Frame},
     host,
@@ -250,7 +251,7 @@ impl Mix {
     // A fixed summation order makes display reordering inaudible.
     fn plan(&self, path: &Path) -> Result<(Vec<&Node>, Inputs<'_>)> {
         ensure!(
-            self.version == 1 && (1..=64).contains(&self.nodes.len()),
+            matches!(self.version, 1 | 2) && (1..=64).contains(&self.nodes.len()),
             "invalid mix version or size"
         );
         self.grid.validate()?;
@@ -260,6 +261,36 @@ impl Mix {
             folder(path, &n.id)?;
             level(n.level)?;
             n.arrangement.check(matches!(n.source, Source::Bus))?;
+            if self.on_disk() {
+                ensure!(
+                    matches!(n.source, Source::Audio { .. })
+                        && n.insert.is_none()
+                        && n.after.is_empty()
+                        && n.sidechain.is_none()
+                        && n.output.as_deref() == Some("master")
+                        && n.sends.is_empty()
+                        && n.trim.is_empty()
+                        && !n.bypass_original,
+                    "disk sessions require plain audio routed to master"
+                );
+            }
+            let limit = if self.on_disk() {
+                multitrack::LIMIT
+            } else {
+                audio::MAX_FRAMES
+            };
+            if let Some(clips) = &n.arrangement.clips {
+                let length = match n.source {
+                    Source::Audio { frames, .. } => frames,
+                    _ => limit,
+                };
+                ensure!(
+                    clips
+                        .iter()
+                        .all(|c| c.end() <= limit && c.offset + c.frames <= length),
+                    "clip exceeds source or timeline"
+                );
+            }
             crate::automation::validate(&n.trim, 0., 4.)?;
             ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
             ensure!(
@@ -282,10 +313,9 @@ impl Mix {
                     ensure!(n.arrangement.clips.is_none(), "MIDI uses notes");
                     p.validate(self.grid)?;
                 }
-                Source::Audio { frames, .. } => ensure!(
-                    (1..=audio::MAX_FRAMES).contains(&frames),
-                    "invalid audio length"
-                ),
+                Source::Audio { frames, .. } => {
+                    ensure!((1..=limit).contains(&frames), "invalid audio length")
+                }
                 Source::Track { start, .. } => ensure!(start < audio::MAX_FRAMES, "invalid offset"),
             }
         }
@@ -330,6 +360,7 @@ impl Mix {
         Ok((order, inputs))
     }
     pub fn render(&self, path: &Path, plugins: &[&str]) -> Result<Render> {
+        ensure!(!self.on_disk(), "use the streaming mixer for disk sessions");
         let (order, inputs) = self.plan(path)?;
         let mut binaries = BTreeMap::new();
         for path in plugins.iter().map(Path::new) {

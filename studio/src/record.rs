@@ -161,7 +161,7 @@ fn input_device(target: &str, frames: usize, latency: usize) -> Result<std::proc
 pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
     ensure!(
         (1..=MAX_FRAMES).contains(&frames),
-        "recording must be between one frame and five minutes"
+        "recording must be between one frame and fifteen minutes"
     );
     validate_target(target)?;
     ensure!(!out.try_exists()?, "choose a new take folder");

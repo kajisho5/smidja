@@ -14,7 +14,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 const MANIFEST: &str = "song.json";
-pub const MAX_WAV: u64 = 128 * 1024 * 1024;
+pub const MAX_WAV: u64 = 384 * 1024 * 1024;
 const MAX_HISTORY: usize = 512;
 
 pub fn hash(data: &[u8]) -> String {

@@ -1,5 +1,6 @@
 //! SDL owns a short queue. Read-ahead happens on one worker, never under
 //! the audio lock. Replacing the receiver cancels all old blocks on seek.
+pub mod tracks;
 use super::*;
 use crate::disk::Source;
 use anyhow::{bail, ensure};
@@ -308,7 +309,7 @@ impl Piece for Deck {
             INK,
             Side::Right,
         );
-        to.text("Opens up to 5 minutes in a new session. Marking a longer range moves the opposite marker.",at(32.,330.),UNIT,SOFT,Side::Left);
+        to.text("M   Edit entire source in Disk Timeline (up to 3 hours)       Enter   Copy selection to Studio (up to 15 minutes)",at(32.,330.),UNIT,SOFT,Side::Left);
     }
 }
 
@@ -402,6 +403,17 @@ pub(super) fn run(path: &Path) -> Result<Option<PathBuf>> {
                 Keycode::Right => stream.seek(deck.pos + step)?,
                 Keycode::I => deck.mark_in(),
                 Keycode::O => deck.mark_out(),
+                Keycode::M => {
+                    drop(stream);
+                    let dest = capture::new_path()?;
+                    Mix::disk_session(
+                        &dest,
+                        &[path
+                            .to_str()
+                            .ok_or_else(|| anyhow::anyhow!("invalid source name"))?],
+                    )?;
+                    return Ok(Some(dest));
+                }
                 Keycode::Return => {
                     drop(stream);
                     let pcm = Source::open(path)?.read(deck.first, deck.last - deck.first)?;

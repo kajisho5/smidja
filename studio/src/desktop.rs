@@ -6,6 +6,7 @@ mod engine;
 #[cfg(test)]
 mod input_test;
 mod keyboard;
+pub mod latency;
 mod piano;
 mod rack;
 mod recovery;
@@ -145,7 +146,7 @@ impl Piece for Panel {
                 Side::Left,
             );
             to.text(
-                "WAV    /    FLAC    /    MP3    /    OGG    /    MIDI    /    JSON",
+                "WAV   /   FLAC   /   MP3   /   OGG   /   MIDI   /   MusicXML   /   JSON",
                 at(200., 300.),
                 NAME,
                 SOFT,
@@ -601,7 +602,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 let notice = if device.lock().monitor.counting() {
                     "Count in / R cancel".into()
                 } else {
-                    format!("Recording  {}s / R stop", frames / RATE as usize)
+                    format!("REC {}s  -{}fr / R stop", frames / RATE as usize, r.delay)
                 };
                 if panel.notice != notice {
                     panel.notice = notice;
@@ -682,10 +683,12 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                                 engine.seek.as_ref(),
                             )?
                         {
-                            if panel.bar.grid.bpm != working.grid.bpm {
+                            if panel.bar.grid.bpm != working.grid.bpm
+                                || panel.bar.grid.changes != working.grid.changes
+                            {
                                 let g = panel.bar.grid;
                                 panel.bar.grid = working.grid;
-                                return Ok(Response::Apply(Edit::Tempo(g)));
+                                return Ok(Response::Apply(Edit::Tempo(Box::new(g))));
                             }
                             return Ok(Response::Redraw);
                         }

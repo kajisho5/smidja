@@ -23,6 +23,7 @@ impl AudioCallback for Capture {
 pub struct Recording {
     device: AudioDevice<Capture>,
     pub start: usize,
+    pub delay: usize,
 }
 impl Recording {
     pub fn open(sdl: &sdl2::Sdl, playback: Option<&mut AudioDevice<Player>>) -> Result<Self> {
@@ -45,22 +46,46 @@ impl Recording {
             device.spec().freq == RATE as i32 && device.spec().channels == 1,
             "need 48 kHz mono input"
         );
-        // Sample the transport only after opening the capture device.
+        // Never read the calibration file while holding the playback lock.
+        let delay = if playback.is_some() {
+            let audio = sdl.audio().map_err(Error::msg)?;
+            latency::offset(&audio, device.spec().samples)?
+        } else {
+            0
+        };
         let mut player = playback.map(|p| p.lock());
         let start = player.as_ref().map_or(0, |p| p.cursor.frame);
-        ensure!(start < MAX_FRAMES, "Record before 5:00");
+        ensure!(start < MAX_FRAMES, "Record before 15:00");
         device.lock().limit = MAX_FRAMES - start;
         if let Some(p) = player.as_mut() {
-            device.lock().skip = p.monitor.begin_take(start);
+            device.lock().skip = p.monitor.begin_take(start) + delay;
             p.cursor.playing = p.graph.as_ref().is_some_and(|g| start < g.frames);
         }
         device.resume();
-        Ok(Self { device, start })
+        Ok(Self {
+            device,
+            start,
+            delay,
+        })
     }
     pub fn frames(&mut self) -> usize {
         self.device.lock().samples.len()
     }
-    pub fn finish(self) -> Result<Vec<Frame>> {
+    pub fn finish(mut self) -> Result<Vec<Frame>> {
+        if self.delay > 0 {
+            let target = (self.frames() + self.delay).min(MAX_FRAMES - self.start);
+            let now = std::time::Instant::now();
+            while self.frames() < target {
+                ensure!(
+                    now.elapsed() < Duration::from_secs(2),
+                    "capture stalled after stop"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut capture = self.device.lock();
+            capture.limit = target;
+            capture.samples.truncate(target);
+        }
         let data = self.device.close_and_get_callback().samples;
         ensure!(
             !data.is_empty() && data.iter().all(|s| s.is_finite()),
@@ -184,6 +209,9 @@ fn start(path: &Path, plugins: &[&str]) -> Result<()> {
         return disk(path, plugins);
     }
     let m = Mix::read(path)?;
+    if m.on_disk() {
+        return stream::tracks::run(path, m);
+    }
     let result = m.render(path, plugins)?;
     println!("session {}", path.display());
     run(&m, Player::new(&m, result), Some((path, plugins)))

@@ -84,8 +84,8 @@ impl Arrangement {
                         } else {
                             c.start.checked_add(c.cross_in) == Some(end)
                         })
-                        && c.start.saturating_add(c.frames) <= MAX_FRAMES
-                        && c.offset.saturating_add(c.frames) <= MAX_FRAMES,
+                        && c.start.saturating_add(c.frames) <= super::multitrack::LIMIT
+                        && c.offset.saturating_add(c.frames) <= super::multitrack::LIMIT,
                     "clip overlap or invalid bounds"
                 );
                 end = c.end();
@@ -322,6 +322,9 @@ impl Mix {
         }
     }
     pub fn import(&mut self, path: &Path, file: &Path, at: usize) -> Result<()> {
+        if self.on_disk() {
+            return self.add_disk(path, file);
+        }
         if crate::midi::is_midi(file) {
             return self.import_midi(file);
         }
@@ -416,6 +419,12 @@ impl Mix {
             "need a new session path and 1..64 files"
         );
         let mut mix = Self::empty();
+        if files
+            .iter()
+            .any(|p| super::multitrack::needs_disk(Path::new(p)))
+        {
+            mix.version = 2;
+        }
         for file in files {
             mix.import(path, Path::new(file), 0)?;
         }
@@ -433,7 +442,7 @@ impl Mix {
             }
         }
         ensure!(
-            total <= 4 * (MAX_FRAMES + audio::MAX_TAIL),
+            self.on_disk() || total <= 4 * (MAX_FRAMES + audio::MAX_TAIL),
             "session exceeds buffer budget"
         );
         let data = self.document()?;

@@ -22,21 +22,22 @@ struct Drag {
 }
 #[derive(Default, Clone)]
 pub struct Timeline {
-    clips: Vec<Vec<Clip>>,
+    pub(super) clips: Vec<Vec<Clip>>,
     pub layout: Vec<Arrangement>,
-    selected: Option<(usize, usize)>,
+    pub(super) selected: Option<(usize, usize)>,
     drag: Option<Drag>,
 }
+type State = (usize, Arrangement, Option<Part>, Option<Grid>);
 #[derive(Default)]
 pub struct History {
-    undo: Vec<(usize, Arrangement, Option<Part>)>,
-    redo: Vec<(usize, Arrangement, Option<Part>)>,
+    undo: Vec<State>,
+    redo: Vec<State>,
 }
 pub enum Edit {
     Command(usize, Vec<String>),
     NewMidi,
     Notes(usize, Part),
-    Tempo(Grid),
+    Tempo(Box<Grid>),
     Undo,
     Redo,
     Import(String),
@@ -58,7 +59,7 @@ impl Drag {
         let snap = |t: usize| {
             scale.grid.quantize(
                 t.saturating_add_signed(delta)
-                    .min(crate::audio::MAX_FRAMES + 1),
+                    .min(crate::mix::multitrack::LIMIT + 1),
             )
         };
         match self.handle {
@@ -324,6 +325,7 @@ impl History {
     ) -> Result<()> {
         let mut candidate = p.rack.apply(m, &p.levels);
         let mut selected = p.timeline.selected;
+        let mut tempo = matches!(edit, Edit::Tempo(_));
         let changed = match &edit {
             Edit::NewMidi => {
                 candidate.midi_track("MIDI")?;
@@ -335,7 +337,7 @@ impl History {
                 Some(*i)
             }
             Edit::Tempo(g) => {
-                candidate.grid = *g;
+                candidate.grid = **g;
                 Some(0)
             }
             Edit::Import(file) => {
@@ -365,12 +367,18 @@ impl History {
                 } else {
                     &self.redo
                 };
-                let (i, a, part) = history.last().context("No more edits")?;
-                candidate.nodes[*i].arrangement = a.clone();
-                if let Some(p) = part {
-                    candidate.nodes[*i].source = Source::Midi(p.clone());
+                let (i, a, part, grid) = history.last().context("No more edits")?;
+                if let Some(old) = grid {
+                    candidate.grid.bpm = old.bpm;
+                    candidate.grid.changes = old.changes;
+                    tempo = true;
+                } else {
+                    candidate.nodes[*i].arrangement = a.clone();
+                    if let Some(p) = part {
+                        candidate.nodes[*i].source = Source::Midi(p.clone());
+                    }
+                    selected = Some((*i, 0));
                 }
-                selected = Some((*i, 0));
                 Some(*i)
             }
         };
@@ -394,9 +402,9 @@ impl History {
                 } else {
                     None
                 },
+                tempo.then_some(m.grid),
             );
             match edit {
-                Edit::Tempo(_) => {}
                 Edit::Undo => {
                     self.undo.pop();
                     self.redo.push(previous);

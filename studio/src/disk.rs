@@ -1,5 +1,5 @@
 //! Random access to ordinary WAV files and SMIDJA's segmented recordings.
-//! The reader has no timeline-size allocation or five-minute playback limit.
+//! The reader has no timeline-size allocation or in-memory playback limit.
 use crate::{
     audio::{self, Frame, MAX_FRAMES},
     host::RATE,
@@ -20,9 +20,23 @@ pub enum Source {
         next: usize,
     },
     Recording(long::Reader),
+    Tracks(crate::mix::multitrack::Mixer),
 }
 impl Source {
     pub fn open(path: &Path) -> Result<Self> {
+        if path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("json"))
+        {
+            return Ok(Self::Tracks(crate::mix::multitrack::Mixer::open(
+                path,
+                &crate::mix::Mix::read(path)?,
+                true,
+            )?));
+        }
+        Self::media(path)
+    }
+    pub fn media(path: &Path) -> Result<Self> {
         if path.is_dir() {
             return Ok(Self::Recording(long::Reader::open(path)?));
         }
@@ -48,6 +62,7 @@ impl Source {
         match self {
             Self::Wav { reader, .. } => reader.duration() as usize,
             Self::Recording(r) => r.len(),
+            Self::Tracks(m) => m.len,
         }
     }
     pub fn read(&mut self, at: usize, n: usize) -> Result<Vec<Frame>> {
@@ -66,13 +81,14 @@ impl Source {
                 Ok(pcm)
             }
             Self::Recording(r) => r.read(at, n),
+            Self::Tracks(m) => m.read(at, n),
         }
     }
 }
 pub fn extract(path: &Path, out: &Path, start: usize, end: usize) -> Result<()> {
     ensure!(
         end > start && end - start <= MAX_FRAMES,
-        "select up to five minutes"
+        "select up to fifteen minutes"
     );
     let pcm = Source::open(path)?.read(start, end - start)?;
     project::publish(out, false, |f| audio::encode(BufWriter::new(f), &pcm))

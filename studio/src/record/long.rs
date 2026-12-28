@@ -302,7 +302,7 @@ pub fn check(dir: &Path, probe: Option<Probe>) -> Result<()> {
 pub fn extract(dir: &Path, out: &Path, start: usize, end: usize) -> Result<()> {
     ensure!(
         end > start && end - start <= MAX_FRAMES && end <= SECONDS * RATE as usize,
-        "select up to five minutes"
+        "select up to fifteen minutes"
     );
     ensure!(!out.try_exists()?, "choose a new WAV");
     let mut pcm = Vec::with_capacity(end - start);

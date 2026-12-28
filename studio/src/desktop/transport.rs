@@ -30,10 +30,32 @@ impl Scale {
     pub fn ruler(self, to: &mut Sheet) {
         let g = self.grid;
         let beats = g.beats as usize;
+        let mut last_tempo = -100;
+        for point in g.changes.points() {
+            let x = self.pixel(g.frame(point.tick as usize));
+            if (X as i32..=1000).contains(&x) {
+                to.line(
+                    at(x as f32, 111.),
+                    at(x as f32, 572.),
+                    1.,
+                    volund::view::sheet::ALARM,
+                );
+                if x - last_tempo > 45 {
+                    to.text(
+                        &format!("{} bpm", point.bpm),
+                        at(x.min(946) as f32, 90.),
+                        MARKS,
+                        volund::view::sheet::ALARM,
+                        Side::Left,
+                    );
+                    last_tempo = x;
+                }
+            }
+        }
         let div = g.snap.max(1);
         let gap = g.at(1, div) * WIDTH / self.span;
         let mut last = -100;
-        let mut prev_line = -8;
+        let mut prev_line = -64;
         for tick in g.beat_at(self.start) * div as usize.. {
             let t = g.at(tick, div);
             if t > self.start + self.span {
@@ -69,7 +91,7 @@ impl Scale {
                 );
                 last = x;
             }
-            if x - prev_line < 4 {
+            if x - prev_line < if bar { 18 } else { 8 } {
                 continue;
             }
             prev_line = x;
@@ -79,7 +101,7 @@ impl Scale {
                 at(x, 572.),
                 if bar { 1.5 } else { 1. },
                 if bar {
-                    FAINT
+                    FAINT.times(0.45)
                 } else if on_beat {
                     HINT
                 } else {
@@ -105,7 +127,7 @@ impl Bar {
             .chunks_exact(n / WIDTH)
             .map(|p| p.iter().copied().fold(0f32, f32::max))
     }
-    fn zoom(&mut self, delta: i8, frame: usize, len: usize) {
+    pub(super) fn zoom(&mut self, delta: i8, frame: usize, len: usize) {
         self.zoom = self.zoom.saturating_add_signed(delta).min(5);
         let span = BINS >> self.zoom;
         self.left = (frame * BINS / len)
@@ -121,7 +143,7 @@ impl Bar {
         }
         false
     }
-    fn scroll(&mut self, forward: bool) {
+    pub(super) fn scroll(&mut self, forward: bool) {
         let span = BINS >> self.zoom;
         self.left = if forward {
             (self.left + span / 2).min(BINS - span)
@@ -189,6 +211,7 @@ impl Bar {
 
 enum Control {
     Tempo(i16),
+    Marker(Option<i16>),
     Meter,
     Snap,
     Click,
@@ -225,6 +248,16 @@ fn control(e: &Event, view: usize) -> Option<Control> {
             keymod,
             ..
         } if matches!(view, 0 | 4) => Some(match k {
+            Keycode::Up | Keycode::Down | Keycode::Delete
+                if keymod
+                    .intersects(sdl2::keyboard::Mod::LALTMOD | sdl2::keyboard::Mod::RALTMOD) =>
+            {
+                Marker(match k {
+                    Keycode::Up => Some(1),
+                    Keycode::Down => Some(-1),
+                    _ => None,
+                })
+            }
             Keycode::Up | Keycode::Down
                 if view == 4
                     && keymod.intersects(
@@ -303,6 +336,14 @@ pub fn handle(
     let frame = seek.map_or(c, |s| s.cursor(c)).frame;
     let g = &mut p.bar.grid;
     match cmd {
+        Marker(delta) => {
+            let tick = g.tick(g.quantize(frame));
+            let value = g.tempo(tick);
+            g.set(
+                tick,
+                delta.map(|d| value.saturating_add_signed(d).clamp(20, 400)),
+            )?;
+        }
         Tempo(delta) => g.bpm = g.bpm.saturating_add_signed(delta).clamp(20, 400),
         Meter => {
             let presets = [(4, 4), (3, 4), (6, 8), (5, 4), (7, 8), (2, 4), (12, 8)];
@@ -369,7 +410,7 @@ pub fn handle(
             return Ok(true);
         }
     }
-    if m.grid.bpm != p.bar.grid.bpm && !p.roll.parts.is_empty() {
+    if m.grid.bpm != p.bar.grid.bpm || m.grid.changes != p.bar.grid.changes {
         if p.bar.looping {
             stop_loop(p, device);
         }

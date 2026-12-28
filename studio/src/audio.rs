@@ -6,7 +6,7 @@ use std::io::{Cursor, Seek, Write};
 
 pub type Frame = [f32; 2];
 pub const MAX_TAIL: usize = RATE as usize * 20;
-pub const MAX_FRAMES: usize = RATE as usize * 60 * 5;
+pub const MAX_FRAMES: usize = RATE as usize * 60 * 15;
 
 pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>> {
     let mut r = WavReader::new(Cursor::new(bytes))?;

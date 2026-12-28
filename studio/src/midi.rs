@@ -1,10 +1,10 @@
 //! Editable notes in musical time. All sample buffers are built outside SDL callbacks.
 #[cfg(feature = "desktop")]
 pub mod input;
+mod score;
 mod smf;
 use crate::{
     audio::{Frame, MAX_FRAMES},
-    host::RATE,
     mix::{Mix, Source, grid::Grid},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -18,13 +18,11 @@ pub fn bar(g: Grid) -> usize {
     4 * PPQ * g.beats as usize / g.unit as usize
 }
 pub fn frame(g: Grid, t: usize) -> usize {
-    let rate = g.bpm as u64 * PPQ as u64;
-    ((t as u64 * RATE as u64 * 60 + rate / 2) / rate) as usize
+    g.frame(t)
 }
 #[cfg(feature = "desktop")]
 pub fn tick(g: Grid, f: usize) -> usize {
-    let rate = RATE as usize * 60;
-    (f * PPQ * g.bpm as usize + rate / 2) / rate
+    g.tick(f)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -121,11 +119,11 @@ impl Part {
     }
     pub fn validate(&self, g: Grid) -> Result<usize> {
         ensure!(
-            self.length > 0 && self.length <= 2_000 * PPQ && self.notes.len() <= LIMIT,
+            self.length > 0 && self.length <= 6_000 * PPQ && self.notes.len() <= LIMIT,
             "Invalid MIDI length or note count"
         );
         let frames = frame(g, self.length);
-        ensure!(frames <= MAX_FRAMES, "MIDI exceeds five minutes");
+        ensure!(frames <= MAX_FRAMES, "MIDI exceeds fifteen minutes");
         ensure!(
             self.controls.len() <= CONTROL_LIMIT,
             "MIDI controller limit"
@@ -167,6 +165,50 @@ impl Part {
         }
         ensure!(total <= self.length * 32, "MIDI processing limit");
         Ok(frames)
+    }
+    /// Each new channel gets an unused destination when its number is
+    /// already occupied. This isolates sustained keys and channel bends.
+    pub fn overdub(&self, mut layer: Part, g: Grid) -> Result<Self> {
+        self.validate(g)?;
+        layer.validate(g)?;
+        let mut used = [false; 16];
+        for ch in self
+            .notes
+            .iter()
+            .map(|n| n.channel)
+            .chain(self.controls.iter().map(|p| p.channel))
+        {
+            used[ch as usize] = true;
+        }
+        let mut remap = [None; 16];
+        for ch in layer
+            .notes
+            .iter_mut()
+            .map(|n| &mut n.channel)
+            .chain(layer.controls.iter_mut().map(|p| &mut p.channel))
+        {
+            let i = *ch as usize;
+            if remap[i].is_none() {
+                let dst = if used[i] {
+                    used.iter()
+                        .position(|&v| !v)
+                        .context("No free channel / N for new track")?
+                } else {
+                    i
+                };
+                used[dst] = true;
+                remap[i] = Some(dst as u8);
+            }
+            *ch = remap[i].unwrap();
+        }
+        let mut result = self.clone();
+        result.length = result.length.max(layer.length);
+        result.notes.extend(layer.notes);
+        result.controls.extend(layer.controls);
+        result.notes.sort_by_key(|n| (n.at, n.key, n.channel));
+        result.controls.sort_by_key(|p| p.at);
+        result.validate(g)?;
+        Ok(result)
     }
     pub fn edit(&mut self, g: Grid, args: &[&str]) -> Result<()> {
         fn index(s: &str, n: usize) -> Result<usize> {
@@ -412,15 +454,20 @@ pub fn preview(v: Voice, key: u8, velocity: u8) -> Vec<Frame> {
     out
 }
 pub fn is_midi(p: &Path) -> bool {
-    p.extension()
-        .is_some_and(|v| v.eq_ignore_ascii_case("mid") || v.eq_ignore_ascii_case("midi"))
+    score::accepts(p)
+        || p.extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("mid") || v.eq_ignore_ascii_case("midi"))
 }
 impl Mix {
     pub fn midi_track(&mut self, name: &str) -> Result<()> {
         self.append(name, Source::Midi(Part::empty(self.grid)), None)
     }
     pub fn import_midi(&mut self, path: &Path) -> Result<()> {
-        let (g, parts) = smf::read(path)?;
+        let (g, parts) = if score::accepts(path) {
+            score::read(path)?
+        } else {
+            smf::read(path)?
+        };
         if self.nodes.is_empty() {
             self.grid = g;
         }
@@ -429,6 +476,23 @@ impl Mix {
             p.validate(self.grid)?;
             self.append(&name, Source::Midi(p), None)?;
         }
+        Ok(())
+    }
+    pub fn overdub_file(&mut self, id: &str, path: &Path) -> Result<()> {
+        let (_, parts) = smf::read(path)?;
+        let node = self
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == id)
+            .context("missing track")?;
+        let Source::Midi(part) = &mut node.source else {
+            bail!("not a MIDI track")
+        };
+        let mut next = part.clone();
+        for (_, layer) in parts {
+            next = next.overdub(layer, self.grid)?;
+        }
+        *part = next;
         Ok(())
     }
     pub fn write_midi(&self, path: &Path) -> Result<()> {

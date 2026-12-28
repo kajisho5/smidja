@@ -127,6 +127,7 @@ fn sum(inputs: &Edges, stages: &[Stage], offset: usize, out: &mut [Frame]) -> Pr
 impl Graph {
     // Main-thread CLAP instances stay with the caller. Only processors enter SDL.
     pub fn prepare(mix: &Mix, path: &Path, plugins: &[&str]) -> Result<(Self, Vec<Effect>)> {
+        ensure!(!mix.on_disk(), "use the streaming mixer for disk sessions");
         let (order, inputs) = mix.plan(path)?;
         let mut binaries = BTreeMap::new();
         for path in plugins.iter().map(Path::new) {

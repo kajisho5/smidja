@@ -18,13 +18,19 @@ pub struct Monitor {
     pub recording: Option<usize>,
     pub preview: Option<(Vec<Frame>, usize)>,
     pub(crate) lead_left: usize,
+    pub(crate) count_grid: Grid,
 }
 impl Monitor {
     pub fn begin_take(&mut self, start: usize) -> usize {
         self.preview = None;
         self.recording = Some(start);
+        self.count_grid = Grid {
+            bpm: self.grid.tempo(self.grid.tick(start)),
+            changes: Default::default(),
+            ..self.grid
+        };
         self.lead_left = if self.count_in {
-            self.grid.at(self.grid.beats as usize, 1)
+            self.count_grid.at(self.count_grid.beats as usize, 1)
         } else {
             0
         };
@@ -43,9 +49,9 @@ impl Monitor {
         if self.lead_left == 0 {
             return 0;
         }
-        let at = self.grid.at(self.grid.beats as usize, 1) - self.lead_left;
+        let at = self.count_grid.at(self.count_grid.beats as usize, 1) - self.lead_left;
         let n = self.lead_left.min(out.len() / 2);
-        ticks(self.grid, at, &mut out[..n * 2]);
+        ticks(self.count_grid, at, &mut out[..n * 2]);
         self.lead_left -= n;
         n
     }
@@ -129,6 +135,7 @@ mod tests {
             beats: 7,
             unit: 8,
             snap: 0,
+            changes: Default::default(),
         };
         let mut all = vec![0.; grid.at(8, 1) * 2];
         let mut parts = all.clone();

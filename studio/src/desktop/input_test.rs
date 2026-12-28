@@ -61,6 +61,14 @@ fn keyboard_and_disk_windows() -> Result<()> {
             wait();
             port.write_all(data).unwrap();
         }
+        for k in [Keycode::B, Keycode::Home, Keycode::B] {
+            wait();
+            sender.push_event(key(k)).unwrap();
+        }
+        wait();
+        port.write_all(&[0x92, 67, 78]).unwrap();
+        wait();
+        port.write_all(&[0x82, 67, 0]).unwrap();
         for k in [
             Keycode::B,
             Keycode::Z,
@@ -80,8 +88,9 @@ fn keyboard_and_disk_windows() -> Result<()> {
     let Source::Midi(part) = &saved.nodes[0].source else {
         panic!()
     };
-    assert_eq!(part.notes.len(), 1);
-    let n = part.notes[0];
+    assert_eq!(part.notes.len(), 2);
+    assert_ne!(part.notes[0].channel, part.notes[1].channel);
+    let n = *part.notes.iter().find(|n| n.channel == 2).unwrap();
     assert_eq!((n.key, n.velocity, n.channel), (67, 98, 2));
     assert!(n.len > 1 && n.end() <= part.controls[1].at);
     assert_eq!(part.controls[1].value, crate::midi::Change::Bend(4096));
@@ -100,7 +109,6 @@ fn keyboard_and_disk_windows() -> Result<()> {
             Keycode::Right,
             Keycode::O,
             Keycode::Return,
-            Keycode::Escape,
         ] {
             std::thread::sleep(Duration::from_millis(100));
             sender.push_event(key(k)).unwrap();
@@ -110,5 +118,32 @@ fn keyboard_and_disk_windows() -> Result<()> {
     controller.join().unwrap();
     let slice = Mix::read(&created)?;
     assert_eq!(slice.render(&created, &[])?.master, pcm[..240000]);
+    let path = Path::new("disk.json");
+    let m = Mix::disk_session(path, &["keys-001.wav", "keys-001.wav"])?;
+    let sender = events.event_sender();
+    let controller = std::thread::spawn(move || {
+        for k in [
+            Keycode::Right,
+            Keycode::X,
+            Keycode::Z,
+            Keycode::Y,
+            Keycode::M,
+            Keycode::Space,
+            Keycode::Space,
+            Keycode::S,
+            Keycode::E,
+            Keycode::Escape,
+            Keycode::Escape,
+        ] {
+            std::thread::sleep(Duration::from_millis(105));
+            sender.push_event(key(k)).unwrap();
+        }
+    });
+    stream::tracks::run(path, m)?;
+    controller.join().unwrap();
+    let saved = Mix::read(Path::new("disk-001.json"))?;
+    assert_eq!(saved.nodes[0].clips(path)?.len(), 2);
+    assert!(saved.nodes[0].arrangement.mute);
+    assert_eq!(crate::audio::decode(&std::fs::read("disk-001.wav")?)?, pcm);
     Ok(())
 }

@@ -11,8 +11,10 @@ pub struct Recording {
     pub start: usize,
     row: usize,
     voice: Voice,
+    base: midi::Part,
     input: Input,
     grid: Grid,
+    last_tick: usize,
     pub interrupted: bool,
 }
 pub fn toggle(event: &Event) -> bool {
@@ -34,23 +36,28 @@ impl Recording {
     pub fn open(p: &Panel, device: &mut AudioDevice<Player>) -> Result<Self> {
         ensure!(!p.bar.looping, "Disable loop with L");
         let (row, part) = p.roll.current().context("Press N for MIDI")?;
-        ensure!(
-            part.notes.is_empty() && part.controls.is_empty(),
-            "N for empty MIDI track"
-        );
         let voice = part.voice;
-        let input = Input::open(part.clone())?;
+        let mut blank = midi::Part::empty(p.bar.grid);
+        blank.voice = voice;
+        blank.length = part.length;
+        let input = Input::open(blank)?;
+        // A tempo change can put the session limit between ticks.
+        let grid = p.bar.grid;
+        let nearest = grid.tick(MAX_FRAMES);
+        let last_tick = nearest - usize::from(grid.frame(nearest) > MAX_FRAMES);
         let mut player = device.lock();
         let start = player.cursor.frame;
-        ensure!(start < MAX_FRAMES, "Record before 5:00");
+        ensure!(start < MAX_FRAMES, "Record before 15:00");
         player.monitor.begin_take(start);
         player.cursor.playing = start < p.len;
         Ok(Self {
             start,
             row: *row,
+            base: part.clone(),
             voice,
             input,
-            grid: p.bar.grid,
+            grid,
+            last_tick,
             interrupted: false,
         })
     }
@@ -62,8 +69,7 @@ impl Recording {
         if pos >= MAX_FRAMES {
             return true;
         }
-        let t = (!counting)
-            .then(|| midi::tick(self.grid, pos).min(midi::tick(self.grid, MAX_FRAMES) - 1));
+        let t = (!counting).then(|| midi::tick(self.grid, pos).min(self.last_tick - 1));
         if let Err(e) = self.input.drain(t, |ch, msg| {
             device.lock().monitor.keyboard.message(self.voice, ch, msg)
         }) {
@@ -95,9 +101,10 @@ impl Recording {
         let part = self
             .input
             .take
-            .finish(midi::tick(self.grid, pos), self.grid)?;
+            .finish(midi::tick(self.grid, pos).min(self.last_tick), self.grid)?;
         Ok(arrange::Response::Apply(arrange::Edit::Notes(
-            self.row, part,
+            self.row,
+            self.base.overdub(part, self.grid)?,
         )))
     }
 }

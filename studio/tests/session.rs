@@ -1426,13 +1426,15 @@ fn midi_roundtrip_velocity_tempo_and_export() {
     l.run(&["seek-check", "copy.json", "24567"], true);
 }
 #[test]
-fn midi_rejects_broken_timing_and_truncated_input() {
+fn midi_maps_multiple_tempos_and_rejects_truncated_input() {
     let l = Lab::new();
-    // type 0, PPQ 96, two incompatible tempo events
+    // type 0, PPQ 96, two tempos
     let data=b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x1a\0\xff\x51\x03\x07\xa1\x20\0\x90\x3c\x40\x60\xff\x51\x03\x0f\x42\x40\0\x80\x3c\0\0\xff\x2f\0";
     fs::write(l.file("bad.mid"), data).unwrap();
-    let o = l.run(&["session", "new.json", "bad.mid"], false);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("changes unsupported"));
+    l.run(&["session", "map.json", "bad.mid"], true);
+    let mix: Value = serde_json::from_slice(&fs::read(l.file("map.json")).unwrap()).unwrap();
+    assert_eq!(mix["grid"]["changes"][0]["bpm"], 60);
+    assert_eq!(mix["grid"]["changes"][0]["tick"], 960);
     fs::write(l.file("bad.mid"), &data[..18]).unwrap();
     l.run(&["session", "new.json", "bad.mid"], false);
     assert!(!l.file("new.json").exists());
@@ -1596,4 +1598,203 @@ fn pedal_bend_roundtrip_and_invalid_events() {
         std::fs::read(l.file("minus.wav")).unwrap(),
         std::fs::read(l.file("take.wav")).unwrap()
     );
+}
+
+#[test]
+fn disk_mix_matches_buffered_across_edits_and_refuses_modified_assets() {
+    let l = Lab::new();
+    let mut w = WavWriter::create(
+        l.file("pulse.wav"),
+        WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..54031 {
+        w.write_sample((i % 9500) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+    for (name, cmd) in [("ram", "session"), ("disk", "session-disk")] {
+        l.run(&[cmd, &format!("{name}.json"), "pulse.wav", "b.wav"], true);
+        let mut f = format!("{name}.json");
+        for (i, args) in [
+            &["split", "1", "16384"][..],
+            &["crossfade", "1", "200"],
+            &["fade", "2", "0", "567"],
+            &["pan", "0.25"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let dest = format!("{name}-{i}.json");
+            let mut command = vec!["mix-edit", &f, &dest, "pulse"];
+            command.extend_from_slice(args);
+            l.run(&command, true);
+            f = dest;
+        }
+        l.run(&["mix", &f, &format!("{name}.wav")], true);
+    }
+    l.run(&["compare", "ram.wav", "disk.wav"], true);
+    l.run(
+        &[
+            "disk-extract",
+            "disk-3.json",
+            "window.wav",
+            "16192",
+            "16572",
+        ],
+        true,
+    );
+    let subset = |file: &str| {
+        hound::WavReader::open(l.file(file))
+            .unwrap()
+            .samples::<f32>()
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        subset("window.wav"),
+        subset("ram.wav")[16192 * 2..16572 * 2]
+    );
+    let doc: Value = serde_json::from_slice(&fs::read(l.file("disk.json")).unwrap()).unwrap();
+    let hash = doc["nodes"][0]["source"]["audio"]["sha256"]
+        .as_str()
+        .unwrap();
+    fs::write(l.file(&format!("asset-{hash}.wav")), b"changed").unwrap();
+    l.run(&["mix", "disk.json", "broken.wav"], false);
+    assert!(!l.file("broken.wav").exists());
+}
+#[test]
+fn score_import_ties_voices_tempo_overdub_and_archive() {
+    use std::io::Write;
+    let l = Lab::new();
+    let score = r#"<?xml version="1.0"?>
+<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
+<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Keys</part-name></score-part></part-list>
+<part id="P1"><measure number="1"><attributes><divisions>8</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes>
+<direction><sound tempo="120"/></direction>
+<note><pitch><step>C</step><octave>4</octave></pitch><duration>16</duration><tie type="start"/></note>
+<note><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>16</duration></note>
+<backup><duration>16</duration></backup>
+<note><rest/><duration>8</duration></note>
+<note><pitch><step>G</step><octave>4</octave></pitch><duration>8</duration><voice>2</voice></note>
+</measure><measure number="2"><direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type></direction>
+<note><pitch><step>C</step><octave>4</octave></pitch><duration>8</duration><tie type="stop"/></note><forward><duration>8</duration></forward>
+</measure></part></score-partwise>"#;
+    fs::write(l.file("score.musicxml"), score).unwrap();
+    l.run(&["musicxml-import", "score.musicxml", "score.json"], true);
+    let mut zip = zip::ZipWriter::new(fs::File::create(l.file("score.mxl")).unwrap());
+    for (key, data) in [
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>"#,
+        ),
+        ("score.xml", score),
+    ] {
+        zip.start_file(key, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    l.run(&["session", "packed.json", "score.mxl"], true);
+    let data = fs::read(l.file("score.json")).unwrap();
+    assert_eq!(data, fs::read(l.file("packed.json")).unwrap());
+    let doc: Value = serde_json::from_slice(&data).unwrap();
+    let notes = &doc["nodes"][0]["source"]["midi"]["notes"];
+    assert_eq!(notes[0]["len"], 2880);
+    assert_eq!(notes[1]["key"], 64);
+    assert_eq!(notes[2]["at"], 960);
+    assert_eq!(doc["grid"]["changes"][0]["tick"], 1920);
+    l.run(&["midi-export", "score.json", "score.mid"], true);
+    l.run(&["session", "reopened.json", "score.mid"], true);
+    l.run(&["mix", "score.json", "score.wav"], true);
+    assert_eq!(
+        hound::WavReader::open(l.file("score.wav"))
+            .unwrap()
+            .duration(),
+        144000
+    );
+    l.run(&["mix", "reopened.json", "reopened.wav"], true);
+    l.run(&["compare", "score.wav", "reopened.wav"], true);
+    l.run(
+        &[
+            "midi-overdub",
+            "score.json",
+            "layered.json",
+            "Keys",
+            "score.mid",
+        ],
+        true,
+    );
+    let doc: Value = serde_json::from_slice(&fs::read(l.file("layered.json")).unwrap()).unwrap();
+    let notes = doc["nodes"][0]["source"]["midi"]["notes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(notes.len(), 6);
+    assert_ne!(notes[0]["channel"], notes[1]["channel"]);
+    l.run(
+        &["mix-tempo", "score.json", "steady.json", "1920", "remove"],
+        true,
+    );
+    l.run(&["mix", "steady.json", "steady.wav"], true);
+    assert_eq!(
+        hound::WavReader::open(l.file("steady.wav"))
+            .unwrap()
+            .duration(),
+        96000
+    );
+    for bad in [
+        score.replace("<divisions>8", "<divisions>0"),
+        score.replace("stop", "start"),
+        score.replace("<part-list>", "<!ENTITY x 'foo'><part-list>"),
+        score.replace("<forward>", "<backup>"),
+    ] {
+        fs::write(l.file("bad.xml"), bad).unwrap();
+        l.run(&["session", "bad.json", "bad.xml"], false);
+        assert!(!l.file("bad.json").exists());
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn loopback_calibration_keeps_previous_profile_on_silence() {
+    let l = Lab::new();
+    let profile = l.file("profile.json");
+    let raw = l.file("input.raw");
+    let calibrate = || {
+        Command::new(env!("CARGO_BIN_EXE_smidja"))
+            .arg("latency-auto")
+            .current_dir(l.dir.path())
+            .env("SDL_AUDIODRIVER", "disk")
+            .env("SDL_DISKAUDIOFILEIN", &raw)
+            .env("SDL_DISKAUDIOFILE", l.file("output.raw"))
+            .env("SDL_DISKAUDIODELAY", "5")
+            .env("SMIDJA_LATENCY_PROFILE", &profile)
+            .output()
+            .unwrap()
+    };
+    let mut data = vec![0u8; 96000 * 4];
+    for frame in [12000, 36000, 60000] {
+        let i = (frame + 735) * 4;
+        data[i..i + 4].copy_from_slice(&0.125f32.to_ne_bytes());
+    }
+    fs::write(&raw, &data).unwrap();
+    let result = calibrate();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let saved = fs::read(&profile).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&saved).unwrap()["delay"],
+        735
+    );
+    data.fill(0);
+    fs::write(&raw, &data).unwrap();
+    assert!(!calibrate().status.success());
+    assert_eq!(saved, fs::read(&profile).unwrap());
 }
