@@ -1,0 +1,258 @@
+//! Each command opens the project from disk in a fresh process.
+use hound::{SampleFormat, WavSpec, WavWriter};
+use serde_json::Value;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+fn input(path: &Path, n: usize, edge: bool) {
+    let mut w = WavWriter::create(
+        path,
+        WavSpec {
+            channels: 2,
+            sample_rate: 48000,
+            bits_per_sample: 24,
+            sample_format: SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..n {
+        let value: i32 = if edge && i == n - 1 { 1_000_000 } else { 0 };
+        w.write_sample(value).unwrap();
+        w.write_sample(-value).unwrap();
+    }
+    w.finalize().unwrap();
+}
+
+struct Lab {
+    dir: TempDir,
+}
+impl Lab {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        input(&dir.path().join("a.wav"), 1025, false);
+        input(&dir.path().join("b.wav"), 1025, true);
+        Self { dir }
+    }
+    fn run(&self, args: &[&str], ok: bool) -> Output {
+        let o = Command::new(env!("CARGO_BIN_EXE_smidja"))
+            .args(args)
+            .current_dir(self.dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            o.status.success(),
+            ok,
+            "{args:?} {} {}",
+            String::from_utf8_lossy(&o.stderr),
+            String::from_utf8_lossy(&o.stdout)
+        );
+        o
+    }
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+    fn json(&self, args: &[&str], ok: bool) -> Value {
+        serde_json::from_slice(&self.run(args, ok).stdout).unwrap()
+    }
+}
+
+#[test]
+fn compare_rejects_an_outside_frame() {
+    let l = Lab::new();
+    let diff = l.json(&["compare", "a.wav", "b.wav", "0", "1024"], false);
+    assert_eq!(diff["first_outside"], 1024);
+    assert_eq!(diff["different_frames"], 1);
+    l.run(&["compare", "a.wav", "b.wav", "1024", "1025"], true);
+    l.run(&["compare", "a.wav", "b.wav", "1025", "1024"], false);
+}
+
+#[test]
+fn compare_rejects_bad_inputs() {
+    let l = Lab::new();
+    input(&l.file("short.wav"), 1024, true);
+    l.run(&["compare", "a.wav", "short.wav"], false);
+    fs::write(l.file("broken.wav"), b"not audio").unwrap();
+    l.run(&["compare", "a.wav", "broken.wav"], false);
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(env::var_os("VOLUND_ROOT").expect("set VOLUND_ROOT to trusted build"))
+}
+fn gain() -> String {
+    root()
+        .join("examples/plain-gain/build/Plain Gain.clap")
+        .display()
+        .to_string()
+}
+fn blade() -> String {
+    root()
+        .join("examples/first-blade/build/First Blade.clap")
+        .display()
+        .to_string()
+}
+
+#[test]
+#[ignore = "requires locally built VOLUND"]
+fn revisions_and_protected_ranges() {
+    let l = Lab::new();
+    let g = &gain();
+    l.run(&["new", "song", g, "a.wav", "a.wav", "a.wav"], true);
+    assert_eq!(
+        l.json(&["info", "song"], true)["media_sha256"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    l.run(&["render", "song", g, "base.wav"], true);
+    l.run(&["replace", "song", "0", g, "2", "b.wav"], true);
+    l.run(&["render", "song", g, "reply.wav"], true);
+    let d = l.json(&["compare", "base.wav", "reply.wav", "1025", "2050"], true);
+    assert_eq!(d["different_frames"], 1);
+    assert_eq!(d["first_difference"], 2049);
+    l.run(&["gain", "song", "1", g, "-6"], true);
+    l.run(&["render", "song", g, "down.wav"], true);
+    l.run(&["compare", "reply.wav", "down.wav"], false);
+    l.run(&["restore", "song", "2", "1"], true);
+    l.run(&["render", "song", g, "undo.wav"], true);
+    l.run(&["compare", "reply.wav", "undo.wav"], true);
+    l.run(&["restore", "song", "3", "2"], true);
+    l.run(&["render", "song", g, "redo.wav"], true);
+    l.run(&["compare", "down.wav", "redo.wav"], true);
+    l.run(&["render", "song", g, "original.wav", "0"], true);
+    l.run(&["compare", "base.wav", "original.wav"], true);
+}
+
+#[test]
+#[ignore = "requires locally built VOLUND"]
+fn invalid_changes_leave_no_output() {
+    let l = Lab::new();
+    let g = &gain();
+    l.run(&["new", "song", g, "a.wav", "missing.wav"], false);
+    assert!(!l.file("song").exists());
+    l.run(&["new", "song", g, "a.wav"], true);
+    let manifest = l.file("song/song.json");
+    let old = fs::read(&manifest).unwrap();
+    l.run(&["gain", "song", "1", g, "-6"], false);
+    l.run(&["gain", "song", "0", g, "NaN"], false);
+    l.run(&["restore", "song", "0", "1"], false);
+    l.run(&["new", "song", g, "b.wav"], false);
+    l.run(&["render", "song", &blade(), "bad.wav"], false);
+    l.run(&["render", "song", g, "b.wav"], false);
+    assert_eq!(fs::read(&manifest).unwrap(), old);
+    let mut doc: Value = serde_json::from_slice(&old).unwrap();
+    let asset = l.file(&format!(
+        "song/asset-{}.wav",
+        doc["media_sha256"][0].as_str().unwrap()
+    ));
+    doc["snapshots"][0]["bytes"][0] = 255.into();
+    fs::write(&manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+    l.run(&["render", "song", g, "bad.wav"], false);
+    fs::write(&manifest, old).unwrap();
+    fs::copy(l.file("b.wav"), asset).unwrap();
+    l.run(&["render", "song", g, "bad.wav"], false);
+    assert!(!l.file("bad.wav").exists());
+}
+
+fn reference(l: &Lab, example: &str, params: &[&str], file: &str) {
+    let result = Command::new(root().join("target/release/volund"))
+        .current_dir(root().join("examples").join(example))
+        .args(["listen", "--input"])
+        .arg(l.file("b.wav"))
+        .arg("--out")
+        .arg(l.file("reference"))
+        .arg("--json")
+        .arg("--set")
+        .args(params)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    l.run(&["compare", "reference/b.wav", file], true);
+}
+
+#[test]
+#[ignore = "requires locally built VOLUND"]
+fn direct_gain_matches_volund() {
+    let l = Lab::new();
+    let g = &gain();
+    l.run(&["new", "song", g, "b.wav"], true);
+    l.run(&["gain", "song", "0", g, "-6"], true);
+    l.run(&["render", "song", g, "edited.wav"], true);
+    reference(&l, "plain-gain", &["gain=-6"], "edited.wav");
+}
+
+#[test]
+#[ignore = "requires locally built VOLUND"]
+fn blade_filter_tail_extends_beyond_the_clip() {
+    let l = Lab::new();
+    let g = &blade();
+    l.run(&["new", "song", g, "a.wav"], true);
+    for (parent, key, value) in [
+        ("0", "drive", "22"),
+        ("1", "tone", "5600"),
+        ("2", "output", "-15"),
+        ("3", "shape", "Hard"),
+    ] {
+        l.run(&["param", "song", parent, g, key, value], true);
+    }
+    l.run(&["render", "song", g, "base.wav"], true);
+    let saved = fs::read(l.file("song/song.json")).unwrap();
+    let err = l.run(&["replace", "song", "4", g, "1", "b.wav"], false);
+    assert!(String::from_utf8_lossy(&err.stderr).contains("1025"));
+    assert_eq!(saved, fs::read(l.file("song/song.json")).unwrap());
+    assert_eq!(fs::read_dir(l.file("song")).unwrap().count(), 2);
+    l.run(&["replace", "song", "4", g, "1", "b.wav", "4800"], true);
+    l.run(&["render", "song", g, "edited.wav"], true);
+    let d = l.json(&["compare", "base.wav", "edited.wav", "0", "1025"], false);
+    assert_eq!(d["first_outside"], 1025);
+    reference(
+        &l,
+        "first-blade",
+        &["drive=22", "tone=5600", "volund.output=-15", "shape=Hard"],
+        "edited.wav",
+    );
+    l.run(&["restore", "song", "5", "4"], true);
+    l.run(&["render", "song", g, "undo.wav"], true);
+    l.run(&["compare", "base.wav", "undo.wav"], true);
+}
+
+#[test]
+#[ignore = "requires locally built VOLUND"]
+fn non_aligned_blocks_and_mid_tail_start() {
+    let l = Lab::new();
+    for (name, g) in [("gain", gain()), ("blade", blade())] {
+        l.run(&["new", name, &g, "b.wav", "a.wav"], true);
+        let full = format!("{name}.wav");
+        let short = format!("{name}-short.wav");
+        let part = format!("{name}-part.wav");
+        l.run(&["render", name, &g, &full], true);
+        l.run(&["render", name, &g, &short, "0", "127"], true);
+        l.run(&["compare", &full, &short], true);
+        l.run(
+            &["render", name, &g, &part, "0", "63", "1025", "1071"],
+            true,
+        );
+        let read = |file: &str| {
+            hound::WavReader::open(l.file(file))
+                .unwrap()
+                .samples::<f32>()
+                .map(|x| x.unwrap().to_bits())
+                .collect::<Vec<_>>()
+        };
+        let actual = read(&part);
+        assert_eq!(actual, read(&full)[2050..2142]);
+        if name == "blade" {
+            assert!(actual.iter().any(|x| f32::from_bits(*x) != 0.));
+        }
+        l.run(&["render", name, &g, "invalid.wav", "0", "0"], false);
+        assert!(!l.file("invalid.wav").exists());
+    }
+}

@@ -1,0 +1,81 @@
+# SMIDJA　Linux用オフラインCLI
+
+1トラック、1インサート。VOLUNDのPlain GainまたはFirst BladeをSMIDJAが直接開く。通常のレンダーではvolundコマンド、FFmpeg、音声機器、画面は不要。CLAPはこのプロセスで実行する。自分で確認した信頼できるローカルのプラグインとプロジェクトだけを使う。
+
+## 1　ビルドとテスト
+
+Linux、Rust 1.91以上、sccacheを用意し、SMIDJAのルートで実行する。Cargoが初回に依存を取得する。VOLUND_ROOTにはVOLUNDのソースディレクトリの絶対パスを指定する。試験版は 0fbe3efb92c7a12e9cb70c29b13c823f3c2309a0。UI側の固定版はそのまま。
+
+```sh
+export RUSTC_WRAPPER=sccache
+(cd "$VOLUND_ROOT" && cargo build --release --locked)
+v="$VOLUND_ROOT/target/release/volund"
+for product in plain-gain first-blade; do
+  (cd "$VOLUND_ROOT/examples/$product" && "$v" check && "$v" forge) || exit 1
+done
+export VOLUND_ROOT
+(cd core && cargo test --locked)
+cd studio
+cargo build --locked --release
+cargo test --locked --release -- --include-ignored
+```
+
+VOLUNDがない環境でもstudioで通常のcargo testを実行できる。その場合は実機材を使う5試験を除外する。全件試験では外部のvolund listenを独立した比較対象として使う。
+
+## 2　保存、変更、再読込
+
+以下はstudioディレクトリで実行する。INPUTを手元の48 kHz WAVのパスにする。ZIP版では次のように同梱の試験音を使える。
+
+```sh
+INPUT=../spec/sound/source/pulse.wav
+app=target/release/smidja
+gain="$VOLUND_ROOT/examples/plain-gain/build/Plain Gain.clap"
+blade="$VOLUND_ROOT/examples/first-blade/build/First Blade.clap"
+work=$(mktemp -d)
+"$app" new "$work/song" "$gain" "$INPUT"
+"$app" render "$work/song" "$gain" "$work/original.wav"
+"$app" gain "$work/song" 0 "$gain" -6
+"$app" render "$work/song" "$gain" "$work/minus6.wav"
+"$app" restore "$work/song" 1 0
+"$app" render "$work/song" "$gain" "$work/back.wav"
+"$app" compare "$work/original.wav" "$work/back.wav"
+"$app" info "$work/song"
+```
+
+0、1は変更元の版。実際の最新版と違えば拒否する。restoreは指定した版の内容を新しい版として保存する。ここで再び版1を使いたいときは `restore "$work/song" 2 1`。infoは検証用の全JSONを表示する。
+
+## 3　First Bladeで処理し、区間を書き出す
+
+```sh
+"$app" new "$work/fx" "$blade" "$INPUT"
+"$app" param "$work/fx" 0 "$blade" drive 22
+"$app" param "$work/fx" 1 "$blade" tone 5600
+"$app" param "$work/fx" 2 "$blade" output -15
+"$app" param "$work/fx" 3 "$blade" shape Hard
+"$app" render "$work/fx" "$blade" "$work/hard.wav"
+"$app" render "$work/fx" "$blade" "$work/middle.wav" 4 127 67200 134400
+```
+
+最終行では版4を127フレームずつ処理し、67,200以上134,400未満の音声フレームを保存する。冒頭から再計算してフィルターの余韻を保持する。処理単位は1〜512、既定は512。ほかの操作は `smidja --help` で確認できる。
+
+## 4　2滴目だけを交換する
+
+ZIPのspec/studio-demo内には試聴用に音量調整した編集前の3区間と交換用の1区間がある。ファイルはそれぞれ1.4秒。
+
+```sh
+d=../spec/studio-demo
+"$app" new "$work/drops" "$gain" "$d/in0.wav" "$d/in1.wav" "$d/in2.wav"
+"$app" render "$work/drops" "$gain" "$work/a.wav"
+"$app" replace "$work/drops" 0 "$gain" 2 "$d/hit.wav"
+"$app" render "$work/drops" "$gain" "$work/b.wav"
+"$app" compare "$work/a.wav" "$work/b.wav" 67200 134400
+```
+
+replaceは対象クリップと同じ長さだけを受け付ける。編集前後を別インスタンスで全体処理して許可範囲外の差を調べる。範囲外に差があれば変更を保存しない。必要な場合だけ最後の引数で末尾の許可フレーム数を追加する。次のクリップに重なる場合もその分が変更可能になる。設定変更時の自動検査は未実装。
+
+## 5　現時点の制約
+
+- 入力は48 kHzのモノまたはステレオ、16/24 bit整数か32 bit float。モノは左右に複製。出力はステレオ32 bit floatで比較用の末尾0.1秒を付ける。最後の無音部分もフィルターを通す。compareは同じ形式と長さを要求し、PCMのビットを比較する。
+- 最大5分、128クリップを隙間なく配置、512回の編集まで。全体をメモリ上で処理する。実時間の再生や録音、動作中のコールバックや再起動要求、任意のCLAP製品には未対応。
+- song.jsonには素材の検査値、プラグインの製品IDとバイナリの検査値、操作列、各版のCLAP状態を保存。素材は同じフォルダに複製。プラグインは含めない。OS・ビルドが違うバイナリに自動移行しない。検査値は破損や取り違えを検出するためのもので、出所の保証ではない。
+- 状態は処理開始前の設定。動作中のメモリや演奏位置を保存する仕組みは未実装。出力WAVは新しいパスにのみ書く。作成や変更の失敗時にはエラー終了する。

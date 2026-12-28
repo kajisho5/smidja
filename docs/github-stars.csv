@@ -1,0 +1,825 @@
+﻿順位,GitHub,Stars,License hint,Archived flag,URL,Query IDs,調査時の名前
+1,ollama/ollama,191702,MIT,False,https://github.com/ollama/ollama,44,ollama/ollama
+2,ggml-org/llama.cpp,141049,MIT,False,https://github.com/ggml-org/llama.cpp,43,ggml-org/llama.cpp
+3,rustdesk/rustdesk,138116,AGPL-3.0,False,https://github.com/rustdesk/rustdesk,46,rustdesk/rustdesk
+4,earendil-works/pi,130163,MIT,False,https://github.com/earendil-works/pi,44,badlogic/pi-mono
+5,openai/whisper,116631,MIT,False,https://github.com/openai/whisper,43,openai/whisper
+6,zed-industries/zed,97745,NOASSERTION,False,https://github.com/zed-industries/zed,44,zed-industries/zed
+7,obsproject/obs-studio,81889,GPL-2.0,False,https://github.com/obsproject/obs-studio,46,obsproject/obs-studio
+8,code-yeongyu/oh-my-openagent,71655,NOASSERTION,False,https://github.com/code-yeongyu/oh-my-openagent,14,code-yeongyu/oh-my-openagent
+9,FFmpeg/FFmpeg,70903,NOASSERTION,False,https://github.com/FFmpeg/FFmpeg,45,FFmpeg/FFmpeg
+10,BerriAI/litellm,66285,NOASSERTION,False,https://github.com/BerriAI/litellm,44,BerriAI/litellm
+11,ggml-org/whisper.cpp,56539,MIT,False,https://github.com/ggml-org/whisper.cpp,43,ggml-org/whisper.cpp
+12,tldraw/tldraw,51982,NOASSERTION,False,https://github.com/tldraw/tldraw,44,tldraw/tldraw
+13,emilk/egui,33100,Apache-2.0,False,https://github.com/emilk/egui,44,emilk/egui
+14,openai/openai-agents-python,31626,MIT,False,https://github.com/openai/openai-agents-python,44,openai/openai-agents-python
+15,deezer/spleeter,28590,MIT,False,https://github.com/deezer/spleeter,43,deezer/spleeter
+16,Anjok07/ultimatevocalremovergui,28363,NOASSERTION,False,https://github.com/Anjok07/ultimatevocalremovergui,9,Anjok07/ultimatevocalremovergui
+17,slint-ui/slint,25160,NOASSERTION,False,https://github.com/slint-ui/slint,44,slint-ui/slint
+18,facebookresearch/audiocraft,24123,MIT,False,https://github.com/facebookresearch/audiocraft,11,facebookresearch/audiocraft
+19,a2ui-project/a2ui,20564,Apache-2.0,False,https://github.com/a2ui-project/a2ui,44,google/A2UI
+20,vercel-labs/json-render,20236,Apache-2.0,False,https://github.com/vercel-labs/json-render,44,vercel-labs/json-render
+21,magenta/magenta,19769,Apache-2.0,True,https://github.com/magenta/magenta,11,magenta/magenta
+22,bytecodealliance/wasmtime,19059,Apache-2.0,False,https://github.com/bytecodealliance/wasmtime,44,bytecodealliance/wasmtime
+23,ffmpegwasm/ffmpeg.wasm,18127,MIT,False,https://github.com/ffmpegwasm/ffmpeg.wasm,45,ffmpegwasm/ffmpeg.wasm
+24,xbtlin/ai-berkshire,17576,MIT,False,https://github.com/xbtlin/ai-berkshire,14,xbtlin/ai-berkshire
+25,ACE-Music/ACE-Step-1.5,16842,MIT,False,https://github.com/ACE-Music/ACE-Step-1.5,11,ACE-Music/ACE-Step-1.5
+26,multimodal-art-projection/YuE,14207,Apache-2.0,False,https://github.com/multimodal-art-projection/YuE,11,multimodal-art-projection/YuE
+27,LMMS/lmms,10903,GPL-2.0,False,https://github.com/LMMS/lmms,43,LMMS/lmms
+28,librosa/librosa,10585,ISC,False,https://github.com/librosa/librosa,43,librosa/librosa
+29,ZeroLu/awesome-nanobanana-pro,10510,MIT,False,https://github.com/ZeroLu/awesome-nanobanana-pro,14,ZeroLu/awesome-nanobanana-pro
+30,facebookresearch/demucs,10467,MIT,True,https://github.com/facebookresearch/demucs,43,facebookresearch/demucs
+31,open-mmlab/Amphion,10368,MIT,False,https://github.com/open-mmlab/Amphion,11,open-mmlab/Amphion
+32,anthropics/claude-agent-sdk-python,8894,MIT,False,https://github.com/anthropics/claude-agent-sdk-python,44,anthropics/claude-agent-sdk-python
+33,microsoft/Mastering-GitHub-Copilot-for-Paired-Programming,8223,MIT,False,https://github.com/microsoft/Mastering-GitHub-Copilot-for-Paired-Programming,14,microsoft/Mastering-GitHub-Copilot-for-Paired-Programming
+34,mixxxdj/mixxx,7617,NOASSERTION,False,https://github.com/mixxxdj/mixxx,10,mixxxdj/mixxx
+35,rxi/microui,7019,MIT,False,https://github.com/rxi/microui,44,rxi/microui
+36,spotify/pedalboard,6611,GPL-3.0,False,https://github.com/spotify/pedalboard,47,spotify/pedalboard
+37,spotify/basic-pitch,6308,Apache-2.0,False,https://github.com/spotify/basic-pitch,10 12 43,spotify/basic-pitch
+38,liuzhao1225/YouDub-Desktop,6057,Apache-2.0,False,https://github.com/liuzhao1225/YouDub-Desktop,17,liuzhao1225/YouDub-Desktop
+39,xiph/rnnoise,6022,BSD-3-Clause,False,https://github.com/xiph/rnnoise,43,xiph/rnnoise
+40,extism/extism,5894,BSD-3-Clause,False,https://github.com/extism/extism,44,extism/extism
+41,Ardour/ardour,5567,NOASSERTION,False,https://github.com/Ardour/ardour,43,Ardour/ardour
+42,fspecii/ace-step-ui,5402,?,False,https://github.com/fspecii/ace-step-ui,11,fspecii/ace-step-ui
+43,ACE-Music/ACE-Step,5343,Apache-2.0,False,https://github.com/ACE-Music/ACE-Step,11,ACE-Music/ACE-Step
+44,0xShug0/audio.cpp,5183,NOASSERTION,False,https://github.com/0xShug0/audio.cpp,11,0xShug0/audio.cpp
+45,microsoft/muzic,4962,MIT,True,https://github.com/microsoft/muzic,11,microsoft/muzic
+46,storytold/soundcraft,4934,Apache-2.0,False,https://github.com/storytold/soundcraft,15,storytold/soundcraft
+47,kwai/DouZero,4717,Apache-2.0,False,https://github.com/kwai/DouZero,14,kwai/DouZero
+48,robbert-vdh/yabridge,4334,GPL-3.0,False,https://github.com/robbert-vdh/yabridge,43,robbert-vdh/yabridge
+49,modelcontextprotocol/rust-sdk,4288,NOASSERTION,False,https://github.com/modelcontextprotocol/rust-sdk,43,modelcontextprotocol/rust-sdk
+50,facebookresearch/encodec,4085,MIT,False,https://github.com/facebookresearch/encodec,43,facebookresearch/encodec
+51,RustAudio/cpal,4076,Apache-2.0,False,https://github.com/RustAudio/cpal,43,RustAudio/cpal
+52,riffusion/riffusion-hobby,3910,MIT,False,https://github.com/riffusion/riffusion-hobby,11,riffusion/riffusion-hobby
+53,HeartMuLa/heartlib,3895,Apache-2.0,False,https://github.com/HeartMuLa/heartlib,11 12,HeartMuLa/heartlib
+54,MTG/essentia,3871,AGPL-3.0,False,https://github.com/MTG/essentia,43,MTG/essentia
+55,maxrave-dev/kotlin-footguns,3804,GPL-3.0,False,https://github.com/maxrave-dev/kotlin-footguns,8,maxrave-dev/kotlin-footguns
+56,DamRsn/NeuralNote,3786,Apache-2.0,False,https://github.com/DamRsn/NeuralNote,10,DamRsn/NeuralNote
+57,asb2m10/dexed,3744,GPL-3.0,False,https://github.com/asb2m10/dexed,43,asb2m10/dexed
+58,ahujasid/ableton-mcp,3645,MIT,False,https://github.com/ahujasid/ableton-mcp,4 6 7 26 39,ahujasid/ableton-mcp
+59,SeaDve/Kooha,3596,GPL-3.0,False,https://github.com/SeaDve/Kooha,46,SeaDve/Kooha
+60,cirosantilli/china-dictatorship,3427,CC-BY-SA-4.0,False,https://github.com/cirosantilli/china-dictatorship,14,cirosantilli/china-dictatorship
+61,gcui-art/suno-api,3345,LGPL-3.0,False,https://github.com/gcui-art/suno-api,11,gcui-art/suno-api
+62,modelcontextprotocol/ext-apps,3317,NOASSERTION,False,https://github.com/modelcontextprotocol/ext-apps,44,modelcontextprotocol/ext-apps
+63,lucidrains/musiclm-pytorch,3290,MIT,False,https://github.com/lucidrains/musiclm-pytorch,11,lucidrains/musiclm-pytorch
+64,ddalcu/mlx-serve,3028,NOASSERTION,False,https://github.com/ddalcu/mlx-serve,11,ddalcu/mlx-serve
+65,jisungk/deepjazz,2893,Apache-2.0,False,https://github.com/jisungk/deepjazz,11,jisungk/deepjazz
+66,MubertAI/Mubert-Text-to-Music,2741,?,False,https://github.com/MubertAI/Mubert-Text-to-Music,11,MubertAI/Mubert-Text-to-Music
+67,shaka-project/shaka-packager,2690,NOASSERTION,False,https://github.com/shaka-project/shaka-packager,45,shaka-project/shaka-packager
+68,riffusion/riffusion-app-hobby,2672,MIT,False,https://github.com/riffusion/riffusion-app-hobby,11,riffusion/riffusion-app-hobby
+69,leemysw/yovoice,2662,Apache-2.0,False,https://github.com/leemysw/yovoice,24,leemysw/yovoice
+70,haoheliu/AudioLDM2,2651,NOASSERTION,False,https://github.com/haoheliu/AudioLDM2,11,haoheliu/AudioLDM2
+71,andremichelle/openDAW,2605,AGPL-3.0,False,https://github.com/andremichelle/openDAW,11,andremichelle/openDAW
+72,iPlug2/iPlug2,2476,NOASSERTION,False,https://github.com/iPlug2/iPlug2,43,iPlug2/iPlug2
+73,steinbergmedia/vst3sdk,2434,MIT,False,https://github.com/steinbergmedia/vst3sdk,43,SteinbergMedia/vst3sdk
+74,earlephilhower/ESP8266Audio,2427,GPL-3.0,False,https://github.com/earlephilhower/ESP8266Audio,10,earlephilhower/ESP8266Audio
+75,adithya-s-k/AI-Engineering.academy,2410,MIT,False,https://github.com/adithya-s-k/AI-Engineering.academy,14,adithya-s-k/AI-Engineering.academy
+76,free-audio/clap,2401,MIT,False,https://github.com/free-audio/clap,43,free-audio/clap
+77,muscriptor/muscriptor,2353,MIT,False,https://github.com/muscriptor/muscriptor,12,muscriptor/muscriptor
+78,mtytel/vital,2280,GPL-3.0,False,https://github.com/mtytel/vital,43,mtytel/vital
+79,falkTX/Carla,2228,?,False,https://github.com/falkTX/Carla,43,falkTX/Carla
+80,PipeWire/pipewire,2192,NOASSERTION,False,https://github.com/PipeWire/pipewire,43,PipeWire/pipewire
+81,gege-circle/.github,2182,?,False,https://github.com/gege-circle/.github,14,gege-circle/.github
+82,monocasual/giada,2152,GPL-3.0,False,https://github.com/monocasual/giada,20,monocasual/giada
+83,magenta/magenta-js,2137,Apache-2.0,False,https://github.com/magenta/magenta-js,11,magenta/magenta-js
+84,salu133445/musegan,2048,MIT,False,https://github.com/salu133445/musegan,11,salu133445/musegan
+85,pierpaolo28/Awesome-FDE-Roadmap,1853,MIT,False,https://github.com/pierpaolo28/Awesome-FDE-Roadmap,14,pierpaolo28/Awesome-FDE-Roadmap
+86,magenta/mt3,1790,Apache-2.0,False,https://github.com/magenta/mt3,12 43,magenta/mt3
+87,ZFTurbo/Music-Source-Separation-Training,1717,MIT,False,https://github.com/ZFTurbo/Music-Source-Separation-Training,9,ZFTurbo/Music-Source-Separation-Training
+88,ad-si/awesome-music-production,1602,ISC,False,https://github.com/ad-si/awesome-music-production,10,ad-si/awesome-music-production
+89,nomadkaraoke/python-audio-separator,1599,MIT,False,https://github.com/nomadkaraoke/python-audio-separator,43,nomadkaraoke/python-audio-separator
+90,slhck/ffmpeg-normalize,1555,NOASSERTION,False,https://github.com/slhck/ffmpeg-normalize,45,slhck/ffmpeg-normalize
+91,jofizcd/Soul-of-Waifu,1549,NOASSERTION,False,https://github.com/jofizcd/Soul-of-Waifu,14,jofizcd/Soul-of-Waifu
+92,mikeroyal/PipeWire-Guide,1539,?,False,https://github.com/mikeroyal/PipeWire-Guide,20,mikeroyal/PipeWire-Guide
+93,sigsep/open-unmix-pytorch,1530,MIT,False,https://github.com/sigsep/open-unmix-pytorch,9,sigsep/open-unmix-pytorch
+94,Tracktion/tracktion_engine,1520,NOASSERTION,False,https://github.com/Tracktion/tracktion_engine,47,Tracktion/tracktion_engine
+95,MeadowlarkDAW/Meadowlark,1501,AGPL-3.0,False,https://github.com/MeadowlarkDAW/Meadowlark,15,MeadowlarkDAW/Meadowlark
+96,xxxily/hello-ai,1423,MIT,False,https://github.com/xxxily/hello-ai,14,xxxily/hello-ai
+97,DBraun/DawDreamer,1395,GPL-3.0,False,https://github.com/DBraun/DawDreamer,47,DBraun/DawDreamer
+98,Ka1-S/LYNX-SHARE,1395,AGPL-3.0,False,https://github.com/Ka1-S/LYNX-SHARE,20,Ka1-S/LYNX-SHARE
+99,chrisdonahue/wavegan,1385,MIT,False,https://github.com/chrisdonahue/wavegan,43,chrisdonahue/wavegan
+100,bytedance/music_source_separation,1381,NOASSERTION,True,https://github.com/bytedance/music_source_separation,9,bytedance/music_source_separation
+101,vgmtrans/vgmtrans,1325,Zlib,False,https://github.com/vgmtrans/vgmtrans,10,vgmtrans/vgmtrans
+102,musicinformationretrieval/musicinformationretrieval.com,1313,MIT,False,https://github.com/musicinformationretrieval/musicinformationretrieval.com,13,musicinformationretrieval/musicinformationretrieval.com
+103,zinggAI/zingg,1286,AGPL-3.0,False,https://github.com/zinggAI/zingg,14,zinggAI/zingg
+104,SUC-DriverOld/MSST-WebUI,1282,AGPL-3.0,True,https://github.com/SUC-DriverOld/MSST-WebUI,9,SUC-DriverOld/MSST-WebUI
+105,nota-daw/nota,1172,AGPL-3.0,False,https://github.com/nota-daw/nota,20,nota-daw/nota
+106,lucidrains/BS-RoFormer,1082,MIT,False,https://github.com/lucidrains/BS-RoFormer,9,lucidrains/BS-RoFormer
+107,facebookresearch/DeFormer,1077,NOASSERTION,False,https://github.com/facebookresearch/DeFormer,9,facebookresearch/DeFormer
+108,shibco/ableton-linux,1052,LGPL-2.1,False,https://github.com/shibco/ableton-linux,20,shibco/ableton-linux
+109,DominikScholz/walzer,1041,MIT,False,https://github.com/DominikScholz/walzer,23,DominikScholz/walzer
+110,surikov/webaudiofont,991,GPL-3.0,False,https://github.com/surikov/webaudiofont,10,surikov/webaudiofont
+111,microsoft/rag-time,924,MIT,False,https://github.com/microsoft/rag-time,14,microsoft/rag-time
+112,tuneflow/tuneflow-py,907,MIT,False,https://github.com/tuneflow/tuneflow-py,6 26,tuneflow/tuneflow-py
+113,Ryota-Kawamura/Mathematics-for-Machine-Learning-and-Data-Science-Specialization,895,?,False,https://github.com/Ryota-Kawamura/Mathematics-for-Machine-Learning-and-Data-Science-Specialization,14,Ryota-Kawamura/Mathematics-for-Machine-Learning-and-Data-Science-Specialization
+114,DISTRHO/DPF,891,ISC,False,https://github.com/DISTRHO/DPF,43,DISTRHO/DPF
+115,pymss-project/pymss-studio,882,AGPL-3.0,False,https://github.com/pymss-project/pymss-studio,9,pymss-project/pymss-studio
+116,flatpak/xdg-desktop-portal,854,?,False,https://github.com/flatpak/xdg-desktop-portal,46,flatpak/xdg-desktop-portal
+117,andabi/music-source-separation,797,?,False,https://github.com/andabi/music-source-separation,9,andabi/music-source-separation
+118,jaisurya-dev-art/rigby2d,791,Apache-2.0,False,https://github.com/jaisurya-dev-art/rigby2d,23,jaisurya-dev-art/rigby2d
+119,baconpaul/airwin2rack,778,MIT,False,https://github.com/baconpaul/airwin2rack,6,baconpaul/airwin2rack
+120,wyzowl/sfx-kit,771,CC0-1.0,False,https://github.com/wyzowl/sfx-kit,17,wyzowl/sfx-kit
+121,trypear/pearai-master,771,?,False,https://github.com/trypear/pearai-master,14,trypear/pearai-master
+122,minhnv0807/ai-business-skills,767,MIT,False,https://github.com/minhnv0807/ai-business-skills,14,minhnv0807/ai-business-skills
+123,mir-evaluation/mir_eval,720,MIT,False,https://github.com/mir-evaluation/mir_eval,13,mir-evaluation/mir_eval
+124,JoepVanlier/JSFX,674,MIT,False,https://github.com/JoepVanlier/JSFX,29,JoepVanlier/JSFX
+125,microsoft/Resource2Skill,669,MIT,False,https://github.com/microsoft/Resource2Skill,8,microsoft/Resource2Skill
+126,seagitbyte1990/steinberg-spectralayers-pro-11,653,NOASSERTION,False,https://github.com/seagitbyte1990/steinberg-spectralayers-pro-11,6 21,seagitbyte1990/steinberg-spectralayers-pro-11
+127,sorlov91/image-line-poizone,650,NOASSERTION,False,https://github.com/sorlov91/image-line-poizone,20,sorlov91/image-line-poizone
+128,atria-asi/Atria-Dawn,645,MIT,False,https://github.com/atria-asi/Atria-Dawn,7,atria-asi/Atria-Dawn
+129,justinsalamon/audio_to_midi_melodia,644,?,False,https://github.com/justinsalamon/audio_to_midi_melodia,10,justinsalamon/audio_to_midi_melodia
+130,ravibennett966/tracktion-biotek-2,644,NOASSERTION,False,https://github.com/ravibennett966/tracktion-biotek-2,10,ravibennett966/tracktion-biotek-2
+131,shell-media478/steinberg-groove-agent-6,643,NOASSERTION,False,https://github.com/shell-media478/steinberg-groove-agent-6,19,shell-media478/steinberg-groove-agent-6
+132,black-plus58/vdmx,642,NOASSERTION,False,https://github.com/black-plus58/vdmx,10,black-plus58/vdmx
+133,joanfreitas81/slate-digital-fresh-air,641,NOASSERTION,False,https://github.com/joanfreitas81/slate-digital-fresh-air,14,joanfreitas81/slate-digital-fresh-air
+134,bilal-studio-2001/ardour,639,NOASSERTION,False,https://github.com/bilal-studio-2001/ardour,20,bilal-studio-2001/ardour
+135,Neutone/neutone_sdk,639,LGPL-2.1,False,https://github.com/Neutone/neutone_sdk,21,Neutone/neutone_sdk
+136,Labsandwhite66/tal-u-no-lx,639,NOASSERTION,False,https://github.com/Labsandwhite66/tal-u-no-lx,21,Labsandwhite66/tal-u-no-lx
+137,xr843/Master-skill,633,NOASSERTION,False,https://github.com/xr843/Master-skill,14,xr843/Master-skill
+138,feross/bitmidi.com,623,?,False,https://github.com/feross/bitmidi.com,10,feross/bitmidi.com
+139,kobimusic/dettato,622,Apache-2.0,False,https://github.com/kobimusic/dettato,10,kobimusic/dettato
+140,VASTDynamics/Vaporizer2,620,GPL-3.0,False,https://github.com/VASTDynamics/Vaporizer2,20,VASTDynamics/Vaporizer2
+141,reaper-oss/sws,601,MIT,False,https://github.com/reaper-oss/sws,29 43,reaper-oss/sws
+142,apistol78/traktor,599,MPL-2.0,False,https://github.com/apistol78/traktor,23,apistol78/traktor
+143,Yujia-Yan/Transkun,588,MIT,False,https://github.com/Yujia-Yan/Transkun,10 12,Yujia-Yan/Transkun
+144,Ameobea/web-synth,587,NOASSERTION,False,https://github.com/Ameobea/web-synth,15,Ameobea/web-synth
+145,psycha0s/airwave,586,MIT,False,https://github.com/psycha0s/airwave,21,psycha0s/airwave
+146,rakuri255/UltraSinger,583,MIT,False,https://github.com/rakuri255/UltraSinger,10 24,rakuri255/UltraSinger
+147,salesforce/CodeRL,579,BSD-3-Clause,False,https://github.com/salesforce/CodeRL,14,salesforce/CodeRL
+148,adrianhajdin/ai_mock_interviews,579,?,False,https://github.com/adrianhajdin/ai_mock_interviews,14,adrianhajdin/ai_mock_interviews
+149,wuxiran/cc-pane,571,MIT,False,https://github.com/wuxiran/cc-pane,14,wuxiran/cc-pane
+150,ingui-n/musescore-downloader,567,MIT,False,https://github.com/ingui-n/musescore-downloader,10,ingui-n/musescore-downloader
+151,QuantaAlpha/RepoMaster,561,?,False,https://github.com/QuantaAlpha/RepoMaster,14,QuantaAlpha/RepoMaster
+152,sfztools/sfizz,537,BSD-2-Clause,False,https://github.com/sfztools/sfizz,43,sfztools/sfizz
+153,AliceNavigator/Music-Source-Separation-Training-GUI,507,MIT,False,https://github.com/AliceNavigator/Music-Source-Separation-Training-GUI,9,AliceNavigator/Music-Source-Separation-Training-GUI
+154,guan-yuan/Awesome-Singing-Voice-Synthesis-and-Singing-Voice-Conversion,500,?,False,https://github.com/guan-yuan/Awesome-Singing-Voice-Synthesis-and-Singing-Voice-Conversion,12,guan-yuan/Awesome-Singing-Voice-Synthesis-and-Singing-Voice-Conversion
+155,ReaTeam/ReaScripts,480,?,False,https://github.com/ReaTeam/ReaScripts,43,ReaTeam/ReaScripts
+156,koki7o/claude-code-for-beginners,477,?,False,https://github.com/koki7o/claude-code-for-beginners,14,koki7o/claude-code-for-beginners
+157,Yuan-ManX/audio-development-tools,476,MIT,False,https://github.com/Yuan-ManX/audio-development-tools,25,Yuan-ManX/audio-development-tools
+158,jamesmawm/mastering-python-for-finance-second-edition,472,?,False,https://github.com/jamesmawm/mastering-python-for-finance-second-edition,14,jamesmawm/mastering-python-for-finance-second-edition
+159,Hemant-reynolds/izotope-ozone-10-advanced,468,NOASSERTION,False,https://github.com/Hemant-reynolds/izotope-ozone-10-advanced,14,Hemant-reynolds/izotope-ozone-10-advanced
+160,dev-wind49/izotope-neutron-5,462,NOASSERTION,False,https://github.com/dev-wind49/izotope-neutron-5,14 17,dev-wind49/izotope-neutron-5
+161,k8ssandra/k8ssandra,462,Apache-2.0,False,https://github.com/k8ssandra/k8ssandra,29,k8ssandra/k8ssandra
+162,Anjaliwoods1998/izotope-ozone-11-standard,461,NOASSERTION,False,https://github.com/Anjaliwoods1998/izotope-ozone-11-standard,14 21,Anjaliwoods1998/izotope-ozone-11-standard
+163,Nataliadesign106/image-line-harmor,460,NOASSERTION,False,https://github.com/Nataliadesign106/image-line-harmor,20,Nataliadesign106/image-line-harmor
+164,sjtu-sai-agents/ML-Master,459,?,False,https://github.com/sjtu-sai-agents/ML-Master,14,sjtu-sai-agents/ML-Master
+165,leaf-free/ik-multimedia-amplitube-tonex,459,NOASSERTION,False,https://github.com/leaf-free/ik-multimedia-amplitube-tonex,24,leaf-free/ik-multimedia-amplitube-tonex
+166,Kuznetsovmegan/air-music-tech-vacuum-pro,458,NOASSERTION,False,https://github.com/Kuznetsovmegan/air-music-tech-vacuum-pro,6,Kuznetsovmegan/air-music-tech-vacuum-pro
+167,quang-song/tokyo-dawn-labs-tdr-proximity,457,NOASSERTION,False,https://github.com/quang-song/tokyo-dawn-labs-tdr-proximity,20,quang-song/tokyo-dawn-labs-tdr-proximity
+168,aminam3hta8437/audio-ease-altiverb-8,457,NOASSERTION,False,https://github.com/aminam3hta8437/audio-ease-altiverb-8,10,aminam3hta8437/audio-ease-altiverb-8
+169,Oleg-walker/cherry-audio-dco-106,456,NOASSERTION,False,https://github.com/Oleg-walker/cherry-audio-dco-106,20,Oleg-walker/cherry-audio-dco-106
+170,Patchdesign01/air-music-tech-boom,456,NOASSERTION,False,https://github.com/Patchdesign01/air-music-tech-boom,6,Patchdesign01/air-music-tech-boom
+171,Hendral3bedev6/image-line-sawer,455,NOASSERTION,False,https://github.com/Hendral3bedev6/image-line-sawer,20,Hendral3bedev6/image-line-sawer
+172,adamjmurray/producer-pal,455,MIT,False,https://github.com/adamjmurray/producer-pal,45,adamjmurray/producer-pal
+173,mason369/music-to-midi,454,MIT,False,https://github.com/mason369/music-to-midi,10,mason369/music-to-midi
+174,Eduardo-grigoriev/arturia-delay-tape-201,453,NOASSERTION,False,https://github.com/Eduardo-grigoriev/arturia-delay-tape-201,20,Eduardo-grigoriev/arturia-delay-tape-201
+175,Isabellaalekseev/reworkd,453,NOASSERTION,False,https://github.com/Isabellaalekseev/reworkd,24,Isabellaalekseev/reworkd
+176,patel-oksana-7/audio-ease-altiverb-7,451,NOASSERTION,False,https://github.com/patel-oksana-7/audio-ease-altiverb-7,10,patel-oksana-7/audio-ease-altiverb-7
+177,andigroup09/image-line-autogun,450,NOASSERTION,False,https://github.com/andigroup09/image-line-autogun,20,andigroup09/image-line-autogun
+178,bsidorov24/arturia-tape-mello-fi,445,NOASSERTION,False,https://github.com/bsidorov24/arturia-tape-mello-fi,10,bsidorov24/arturia-tape-mello-fi
+179,Juanhacker051/FOTOSPLOIT-,444,?,False,https://github.com/Juanhacker051/FOTOSPLOIT-,14,Juanhacker051/FOTOSPLOIT-
+180,inikolax/remiqora,426,MIT,False,https://github.com/inikolax/remiqora,6 24,inikolax/remiqora
+181,wesammustafa/opencode-primer,425,MIT,False,https://github.com/wesammustafa/opencode-primer,14,wesammustafa/opencode-primer
+182,Oh-Sheet-Team/oh-sheet,425,MIT,False,https://github.com/Oh-Sheet-Team/oh-sheet,24,Oh-Sheet-Team/oh-sheet
+183,sdkbranchteam/algoriddim-djay-pro-ai-windows,421,NOASSERTION,False,https://github.com/sdkbranchteam/algoriddim-djay-pro-ai-windows,17 21,sdkbranchteam/algoriddim-djay-pro-ai-windows
+184,miskibin/synkopa,421,AGPL-3.0,False,https://github.com/miskibin/synkopa,4 6 15 19,miskibin/synkopa
+185,hluaguo/learn-faster-kit,421,MIT,False,https://github.com/hluaguo/learn-faster-kit,14,hluaguo/learn-faster-kit
+186,adobe-research/DeepAFx-ST,420,NOASSERTION,False,https://github.com/adobe-research/DeepAFx-ST,28,adobe-research/DeepAFx-ST
+187,cfillion/reapack,417,LGPL-3.0,True,https://github.com/cfillion/reapack,29 43,cfillion/reapack
+188,Gitni50/steinberg-groove-agent-5,416,NOASSERTION,False,https://github.com/Gitni50/steinberg-groove-agent-5,19,Gitni50/steinberg-groove-agent-5
+189,rihebty/flow-kit,415,MIT,False,https://github.com/rihebty/flow-kit,14,rihebty/flow-kit
+190,jenkinsyong4/steinberg-cubase-14-elements,415,NOASSERTION,False,https://github.com/jenkinsyong4/steinberg-cubase-14-elements,10,jenkinsyong4/steinberg-cubase-14-elements
+191,Saurabhdesign6/ardour-8,413,NOASSERTION,False,https://github.com/Saurabhdesign6/ardour-8,20,Saurabhdesign6/ardour-8
+192,Goodplus15/avid-pro-tools-intro,412,NOASSERTION,False,https://github.com/Goodplus15/avid-pro-tools-intro,10,Goodplus15/avid-pro-tools-intro
+193,Tendai30/arturia-minifreak-v,412,NOASSERTION,False,https://github.com/Tendai30/arturia-minifreak-v,20,Tendai30/arturia-minifreak-v
+194,stephanieworks/toontrack-grand-piano-ezx,410,NOASSERTION,False,https://github.com/stephanieworks/toontrack-grand-piano-ezx,10,stephanieworks/toontrack-grand-piano-ezx
+195,KernelOwlOld/avid-pro-tools-artist,407,NOASSERTION,False,https://github.com/KernelOwlOld/avid-pro-tools-artist,10,KernelOwlOld/avid-pro-tools-artist
+196,Elizabethn52/tracktion-dawesome-novum,406,NOASSERTION,False,https://github.com/Elizabethn52/tracktion-dawesome-novum,10,Elizabethn52/tracktion-dawesome-novum
+197,fabox-os/Pro-Wave,404,GPL-3.0,False,https://github.com/fabox-os/Pro-Wave,15 20,fabox-os/Pro-Wave
+198,cirosantilli/china-dictatroship-7,404,CC-BY-SA-4.0,False,https://github.com/cirosantilli/china-dictatroship-7,14,cirosantilli/china-dictatroship-7
+199,microsoft/mastering-github-copilot-for-dotnet-csharp-developers,401,MIT,False,https://github.com/microsoft/mastering-github-copilot-for-dotnet-csharp-developers,14,microsoft/mastering-github-copilot-for-dotnet-csharp-developers
+200,bilelmoussaoui/ashpd,390,MIT,False,https://github.com/bilelmoussaoui/ashpd,46,bilelmoussaoui/ashpd
+201,n1m21n/Infinite,385,NOASSERTION,False,https://github.com/n1m21n/Infinite,4 20,n1m21n/Infinite
+202,spotify/basic-pitch-ts,373,Apache-2.0,False,https://github.com/spotify/basic-pitch-ts,10,spotify/basic-pitch-ts
+203,luckrnx09/python-guide-for-javascript-engineers,363,NOASSERTION,False,https://github.com/luckrnx09/python-guide-for-javascript-engineers,14,luckrnx09/python-guide-for-javascript-engineers
+204,devicedaw/device,354,AGPL-3.0,False,https://github.com/devicedaw/device,15,devicedaw/device
+205,FORARTfe/HyMPS,337,GPL-3.0,False,https://github.com/FORARTfe/HyMPS,25,FORARTfe/HyMPS
+206,ai-hpc/ai-hardware-engineer-roadmap,328,MIT,False,https://github.com/ai-hpc/ai-hardware-engineer-roadmap,14,ai-hpc/ai-hardware-engineer-roadmap
+207,pmaillot/X32-Behringer,325,?,False,https://github.com/pmaillot/X32-Behringer,29,pmaillot/X32-Behringer
+208,ai-hero-dev/ai-sdk-v6-crash-course,325,?,False,https://github.com/ai-hero-dev/ai-sdk-v6-crash-course,14,ai-hero-dev/ai-sdk-v6-crash-course
+209,huanchong-99/SoloDawn,314,Apache-2.0,False,https://github.com/huanchong-99/SoloDawn,6 19 39,huanchong-99/SoloDawn
+210,karanb192/algo-sensei,311,MIT,False,https://github.com/karanb192/algo-sensei,14,karanb192/algo-sensei
+211,asigalov61/Tegridy-MIDI-Dataset,310,Apache-2.0,False,https://github.com/asigalov61/Tegridy-MIDI-Dataset,24,asigalov61/Tegridy-MIDI-Dataset
+212,renoise/tools,305,MIT,False,https://github.com/renoise/tools,10,renoise/tools
+213,Conceptual-Machines/magda-core,293,GPL-3.0,False,https://github.com/Conceptual-Machines/magda-core,4 6 7 22 24 26 28 35,Conceptual-Machines/magda-core
+214,molyswu/hand_detection,292,?,False,https://github.com/molyswu/hand_detection,14,molyswu/hand_detection
+215,bmz404/ReelCue,289,MIT,False,https://github.com/bmz404/ReelCue,6 19 39,bmz404/ReelCue
+216,helgoboss/helgobox,287,GPL-3.0,False,https://github.com/helgoboss/helgobox,29 43,helgoboss/helgobox
+217,MongLong0214/logic-pro-mcp,285,MIT,False,https://github.com/MongLong0214/logic-pro-mcp,4,MongLong0214/logic-pro-mcp
+218,shahadot786/complete-full-stack-roadmap,282,MIT,False,https://github.com/shahadot786/complete-full-stack-roadmap,14,shahadot786/complete-full-stack-roadmap
+219,innermost47/obsidian-neural,281,NOASSERTION,False,https://github.com/innermost47/obsidian-neural,6 7 21 26,innermost47/obsidian-neural
+220,kiri603/To-Sheet-Music-Skill,274,MIT,False,https://github.com/kiri603/To-Sheet-Music-Skill,10,kiri603/To-Sheet-Music-Skill
+221,yesbhautik/Master-AI-BOT,267,MIT,False,https://github.com/yesbhautik/Master-AI-BOT,14,yesbhautik/Master-AI-BOT
+222,PetrIvan/chord-seq-ai-app,254,MIT,False,https://github.com/PetrIvan/chord-seq-ai-app,28,PetrIvan/chord-seq-ai-app
+223,prokopyl/clack,251,Apache-2.0,False,https://github.com/prokopyl/clack,45,prokopyl/clack
+224,yeasy/ai_beginner_guide,251,?,False,https://github.com/yeasy/ai_beginner_guide,14,yeasy/ai_beginner_guide
+225,danderfer/Comp_Sci_Sem_2,242,?,False,https://github.com/danderfer/Comp_Sci_Sem_2,8 18,danderfer/Comp_Sci_Sem_2
+226,rosasynthesiz/flstudio-mcp,241,MIT,False,https://github.com/rosasynthesiz/flstudio-mcp,4 6 7 17 24 35 39,rosasynthesiz/flstudio-mcp
+227,NFJones/audio-to-midi,236,MIT,False,https://github.com/NFJones/audio-to-midi,10,NFJones/audio-to-midi
+228,X-Raym/REAPER-ReaScripts,235,GPL-3.0,False,https://github.com/X-Raym/REAPER-ReaScripts,29,X-Raym/REAPER-ReaScripts
+229,bonfire-systems/reaper-mcp,234,MIT,False,https://github.com/bonfire-systems/reaper-mcp,5 10 14 24,bonfire-systems/reaper-mcp
+230,Duoasa/Duoasa-skill,232,MIT,False,https://github.com/Duoasa/Duoasa-skill,14,Duoasa/Duoasa-skill
+231,DojoCodingLabs/remotion-superpowers,231,MIT,False,https://github.com/DojoCodingLabs/remotion-superpowers,8 22,DojoCodingLabs/remotion-superpowers
+232,adrianhajdin/travel-agency-dashboard,230,?,False,https://github.com/adrianhajdin/travel-agency-dashboard,14,adrianhajdin/travel-agency-dashboard
+233,Vets-Who-Code/ai-era-job-kit,229,?,False,https://github.com/Vets-Who-Code/ai-era-job-kit,14,Vets-Who-Code/ai-era-job-kit
+234,mRFWq7LwNPZjaVv5v6eo/cihna-dictattorshrip-8,227,CC-BY-SA-4.0,False,https://github.com/mRFWq7LwNPZjaVv5v6eo/cihna-dictattorshrip-8,14,mRFWq7LwNPZjaVv5v6eo/cihna-dictattorshrip-8
+235,tuxaudio/linux-audio-setup-scripts,224,?,False,https://github.com/tuxaudio/linux-audio-setup-scripts,29,tuxaudio/linux-audio-setup-scripts
+236,automazeio/claude-code-for-power-users,223,MIT,False,https://github.com/automazeio/claude-code-for-power-users,14,automazeio/claude-code-for-power-users
+237,read2017/learn-anything-with-AI,222,MIT,False,https://github.com/read2017/learn-anything-with-AI,14,read2017/learn-anything-with-AI
+238,panbinibn/OpenPacketFix_,219,MIT,False,https://github.com/panbinibn/OpenPacketFix_,14,panbinibn/OpenPacketFix_
+239,tuneflow/tuneflow,211,MIT,False,https://github.com/tuneflow/tuneflow,6 26,tuneflow/tuneflow
+240,ProjectProRepo/Agentic-AI,210,?,False,https://github.com/ProjectProRepo/Agentic-AI,14,ProjectProRepo/Agentic-AI
+241,Chrisackerman1/The-Hundred-Page-Machine-Learning-Book,210,?,False,https://github.com/Chrisackerman1/The-Hundred-Page-Machine-Learning-Book,14,Chrisackerman1/The-Hundred-Page-Machine-Learning-Book
+242,seehiong/noteflow,204,?,False,https://github.com/seehiong/noteflow,24,seehiong/noteflow
+243,ethanplusai/tempu,202,MIT,False,https://github.com/ethanplusai/tempu,6 24 39,ethanplusai/tempu
+244,Abhisheksinha1506/ai-efficiency-handbooks,201,?,False,https://github.com/Abhisheksinha1506/ai-efficiency-handbooks,14,Abhisheksinha1506/ai-efficiency-handbooks
+245,phlippe/UvA_Summaries,200,MIT,False,https://github.com/phlippe/UvA_Summaries,14,phlippe/UvA_Summaries
+246,wassermanproductions/wassermans-filmmaker-suite,196,?,False,https://github.com/wassermanproductions/wassermans-filmmaker-suite,14,wassermanproductions/wassermans-filmmaker-suite
+247,mujingquan835/Dawang-ppt,195,AGPL-3.0,False,https://github.com/mujingquan835/Dawang-ppt,6 26,mujingquan835/Dawang-ppt
+248,suhina-daw/suhina-daw,193,GPL-3.0,False,https://github.com/suhina-daw/suhina-daw,15,suhina-daw/suhina-daw
+249,8cheh/dsh-medit,192,MIT,False,https://github.com/8cheh/dsh-medit,4 6 19,8cheh/dsh-medit
+250,maolan/maolan,191,BSD-2-Clause,False,https://github.com/maolan/maolan,15,maolan/maolan
+251,yeasy/openclaw_guide,187,NOASSERTION,False,https://github.com/yeasy/openclaw_guide,14,yeasy/openclaw_guide
+252,AMAAI-Lab/Text2midi,186,MIT,False,https://github.com/AMAAI-Lab/Text2midi,24,AMAAI-Lab/Text2midi
+253,yeasy/claude_guide,185,?,False,https://github.com/yeasy/claude_guide,14,yeasy/claude_guide
+254,igrbible/Ruach_Studio,184,AGPL-3.0,False,https://github.com/igrbible/Ruach_Studio,6,igrbible/Ruach_Studio
+255,dipanjanS/mastering-intelligent-agents-langgraph-workshop-dhs2025,182,GPL-3.0,False,https://github.com/dipanjanS/mastering-intelligent-agents-langgraph-workshop-dhs2025,14,dipanjanS/mastering-intelligent-agents-langgraph-workshop-dhs2025
+256,generic-daw/generic-daw,180,GPL-3.0,False,https://github.com/generic-daw/generic-daw,15,generic-daw/generic-daw
+257,xDarkzx/Audacity-MCP,180,Apache-2.0,False,https://github.com/xDarkzx/Audacity-MCP,14,xDarkzx/Audacity-MCP
+258,koltyj/logic-pro-mcp,180,MIT,False,https://github.com/koltyj/logic-pro-mcp,4 39,koltyj/logic-pro-mcp
+259,futureboard/futureboard-studio,173,MIT,False,https://github.com/futureboard/futureboard-studio,15,futureboard/futureboard-studio
+260,xDarkzx/Reaper-MCP,173,Apache-2.0,False,https://github.com/xDarkzx/Reaper-MCP,4 5 6 14 17 22 29 39,xDarkzx/Reaper-MCP
+261,ksm26/Multi-AI-Agent-Systems-with-crewAI,172,?,False,https://github.com/ksm26/Multi-AI-Agent-Systems-with-crewAI,14,ksm26/Multi-AI-Agent-Systems-with-crewAI
+262,pierrecinema/ai-music-studio,172,GPL-3.0,False,https://github.com/pierrecinema/ai-music-studio,6 14,pierrecinema/ai-music-studio
+263,TwelveTake-Studios/reaper-mcp,169,MIT,False,https://github.com/TwelveTake-Studios/reaper-mcp,4 5 6 14 22 24 26 28 29 39,TwelveTake-Studios/reaper-mcp
+264,ZeroLu/awesome-seedance-2.5,160,MIT,False,https://github.com/ZeroLu/awesome-seedance-2.5,14,ZeroLu/awesome-seedance-2.5
+265,chkhld/jsfx,158,MIT,False,https://github.com/chkhld/jsfx,29,chkhld/jsfx
+266,JoepVanlier/Hackey-Trackey,156,MIT,False,https://github.com/JoepVanlier/Hackey-Trackey,29,JoepVanlier/Hackey-Trackey
+267,alex-on-ai/WebReaper,153,MIT,False,https://github.com/alex-on-ai/WebReaper,5,alex-on-ai/WebReaper
+268,VidyasagarMSC/Awesome-AI,152,MIT,False,https://github.com/VidyasagarMSC/Awesome-AI,14,VidyasagarMSC/Awesome-AI
+269,HeartMuLa/MuLaCover,149,Apache-2.0,False,https://github.com/HeartMuLa/MuLaCover,24,HeartMuLa/MuLaCover
+270,yeasy/ai_security_guide,149,?,False,https://github.com/yeasy/ai_security_guide,14,yeasy/ai_security_guide
+271,betweentwomidnights/gary4juce,149,AGPL-3.0,False,https://github.com/betweentwomidnights/gary4juce,6 26 28,betweentwomidnights/gary4juce
+272,424431185/pixel-asset-master-skills,148,MIT,False,https://github.com/424431185/pixel-asset-master-skills,14,424431185/pixel-asset-master-skills
+273,luonghaianh1208/2anh-studio,148,MIT,False,https://github.com/luonghaianh1208/2anh-studio,14,luonghaianh1208/2anh-studio
+274,zpc1314521/PCL2,146,MIT,False,https://github.com/zpc1314521/PCL2,14,zpc1314521/PCL2
+275,Goldwaterfung/Stratawright,146,MIT,False,https://github.com/Goldwaterfung/Stratawright,3 6 19 39 47,Goldwaterfung/Stratawright
+276,indiscipline/awesome-reaper,145,?,False,https://github.com/indiscipline/awesome-reaper,29,indiscipline/awesome-reaper
+277,sinanuozdemir/oreilly-hands-on-gpt-llm,145,?,False,https://github.com/sinanuozdemir/oreilly-hands-on-gpt-llm,14,sinanuozdemir/oreilly-hands-on-gpt-llm
+278,MaryleenAmaizu/ML-AI-Scholarships,145,?,False,https://github.com/MaryleenAmaizu/ML-AI-Scholarships,14,MaryleenAmaizu/ML-AI-Scholarships
+279,wstierhout/ableton-live-mcp,145,MIT,False,https://github.com/wstierhout/ableton-live-mcp,4 6 17 24 26 28 39,wstierhout/ableton-live-mcp
+280,Sagesheep/NarrativeEngine-P,145,MIT,False,https://github.com/Sagesheep/NarrativeEngine-P,14,Sagesheep/NarrativeEngine-P
+281,SUP3RMASS1VE/Suno-Song-Remaster,143,?,True,https://github.com/SUP3RMASS1VE/Suno-Song-Remaster,14,SUP3RMASS1VE/Suno-Song-Remaster
+282,chipnertkj/chipbox,141,?,False,https://github.com/chipnertkj/chipbox,15,chipnertkj/chipbox
+283,dschuler36/reaper-mcp-server,139,MIT,False,https://github.com/dschuler36/reaper-mcp-server,5,dschuler36/reaper-mcp-server
+284,HemantKArya/Melodfy,138,GPL-3.0,False,https://github.com/HemantKArya/Melodfy,24,HemantKArya/Melodfy
+285,ZeroLu/Ultimate-AI-Media-Generator-Skill,137,MIT,False,https://github.com/ZeroLu/Ultimate-AI-Media-Generator-Skill,14,ZeroLu/Ultimate-AI-Media-Generator-Skill
+286,dberweger2017/CFR-NLHE-6max,133,MIT,False,https://github.com/dberweger2017/CFR-NLHE-6max,14,dberweger2017/CFR-NLHE-6max
+287,IrtezaAsadRizvi/ai-megalist,133,MIT,False,https://github.com/IrtezaAsadRizvi/ai-megalist,18,IrtezaAsadRizvi/ai-megalist
+288,jtackaberry/reaticulate,131,NOASSERTION,False,https://github.com/jtackaberry/reaticulate,29,jtackaberry/reaticulate
+289,op0ai/wav0,131,AGPL-3.0,False,https://github.com/op0ai/wav0,0 6 26,op0ai/wav0
+290,daria-arch/reaper-rajamir,131,?,False,https://github.com/daria-arch/reaper-rajamir,29,daria-arch/reaper-rajamir
+291,phucnguyentvp1/frameweaver,131,MIT,False,https://github.com/phucnguyentvp1/frameweaver,17,phucnguyentvp1/frameweaver
+292,vibeforge1111/vibeship-scanner,130,Apache-2.0,False,https://github.com/vibeforge1111/vibeship-scanner,14,vibeforge1111/vibeship-scanner
+293,PacktPublishing/Mastering-NLP-from-Foundations-to-LLMs,129,MIT,False,https://github.com/PacktPublishing/Mastering-NLP-from-Foundations-to-LLMs,14,PacktPublishing/Mastering-NLP-from-Foundations-to-LLMs
+294,helgoboss/reaper-rs,129,MIT,False,https://github.com/helgoboss/reaper-rs,43,helgoboss/reaper-rs
+295,huanngzh/MIDI,127,Apache-2.0,False,https://github.com/huanngzh/MIDI,24,huanngzh/MIDI
+296,phones24/ep133-export-to-daw,124,AGPL-3.0,False,https://github.com/phones24/ep133-export-to-daw,29,phones24/ep133-export-to-daw
+297,XOCA67/izotope-ozone-11-advanced,120,?,False,https://github.com/XOCA67/izotope-ozone-11-advanced,14,XOCA67/izotope-ozone-11-advanced
+298,hr688/Deep-Cut-Video-Editor,117,?,False,https://github.com/hr688/Deep-Cut-Video-Editor,23,hr688/Deep-Cut-Video-Editor
+299,rizki-haridputra/Melody-Forge-Engine,117,?,False,https://github.com/rizki-haridputra/Melody-Forge-Engine,6,rizki-haridputra/Melody-Forge-Engine
+300,danielmeppiel/awesome-ai-native,116,NOASSERTION,False,https://github.com/danielmeppiel/awesome-ai-native,14,danielmeppiel/awesome-ai-native
+301,dreamrec/LivePilot,116,NOASSERTION,False,https://github.com/dreamrec/LivePilot,4 6 19 24 26 28 39,dreamrec/LivePilot
+302,mlm-games/yadaw,115,AGPL-3.0,False,https://github.com/mlm-games/yadaw,15,mlm-games/yadaw
+303,YatingMusic/ReaRender,114,MIT,False,https://github.com/YatingMusic/ReaRender,29,YatingMusic/ReaRender
+304,vishalmdi/ai-native-pm-os,112,?,False,https://github.com/vishalmdi/ai-native-pm-os,14,vishalmdi/ai-native-pm-os
+305,Azyrn/Scanly,111,Apache-2.0,False,https://github.com/Azyrn/Scanly,23,Azyrn/Scanly
+306,lrenault/ddsp-piano,108,Apache-2.0,False,https://github.com/lrenault/ddsp-piano,24,lrenault/ddsp-piano
+307,hcst06/DeltaHarmonicaPlayer,105,MIT,False,https://github.com/hcst06/DeltaHarmonicaPlayer,24,hcst06/DeltaHarmonicaPlayer
+308,handsomeZR-netizen/ko5.6sol,102,MIT,False,https://github.com/handsomeZR-netizen/ko5.6sol,14,handsomeZR-netizen/ko5.6sol
+309,ChinmayKaitade/N8N-AI-Agents-Masterclass,101,MIT,False,https://github.com/ChinmayKaitade/N8N-AI-Agents-Masterclass,14,ChinmayKaitade/N8N-AI-Agents-Masterclass
+310,Merserk/BeatSync-Engine,100,GPL-3.0,False,https://github.com/Merserk/BeatSync-Engine,23,Merserk/BeatSync-Engine
+311,Hazrat-Ali9/Generative-AI-Engineer,100,?,False,https://github.com/Hazrat-Ali9/Generative-AI-Engineer,14,Hazrat-Ali9/Generative-AI-Engineer
+312,Hazrat-Ali9/NLP-Engineer,99,?,False,https://github.com/Hazrat-Ali9/NLP-Engineer,14,Hazrat-Ali9/NLP-Engineer
+313,glenwrhodes/OpenDaw,96,GPL-3.0,False,https://github.com/glenwrhodes/OpenDaw,6 21 39,glenwrhodes/OpenDaw
+314,Jinghao67/conductor,93,MIT,False,https://github.com/Jinghao67/conductor,14,Jinghao67/conductor
+315,shiehn/total-reaper-mcp,93,MIT,False,https://github.com/shiehn/total-reaper-mcp,4 5,shiehn/total-reaper-mcp
+316,wegitor/reaper-reapy-mcp,92,MIT,False,https://github.com/wegitor/reaper-reapy-mcp,4 5 6,wegitor/reaper-reapy-mcp
+317,hamodywe/ClaudeCode-Mastery-Handbook,92,?,False,https://github.com/hamodywe/ClaudeCode-Mastery-Handbook,14,hamodywe/ClaudeCode-Mastery-Handbook
+318,santifiorino/dino-reinforcement-learning,92,?,False,https://github.com/santifiorino/dino-reinforcement-learning,14,santifiorino/dino-reinforcement-learning
+319,JawherKl/llm-foundations,89,MIT,False,https://github.com/JawherKl/llm-foundations,14,JawherKl/llm-foundations
+320,Bhavik-Jikadara/ai-ml-roadmap,88,Apache-2.0,False,https://github.com/Bhavik-Jikadara/ai-ml-roadmap,14,Bhavik-Jikadara/ai-ml-roadmap
+321,ngtiendong/Academic-Research-Agent-Skill,87,MIT,False,https://github.com/ngtiendong/Academic-Research-Agent-Skill,14,ngtiendong/Academic-Research-Agent-Skill
+322,iscloudready/Generative-AI-Learning-Roadmap,87,?,False,https://github.com/iscloudready/Generative-AI-Learning-Roadmap,14,iscloudready/Generative-AI-Learning-Roadmap
+323,Qian-Han/coursera-Deep-Learning-Specialization,86,?,False,https://github.com/Qian-Han/coursera-Deep-Learning-Specialization,14,Qian-Han/coursera-Deep-Learning-Specialization
+324,danielrothmann/Roth-AIR,86,GPL-3.0,True,https://github.com/danielrothmann/Roth-AIR,21,danielrothmann/Roth-AIR
+325,sanusanth/c-basic-programs,84,?,False,https://github.com/sanusanth/c-basic-programs,14,sanusanth/c-basic-programs
+326,luolianst/tsov,84,AGPL-3.0,False,https://github.com/luolianst/tsov,4 6 19 47,luolianst/tsov
+327,DharminJoshi/Awesome-Agentic-AI-Learning-Resource-By-DevKay,84,MIT,False,https://github.com/DharminJoshi/Awesome-Agentic-AI-Learning-Resource-By-DevKay,14,DharminJoshi/Awesome-Agentic-AI-Learning-Resource-By-DevKay
+328,Aryia-Behroziuan/References,82,?,False,https://github.com/Aryia-Behroziuan/References,14,Aryia-Behroziuan/References
+329,ksm26/AI-Agents-in-LangGraph,81,?,False,https://github.com/ksm26/AI-Agents-in-LangGraph,14,ksm26/AI-Agents-in-LangGraph
+330,Perlence/rpp,81,BSD-3-Clause,False,https://github.com/Perlence/rpp,16,Perlence/rpp
+331,MoonlightByte/NeverEndingQuest,80,NOASSERTION,False,https://github.com/MoonlightByte/NeverEndingQuest,14,MoonlightByte/NeverEndingQuest
+332,bermufine/dcmp,79,LGPL-2.1,False,https://github.com/bermufine/dcmp,14,bermufine/dcmp
+333,Hazrat-Ali9/Deep-Learning-With-Phitron,79,?,False,https://github.com/Hazrat-Ali9/Deep-Learning-With-Phitron,14,Hazrat-Ali9/Deep-Learning-With-Phitron
+334,808StaN/OpenStudio,77,GPL-3.0,False,https://github.com/808StaN/OpenStudio,6 17 19,808StaN/OpenStudio
+335,yeasy/context_engineering_guide,76,?,False,https://github.com/yeasy/context_engineering_guide,14,yeasy/context_engineering_guide
+336,Tayhirro/fl-native-bridge,72,MIT,False,https://github.com/Tayhirro/fl-native-bridge,4,Tayhirro/fl-native-bridge
+337,dan-k-k/vocal-gate,72,GPL-3.0,False,https://github.com/dan-k-k/vocal-gate,21,dan-k-k/vocal-gate
+338,Abdulsinsn/Scaler-2-Music-Theory-Engine,70,?,False,https://github.com/Abdulsinsn/Scaler-2-Music-Theory-Engine,7,Abdulsinsn/Scaler-2-Music-Theory-Engine
+339,glincker/ableton-skills,69,MIT,False,https://github.com/glincker/ableton-skills,4 39,glincker/ableton-skills
+340,jpoindexter/ableton-mcp,67,MIT,False,https://github.com/jpoindexter/ableton-mcp,4 6 26 28 39,jpoindexter/ableton-mcp
+341,fadelabs/phantom,59,NOASSERTION,False,https://github.com/fadelabs/phantom,4 5 6 17 26 39,fadelabs/phantom
+342,wretcher207/reaper-daemon,59,MIT,False,https://github.com/wretcher207/reaper-daemon,4 5 6 17 19 39,wretcher207/reaper-daemon
+343,user1303836/kumi,58,NOASSERTION,False,https://github.com/user1303836/kumi,4 5 19,user1303836/kumi
+344,mthines/reaper-mcp,57,MIT,False,https://github.com/mthines/reaper-mcp,4 5 6 26 37 47,mthines/reaper-mcp
+345,severilov/DL-Audio-AIMasters-Course,57,?,False,https://github.com/severilov/DL-Audio-AIMasters-Course,36,severilov/DL-Audio-AIMasters-Course
+346,DingoOz/helium-3d-composer-studio,55,Apache-2.0,False,https://github.com/DingoOz/helium-3d-composer-studio,4,DingoOz/helium-3d-composer-studio
+347,sdevil7th/OpenStudio,54,AGPL-3.0,False,https://github.com/sdevil7th/OpenStudio,6 26 28,sdevil7th/OpenStudio
+348,martinic/DrMixAISynth,54,?,False,https://github.com/martinic/DrMixAISynth,21,martinic/DrMixAISynth
+349,Linzwcs/echos,54,Apache-2.0,False,https://github.com/Linzwcs/echos,6 18,Linzwcs/echos
+350,Axyom/openwig,51,GPL-3.0,False,https://github.com/Axyom/openwig,4 39,Axyom/openwig
+351,fortunto2/superduper-dsp,49,MIT,False,https://github.com/fortunto2/superduper-dsp,5,fortunto2/superduper-dsp
+352,dcower/del2rpp,48,MIT,False,https://github.com/dcower/del2rpp,16,dcower/del2rpp
+353,nafeu/dronmakr,47,GPL-3.0,False,https://github.com/nafeu/dronmakr,6,nafeu/dronmakr
+354,gantasmo/StableDAW,47,MIT,True,https://github.com/gantasmo/StableDAW,6,gantasmo/StableDAW
+355,muser-audio/muser,44,Apache-2.0,False,https://github.com/muser-audio/muser,35 47,muser-audio/muser claw-works/muser
+356,The-OASIS-Project/dawn,41,GPL-3.0,False,https://github.com/The-OASIS-Project/dawn,6,The-OASIS-Project/dawn
+357,dax-tips/CustomVisuals,40,?,False,https://github.com/dax-tips/CustomVisuals,18,dax-tips/CustomVisuals
+358,Vocaler-AI/music-skills,38,MIT,False,https://github.com/Vocaler-AI/music-skills,8 18 35,Vocaler-AI/music-skills
+359,vkfolio/tonefold,38,GPL-3.0,False,https://github.com/vkfolio/tonefold,6 39,vkfolio/tonefold
+360,Tz-WIND/ATRI_AGENT,35,AGPL-3.0,False,https://github.com/Tz-WIND/ATRI_AGENT,4 6 7 19 26 27,Tz-WIND/ATRI_AGENT
+361,valkgardr/KGStudio,35,NOASSERTION,False,https://github.com/valkgardr/KGStudio,6 7 19,valkgardr/KGStudio
+362,henricksmedia/shimmer,35,NOASSERTION,False,https://github.com/henricksmedia/shimmer,28,henricksmedia/shimmer
+363,PradeepaRW/project-nova,34,?,False,https://github.com/PradeepaRW/project-nova,4 6 19 26,PradeepaRW/project-nova
+364,happytunesai/MidiEditor_AI,33,GPL-3.0,False,https://github.com/happytunesai/MidiEditor_AI,18,happytunesai/MidiEditor_AI
+365,mpatti/musio-create,33,?,False,https://github.com/mpatti/musio-create,6,mpatti/musio-create
+366,bolangi/nama,31,Artistic-2.0,False,https://github.com/bolangi/nama,47,bolangi/nama
+367,jacobtodd/protools-to-logic,30,NOASSERTION,False,https://github.com/jacobtodd/protools-to-logic,16,jacobtodd/protools-to-logic
+368,gantasmo/theDAW-Pinokio,29,?,False,https://github.com/gantasmo/theDAW-Pinokio,6,gantasmo/theDAW-Pinokio
+369,rodlie/airwave,29,MIT,False,https://github.com/rodlie/airwave,6,rodlie/airwave
+370,brightlikethelight/music21-mcp-server,29,MIT,False,https://github.com/brightlikethelight/music21-mcp-server,22,brightlikethelight/music21-mcp-server
+371,mainza-ai/milimomusic,29,NOASSERTION,False,https://github.com/mainza-ai/milimomusic,6 26,mainza-ai/milimomusic
+372,weellio/waivepulse,28,NOASSERTION,False,https://github.com/weellio/waivepulse,6 26 28,weellio/waivepulse
+373,BANANASJIM/bitwig-agent,28,MIT,False,https://github.com/BANANASJIM/bitwig-agent,4 6 19,BANANASJIM/bitwig-agent
+374,ptaczek/daw-mcp,26,MIT,False,https://github.com/ptaczek/daw-mcp,4 6 19 39,ptaczek/daw-mcp
+375,dawo4/DAWO,26,?,False,https://github.com/dawo4/DAWO,6 7,dawo4/DAWO
+376,ACM-VIT/Dawn,26,?,False,https://github.com/ACM-VIT/Dawn,6,ACM-VIT/Dawn
+377,OthmanAdi/loophole,26,MIT,False,https://github.com/OthmanAdi/loophole,4 6 7 26 28 35 39,OthmanAdi/loophole
+378,Garech-mas/RPPtoEXO-ver2.0,25,CC0-1.0,False,https://github.com/Garech-mas/RPPtoEXO-ver2.0,16,Garech-mas/RPPtoEXO-ver2.0
+379,iltempe/openband,25,MIT,False,https://github.com/iltempe/openband,4 6 39 47,iltempe/openband
+380,heshengtao/ai-daw,24,Apache-2.0,False,https://github.com/heshengtao/ai-daw,0 2 4 6 19 26 30,heshengtao/ai-daw
+381,CryonicsX/Sonetra-AI-Mixer,24,MIT,False,https://github.com/CryonicsX/Sonetra-AI-Mixer,28,CryonicsX/Sonetra-AI-Mixer
+382,ryurikoneko/DAWLoop,24,MIT,False,https://github.com/ryurikoneko/DAWLoop,4 5 6,ryurikoneko/DAWLoop
+383,freddyzhangxu/aibleton,23,MIT,False,https://github.com/freddyzhangxu/aibleton,8,freddyzhangxu/aibleton
+384,phuhao00/bony-agent,22,?,False,https://github.com/phuhao00/bony-agent,8 22,phuhao00/bony-agent
+385,ramonsesma/live-studio,22,NOASSERTION,False,https://github.com/ramonsesma/live-studio,6 26 28,ramonsesma/live-studio
+386,newsbubbles/ismail,22,MIT,False,https://github.com/newsbubbles/ismail,3 4 19 39,newsbubbles/ismail
+387,CharlesHolbrow/rppp,21,MPL-2.0,False,https://github.com/CharlesHolbrow/rppp,16,CharlesHolbrow/rppp
+388,alacrity-ai/sequenzia,21,?,False,https://github.com/alacrity-ai/sequenzia,0 6,alacrity-ai/sequenzia
+389,CanArslanDev/ableton-live-mcp,21,MIT,False,https://github.com/CanArslanDev/ableton-live-mcp,28,CanArslanDev/ableton-live-mcp
+390,umitunc/gemini-best-practice-skills,21,MIT,False,https://github.com/umitunc/gemini-best-practice-skills,8 22,umitunc/gemini-best-practice-skills
+391,rytho-ai/audiorective,21,MIT,False,https://github.com/rytho-ai/audiorective,4 19,rytho-ai/audiorective
+392,aker-dev/ableton-extension-skill,21,NOASSERTION,False,https://github.com/aker-dev/ableton-extension-skill,39,aker-dev/ableton-extension-skill
+393,Majiks-Studio/majiks-music-studio,21,Apache-2.0,False,https://github.com/Majiks-Studio/majiks-music-studio,28,Majiks-Studio/majiks-music-studio
+394,valentijnh/livebridge-ableton-mcp,21,MIT,False,https://github.com/valentijnh/livebridge-ableton-mcp,4 7 35 39,valentijnh/livebridge-ableton-mcp
+395,QuestepUniverse53796/FL-25.-All-respocket-Plugins-DAW,20,?,False,https://github.com/QuestepUniverse53796/FL-25.-All-respocket-Plugins-DAW,4,QuestepUniverse53796/FL-25.-All-respocket-Plugins-DAW
+396,theQuert/cc-reaper,20,Apache-2.0,False,https://github.com/theQuert/cc-reaper,5,theQuert/cc-reaper
+397,chenqianshinian/music-mv-studio,20,MIT,False,https://github.com/chenqianshinian/music-mv-studio,8,chenqianshinian/music-mv-studio
+398,MaxHaiCom/VibeGauge,19,MIT,False,https://github.com/MaxHaiCom/VibeGauge,5,MaxHaiCom/VibeGauge
+399,x42/harvid,19,GPL-2.0,False,https://github.com/x42/harvid,43,x42/harvid
+400,AceDataCloud/Skills,19,NOASSERTION,False,https://github.com/AceDataCloud/Skills,18,AceDataCloud/Skills
+401,zoejane/music_ai_prompt,18,?,False,https://github.com/zoejane/music_ai_prompt,28,zoejane/music_ai_prompt
+402,NeanderthalMan/studio-one-mcp,18,MIT,False,https://github.com/NeanderthalMan/studio-one-mcp,4,NeanderthalMan/studio-one-mcp
+403,Conceptual-Machines/reaper-dev-mcp,18,MIT,False,https://github.com/Conceptual-Machines/reaper-dev-mcp,5,Conceptual-Machines/reaper-dev-mcp
+404,Magnumja/NotchUser,18,MIT,False,https://github.com/Magnumja/NotchUser,18,Magnumja/NotchUser
+405,128-Computer/studio,18,AGPL-3.0,False,https://github.com/128-Computer/studio,19,128-Computer/studio
+406,DirtyBeastAfterTheToad/LLMidi,18,?,False,https://github.com/DirtyBeastAfterTheToad/LLMidi,7 35,DirtyBeastAfterTheToad/LLMidi
+407,MelonS/MelonS-Agents,18,MIT,False,https://github.com/MelonS/MelonS-Agents,8,MelonS/MelonS-Agents
+408,indiscipline/rearchiver,18,GPL-3.0,False,https://github.com/indiscipline/rearchiver,16,indiscipline/rearchiver
+409,simply-audio/droplets,17,MIT,False,https://github.com/simply-audio/droplets,4 7,simply-audio/droplets
+410,johannhartmann/cubase-mcp,17,Apache-2.0,False,https://github.com/johannhartmann/cubase-mcp,4 7 35 39,johannhartmann/cubase-mcp
+411,Rtur2003/FL-MCP,17,MIT,False,https://github.com/Rtur2003/FL-MCP,4 19 39,Rtur2003/FL-MCP
+412,yubraaj11/ffmpeg-mcp,16,MIT,False,https://github.com/yubraaj11/ffmpeg-mcp,22,yubraaj11/ffmpeg-mcp
+413,Jiawang1209/DAWN-Science,16,AGPL-3.0,False,https://github.com/Jiawang1209/DAWN-Science,19,Jiawang1209/DAWN-Science
+414,erayd176/helium-studio,15,MIT,False,https://github.com/erayd176/helium-studio,7 26 28 35,erayd176/helium-studio
+415,vanyashuvalov/one-take-harness,15,NOASSERTION,False,https://github.com/vanyashuvalov/one-take-harness,8,vanyashuvalov/one-take-harness
+416,audiohacking/acestep-cpp-daw,15,?,False,https://github.com/audiohacking/acestep-cpp-daw,27,audiohacking/acestep-cpp-daw
+417,slauger/suno-cli,15,MIT,False,https://github.com/slauger/suno-cli,28,slauger/suno-cli
+418,samarthmahendraneu/cadence-live,15,MIT,False,https://github.com/samarthmahendraneu/cadence-live,4,samarthmahendraneu/cadence-live
+419,synopsys0/postfader-fl-studio-mcp,15,Apache-2.0,False,https://github.com/synopsys0/postfader-fl-studio-mcp,4 39,synopsys0/postfader-fl-studio-mcp
+420,pajdarova/FenderStudioProMCP,14,MIT,False,https://github.com/pajdarova/FenderStudioProMCP,4,pajdarova/FenderStudioProMCP
+421,nodemode-dev/formwav,14,Apache-2.0,False,https://github.com/nodemode-dev/formwav,4 39,nodemode-dev/formwav
+422,Controlla-Inc/ai-agent-plugins,14,?,False,https://github.com/Controlla-Inc/ai-agent-plugins,18,Controlla-Inc/ai-agent-plugins
+423,shantanugoel/atarang,14,NOASSERTION,False,https://github.com/shantanugoel/atarang,28,shantanugoel/atarang
+424,davemod/UnityReaperParser,14,MIT,False,https://github.com/davemod/UnityReaperParser,16,davemod/UnityReaperParser
+425,zhanghuisen/ReaperAI,14,MIT,False,https://github.com/zhanghuisen/ReaperAI,4 5 19,zhanghuisen/ReaperAI
+426,s2d01/daw-midi-generator-mcp,14,MIT,False,https://github.com/s2d01/daw-midi-generator-mcp,4 39,s2d01/daw-midi-generator-mcp
+427,lizhuo-luo/DAWN,13,MIT,False,https://github.com/lizhuo-luo/DAWN,7,lizhuo-luo/DAWN
+428,kwakseongjae/dawn-cut,13,MIT,False,https://github.com/kwakseongjae/dawn-cut,4,kwakseongjae/dawn-cut
+429,sdiaoune/claw-daw,13,MIT,False,https://github.com/sdiaoune/claw-daw,19,sdiaoune/claw-daw
+430,cedrati/ableton-studio-mcp,13,NOASSERTION,False,https://github.com/cedrati/ableton-studio-mcp,4 22 34 39,cedrati/ableton-studio-mcp
+431,zmk5566/shallowgroove,13,MIT,False,https://github.com/zmk5566/shallowgroove,4 7 35,zmk5566/shallowgroove
+432,HErkanuzun/AssetForge,13,AGPL-3.0,False,https://github.com/HErkanuzun/AssetForge,22,HErkanuzun/AssetForge
+433,k1ln/VibePlugin,13,MIT,False,https://github.com/k1ln/VibePlugin,28 35,k1ln/VibePlugin
+434,osazain/disco-live-coder,13,AGPL-3.0,False,https://github.com/osazain/disco-live-coder,19,osazain/disco-live-coder
+435,shockdude/bms_to_rpp,13,GPL-3.0,False,https://github.com/shockdude/bms_to_rpp,16,shockdude/bms_to_rpp
+436,TommyX12/music-copilot,13,MIT,False,https://github.com/TommyX12/music-copilot,18,TommyX12/music-copilot
+437,DirtyBeastAfterTheToad/AiVstPlugin,13,?,False,https://github.com/DirtyBeastAfterTheToad/AiVstPlugin,26,DirtyBeastAfterTheToad/AiVstPlugin
+438,BanneBanning/logician-mcp,13,MIT,False,https://github.com/BanneBanning/logician-mcp,4 19,BanneBanning/logician-mcp
+439,Pantani/ableton-mind,12,MIT,False,https://github.com/Pantani/ableton-mind,4 7 26 28 35 39,Pantani/ableton-mind
+440,philtzjp/live-connector,12,MIT,False,https://github.com/philtzjp/live-connector,4 19 39,philtzjp/live-connector
+441,Forge-Audio/mp-forge,12,GPL-3.0,False,https://github.com/Forge-Audio/mp-forge,28,Forge-Audio/mp-forge
+442,smallbutfine/GuitarAmpModellingGUI,12,?,False,https://github.com/smallbutfine/GuitarAmpModellingGUI,26,smallbutfine/GuitarAmpModellingGUI
+443,XuYang8026/iOSProject,12,MIT,False,https://github.com/XuYang8026/iOSProject,18,XuYang8026/iOSProject
+444,Open-Cosmic-Software/nyxmix,11,NOASSERTION,False,https://github.com/Open-Cosmic-Software/nyxmix,4 19,Open-Cosmic-Software/nyxmix
+445,Aavishkar-Kolte/reaper-daw-mcp-server,11,?,False,https://github.com/Aavishkar-Kolte/reaper-daw-mcp-server,4 5,Aavishkar-Kolte/reaper-daw-mcp-server
+446,LevyBytes/AI-SKILL-ableton-live,11,Apache-2.0,False,https://github.com/LevyBytes/AI-SKILL-ableton-live,19,LevyBytes/AI-SKILL-ableton-live
+447,BuffMcBigHuge/Comfiest,11,MIT,False,https://github.com/BuffMcBigHuge/Comfiest,8 22,BuffMcBigHuge/Comfiest
+448,cristonj/VibeDAW,11,MIT,False,https://github.com/cristonj/VibeDAW,3 4 19 47,cristonj/VibeDAW
+449,rosasynthesiz/logic-pro-mcp,11,MIT,False,https://github.com/rosasynthesiz/logic-pro-mcp,4 7 19 35 39,rosasynthesiz/logic-pro-mcp
+450,joeVenner/awesome-minimax-h3,11,MIT,False,https://github.com/joeVenner/awesome-minimax-h3,8,joeVenner/awesome-minimax-h3
+451,the0cp/beatflow,11,?,True,https://github.com/the0cp/beatflow,7 35,the0cp/beatflow
+452,yokadeeds-dev/yoka-cubase-mcp,11,AGPL-3.0,False,https://github.com/yokadeeds-dev/yoka-cubase-mcp,4 26 39,yokadeeds-dev/yoka-cubase-mcp
+453,guvense/hellyee,10,MIT,False,https://github.com/guvense/hellyee,28,guvense/hellyee
+454,abdanhafidz/DawetAI,10,?,False,https://github.com/abdanhafidz/DawetAI,7,abdanhafidz/DawetAI
+455,lordillusions/sonora,10,NOASSERTION,False,https://github.com/lordillusions/sonora,4,lordillusions/sonora
+456,cyrillsemenov/headless-plugin-host,10,MIT,False,https://github.com/cyrillsemenov/headless-plugin-host,4,cyrillsemenov/headless-plugin-host
+457,ramigb/ramiwebdaw,10,AGPL-3.0,False,https://github.com/ramigb/ramiwebdaw,4 7 19 35 47,ramigb/ramiwebdaw
+458,atmosfar/audition_session_to_reaper_project_converter,10,MIT,False,https://github.com/atmosfar/audition_session_to_reaper_project_converter,16,atmosfar/audition_session_to_reaper_project_converter
+459,nubgamerz/Oxide,10,GPL-3.0,False,https://github.com/nubgamerz/Oxide,4 19,nubgamerz/Oxide
+460,k0n1m4k1/KoniSynth,10,AGPL-3.0,False,https://github.com/k0n1m4k1/KoniSynth,4 19,k0n1m4k1/KoniSynth
+461,legostin/smashcut,10,MIT,False,https://github.com/legostin/smashcut,8 22,legostin/smashcut
+462,RhythrosaLabs/multi-agent-viral-video-maker,10,?,False,https://github.com/RhythrosaLabs/multi-agent-viral-video-maker,8,RhythrosaLabs/multi-agent-viral-video-maker
+463,dev-universe/fender-studio-pro-mcp,10,MIT,False,https://github.com/dev-universe/fender-studio-pro-mcp,4,dev-universe/fender-studio-pro-mcp
+464,SeannyQuest/tonemaker,10,MIT,False,https://github.com/SeannyQuest/tonemaker,35,SeannyQuest/tonemaker
+465,hrubiian/daw-ai,10,Apache-2.0,False,https://github.com/hrubiian/daw-ai,4 7 47,hrubiian/daw-ai
+466,bradygaster/SqncR,9,?,False,https://github.com/bradygaster/SqncR,38,bradygaster/SqncR
+467,zayansalman/ableton-ai-toolkit,9,MIT,False,https://github.com/zayansalman/ableton-ai-toolkit,28,zayansalman/ableton-ai-toolkit
+468,gradetwo/yeban,9,GPL-3.0,False,https://github.com/gradetwo/yeban,0 4 7 35 38,gradetwo/yeban
+469,gpulga/ableton-dj-mcp,9,NOASSERTION,False,https://github.com/gpulga/ableton-dj-mcp,4 19 26 28,gpulga/ableton-dj-mcp
+470,RylandAdams/EtherMidi,9,?,False,https://github.com/RylandAdams/EtherMidi,26,RylandAdams/EtherMidi
+471,sadoway7/flaik,8,?,False,https://github.com/sadoway7/flaik,4 7,sadoway7/flaik
+472,romanticamaj/awesome-audio-dev-toolkit,8,CC0-1.0,False,https://github.com/romanticamaj/awesome-audio-dev-toolkit,19,romanticamaj/awesome-audio-dev-toolkit
+473,jarmstrong158/waveform-MCP,8,MIT,False,https://github.com/jarmstrong158/waveform-MCP,4,jarmstrong158/waveform-MCP
+474,Eqarx/AgentDAW,8,GPL-3.0,False,https://github.com/Eqarx/AgentDAW,0 19,Eqarx/AgentDAW
+475,zkyron-de/agent-bridge-for-bitwig,8,MIT,False,https://github.com/zkyron-de/agent-bridge-for-bitwig,4 19,zkyron-de/agent-bridge-for-bitwig
+476,KVNKEVINN/claude-music-studio,8,?,False,https://github.com/KVNKEVINN/claude-music-studio,28,KVNKEVINN/claude-music-studio
+477,shiehn/signals-and-sorcery-server,7,GPL-3.0,False,https://github.com/shiehn/signals-and-sorcery-server,26,shiehn/signals-and-sorcery-server
+478,NicholaiVogel/sushi,7,AGPL-3.0,False,https://github.com/NicholaiVogel/sushi,19,NicholaiVogel/sushi
+479,tuneflow/tuneflow-plugin-basic,7,MIT,False,https://github.com/tuneflow/tuneflow-plugin-basic,26,tuneflow/tuneflow-plugin-basic
+480,Vanuan/awesome-bitwig-mcp,7,MIT,False,https://github.com/Vanuan/awesome-bitwig-mcp,4 7 19,Vanuan/awesome-bitwig-mcp
+481,knobo/aura-daw,7,GPL-3.0,False,https://github.com/knobo/aura-daw,0 4 19,knobo/aura-daw
+482,akamstsu/Soon-Link-Pro,7,MIT,False,https://github.com/akamstsu/Soon-Link-Pro,4 19,akamstsu/Soon-Link-Pro
+483,yepengliu/DAWA,7,?,False,https://github.com/yepengliu/DAWA,7,yepengliu/DAWA
+484,muhwagwa0112/cubase-complete-mcp,7,NOASSERTION,False,https://github.com/muhwagwa0112/cubase-complete-mcp,4,muhwagwa0112/cubase-complete-mcp
+485,ArritosRecords/nucleus-blast,7,MIT,False,https://github.com/ArritosRecords/nucleus-blast,4 19,ArritosRecords/nucleus-blast
+486,shvaykovski/reaper-daw-mcp-server,7,MIT,False,https://github.com/shvaykovski/reaper-daw-mcp-server,4 5,shvaykovski/reaper-daw-mcp-server
+487,wastee/REAPER-MCP-Skills-Example,7,MIT,False,https://github.com/wastee/REAPER-MCP-Skills-Example,4 5,wastee/REAPER-MCP-Skills-Example
+488,juancruzmunozalbelo/oxide-studio,7,Apache-2.0,False,https://github.com/juancruzmunozalbelo/oxide-studio,4,juancruzmunozalbelo/oxide-studio
+489,Link2theWorld/melorb-app,6,NOASSERTION,False,https://github.com/Link2theWorld/melorb-app,4 19 47,Link2theWorld/melorb-app
+490,stroland02/Wavy-Labs-Code-Base-,6,NOASSERTION,False,https://github.com/stroland02/Wavy-Labs-Code-Base-,26 28 33,stroland02/Wavy-Labs-Code-Base-
+491,GareBear99/MixMaid,6,MIT,False,https://github.com/GareBear99/MixMaid,36,GareBear99/MixMaid
+492,danja/jiggy,6,Apache-2.0,False,https://github.com/danja/jiggy,4,danja/jiggy
+493,momuandteasteam/aidaw,6,AGPL-3.0,False,https://github.com/momuandteasteam/aidaw,4 19,momuandteasteam/aidaw
+494,walkingwave/unstable-daw,6,?,False,https://github.com/walkingwave/unstable-daw,0,walkingwave/unstable-daw
+495,AnqiPinku/reaper-mcp-v2,6,MIT,False,https://github.com/AnqiPinku/reaper-mcp-v2,4 5,AnqiPinku/reaper-mcp-v2
+496,pyroqbit/ardour-mcp,6,MIT,False,https://github.com/pyroqbit/ardour-mcp,4,pyroqbit/ardour-mcp
+497,charlotte-grace/cubase-mentor,5,?,False,https://github.com/charlotte-grace/cubase-mentor,19,charlotte-grace/cubase-mentor
+498,mfathy234/dawsha,5,MIT,False,https://github.com/mfathy234/dawsha,19,mfathy234/dawsha
+499,d-studio-labs/d-studio,5,AGPL-3.0,False,https://github.com/d-studio-labs/d-studio,26,d-studio-labs/d-studio
+500,WilliamMajanja/Phantom,5,?,False,https://github.com/WilliamMajanja/Phantom,33,WilliamMajanja/Phantom
+501,ZiadWaleed2003/Dawrly-Crew-of-AI-Agents,5,?,False,https://github.com/ZiadWaleed2003/Dawrly-Crew-of-AI-Agents,19,ZiadWaleed2003/Dawrly-Crew-of-AI-Agents
+502,vovkez/LittleHolland,5,?,False,https://github.com/vovkez/LittleHolland,7,vovkez/LittleHolland
+503,fiona-cai/Lavoe,5,?,False,https://github.com/fiona-cai/Lavoe,3 19,fiona-cai/Lavoe
+504,CytrexSGR/cypher-dj,5,AGPL-3.0,False,https://github.com/CytrexSGR/cypher-dj,4 19,CytrexSGR/cypher-dj
+505,partially-human/monochord-daw,5,MIT,False,https://github.com/partially-human/monochord-daw,7 19,partially-human/monochord-daw
+506,quonic/dawkey,5,AGPL-3.0,False,https://github.com/quonic/dawkey,4,quonic/dawkey
+507,JonoGitty/claude-composer-reaper,5,MIT,False,https://github.com/JonoGitty/claude-composer-reaper,4 5 19,JonoGitty/claude-composer-reaper
+508,RazorEdge-wyh/dawang-raoming,5,MIT,True,https://github.com/RazorEdge-wyh/dawang-raoming,19,RazorEdge-wyh/dawang-raoming
+509,trestoncuzzort/dawnr,5,MIT,False,https://github.com/trestoncuzzort/dawnr,7,trestoncuzzort/dawnr
+510,ALG-SIT/floatDAW,5,Apache-2.0,False,https://github.com/ALG-SIT/floatDAW,4,ALG-SIT/floatDAW
+511,AlanRoybal/lyria-studio,4,MIT,False,https://github.com/AlanRoybal/lyria-studio,2,AlanRoybal/lyria-studio
+512,enkerewpo/soniq,4,?,False,https://github.com/enkerewpo/soniq,0 1 38,enkerewpo/soniq
+513,stan220/stainless-reaper-mcp,4,MIT,False,https://github.com/stan220/stainless-reaper-mcp,5,stan220/stainless-reaper-mcp
+514,thunderdew-dawn/fls-pilot,4,MIT,False,https://github.com/thunderdew-dawn/fls-pilot,7 35,thunderdew-dawn/fls-pilot
+515,HighVoltSound/ableton-auto-mix-mcp,4,MIT,False,https://github.com/HighVoltSound/ableton-auto-mix-mcp,7,HighVoltSound/ableton-auto-mix-mcp
+516,LukeMainwaring/samplespace,4,MIT,False,https://github.com/LukeMainwaring/samplespace,28,LukeMainwaring/samplespace
+517,ProjectMIKA/GachaSwipe,4,AGPL-3.0,False,https://github.com/ProjectMIKA/GachaSwipe,26,ProjectMIKA/GachaSwipe
+518,n9896027/CleanNest,4,GPL-3.0,False,https://github.com/n9896027/CleanNest,5,n9896027/CleanNest
+519,Clealiya/Multimodal-model,4,?,False,https://github.com/Clealiya/Multimodal-model,36,Clealiya/Multimodal-model
+520,b451c/ReaMD,4,MIT,False,https://github.com/b451c/ReaMD,26,b451c/ReaMD
+521,cavi-ai/ableton-mcp,4,MIT,False,https://github.com/cavi-ai/ableton-mcp,7 26 28 35,cavi-ai/ableton-mcp
+522,blackwell-systems/mcp-vst-sidechain,4,MIT,False,https://github.com/blackwell-systems/mcp-vst-sidechain,35,blackwell-systems/mcp-vst-sidechain
+523,Xcodeeee/WeaveMusicMCP,4,MIT,False,https://github.com/Xcodeeee/WeaveMusicMCP,7,Xcodeeee/WeaveMusicMCP
+524,thecracker29/-MADE-WITH-AI-Freeware-HTML-Pocket-Audios-HiChord-Synth-Code,4,CC0-1.0,False,https://github.com/thecracker29/-MADE-WITH-AI-Freeware-HTML-Pocket-Audios-HiChord-Synth-Code,28,thecracker29/-MADE-WITH-AI-Freeware-HTML-Pocket-Audios-HiChord-Synth-Code
+525,tuneflow/tuneflow-devkit-py,3,MIT,False,https://github.com/tuneflow/tuneflow-devkit-py,26,tuneflow/tuneflow-devkit-py
+526,Scrum723/ai-midi-generator,3,?,False,https://github.com/Scrum723/ai-midi-generator,7,Scrum723/ai-midi-generator
+527,Jay4922/shopify-dawn-toolkit,3,?,False,https://github.com/Jay4922/shopify-dawn-toolkit,26,Jay4922/shopify-dawn-toolkit
+528,esanchezharris/Mosh,3,AGPL-3.0,False,https://github.com/esanchezharris/Mosh,0 26,esanchezharris/Mosh
+529,atmosfar/reaper-dev-mcp,3,MIT,False,https://github.com/atmosfar/reaper-dev-mcp,5,atmosfar/reaper-dev-mcp
+530,daodan96/REAPER-Drop-To-Sampler,3,?,False,https://github.com/daodan96/REAPER-Drop-To-Sampler,5,daodan96/REAPER-Drop-To-Sampler
+531,evil-salmon/shuashu-dawang,3,?,False,https://github.com/evil-salmon/shuashu-dawang,26,evil-salmon/shuashu-dawang
+532,DoomsdayxProductions/Reaper-MCP,3,?,False,https://github.com/DoomsdayxProductions/Reaper-MCP,5,DoomsdayxProductions/Reaper-MCP
+533,GizzZmo/NAW,3,NOASSERTION,False,https://github.com/GizzZmo/NAW,26,GizzZmo/NAW
+534,suislanchez/Sona-AI-DAW,3,?,False,https://github.com/suislanchez/Sona-AI-DAW,2,suislanchez/Sona-AI-DAW
+535,ThatGuy-Productions/RAIN-V6-AI-AUDIO-TRANSFORMATION-MASTERING-AND-DISTRIBUTION-INFRUSTRUCTURE,3,?,False,https://github.com/ThatGuy-Productions/RAIN-V6-AI-AUDIO-TRANSFORMATION-MASTERING-AND-DISTRIBUTION-INFRUSTRUCTURE,26,ThatGuy-Productions/RAIN-V6-AI-AUDIO-TRANSFORMATION-MASTERING-AND-DISTRIBUTION-INFRUSTRUCTURE
+536,Yuan-ManX/SoundX,3,MIT,False,https://github.com/Yuan-ManX/SoundX,0 27 30,Yuan-ManX/SoundX
+537,vasylNaumenko/promptslice,3,AGPL-3.0,False,https://github.com/vasylNaumenko/promptslice,26,vasylNaumenko/promptslice
+538,Noirmiles/FL-Studio-MCP-Tool,3,MIT,False,https://github.com/Noirmiles/FL-Studio-MCP-Tool,7 26 28 35,Noirmiles/FL-Studio-MCP-Tool
+539,AnqiPinku/reaper-producer-skill,3,MIT,True,https://github.com/AnqiPinku/reaper-producer-skill,5,AnqiPinku/reaper-producer-skill
+540,EricTetz/reaper-mcp,3,?,False,https://github.com/EricTetz/reaper-mcp,5,EricTetz/reaper-mcp
+541,Lida-V/reaper-mcp,3,MIT,False,https://github.com/Lida-V/reaper-mcp,5,Lida-V/reaper-mcp
+542,frankxai/agentic-music-producer-os,3,?,False,https://github.com/frankxai/agentic-music-producer-os,1,frankxai/agentic-music-producer-os
+543,antithetical-labs/mixing-pal,2,MIT,False,https://github.com/antithetical-labs/mixing-pal,35,antithetical-labs/mixing-pal
+544,Conceptual-Machines/magda-reaper,2,GPL-3.0,False,https://github.com/Conceptual-Machines/magda-reaper,33,Conceptual-Machines/magda-reaper
+545,sterl27/ableton-live-coach-dashboard,2,?,True,https://github.com/sterl27/ableton-live-coach-dashboard,28,sterl27/ableton-live-coach-dashboard
+546,ShamelesAbyss/MotifAI,2,MIT,False,https://github.com/ShamelesAbyss/MotifAI,35,ShamelesAbyss/MotifAI
+547,thethiago27/remix-llm,2,?,False,https://github.com/thethiago27/remix-llm,35,thethiago27/remix-llm
+548,DawnLandTeam/dawnland-launcher,2,Apache-2.0,False,https://github.com/DawnLandTeam/dawnland-launcher,26,DawnLandTeam/dawnland-launcher
+549,DarkKnightDev01/GigEyes,2,?,False,https://github.com/DarkKnightDev01/GigEyes,25,DarkKnightDev01/GigEyes
+550,ColdSimens78/l2t-copilot,2,MIT,False,https://github.com/ColdSimens78/l2t-copilot,0 38,ColdSimens78/l2t-copilot
+551,Fasping/livebrain-ableton-mcp,2,MIT,False,https://github.com/Fasping/livebrain-ableton-mcp,34,Fasping/livebrain-ableton-mcp
+552,amvn-rwt/vibe-chords,2,MIT,False,https://github.com/amvn-rwt/vibe-chords,1 38,amvn-rwt/vibe-chords
+553,ShokouP/open-music-production-corpus,2,NOASSERTION,False,https://github.com/ShokouP/open-music-production-corpus,35,ShokouP/open-music-production-corpus
+554,jaystaau/AudioMaster-Enhanced,2,GPL-3.0,False,https://github.com/jaystaau/AudioMaster-Enhanced,28,jaystaau/AudioMaster-Enhanced
+555,RhythrosaLabs/brainstormer-4,2,?,False,https://github.com/RhythrosaLabs/brainstormer-4,26,RhythrosaLabs/brainstormer-4
+556,janvanwassenhove/mITyStudio,2,?,False,https://github.com/janvanwassenhove/mITyStudio,26,janvanwassenhove/mITyStudio
+557,peterkolbe/ableton-for-ai,2,MIT,False,https://github.com/peterkolbe/ableton-for-ai,26 28,peterkolbe/ableton-for-ai
+558,audiohacking/ACE-Step-DAW,2,AGPL-3.0,False,https://github.com/audiohacking/ACE-Step-DAW,0 1 30,audiohacking/ACE-Step-DAW
+559,r0073d-l053r/JAAD-DAW,2,MIT,False,https://github.com/r0073d-l053r/JAAD-DAW,2,r0073d-l053r/JAAD-DAW
+560,newmattock/ComposerBench,2,?,False,https://github.com/newmattock/ComposerBench,34,newmattock/ComposerBench
+561,vevikils/AUTOMASTER-SUPREME,2,MIT,False,https://github.com/vevikils/AUTOMASTER-SUPREME,36,vevikils/AUTOMASTER-SUPREME
+562,lout33/hackdaw,2,MIT,False,https://github.com/lout33/hackdaw,0 26,lout33/hackdaw
+563,Phoenixai36/midi2-hub,2,MIT,False,https://github.com/Phoenixai36/midi2-hub,28,Phoenixai36/midi2-hub
+564,C-Cobia/KaleidoSound,1,?,False,https://github.com/C-Cobia/KaleidoSound,28,C-Cobia/KaleidoSound
+565,final-kk/humhum,1,Apache-2.0,False,https://github.com/final-kk/humhum,0,final-kk/humhum
+566,nzhenev/beehive-studio,1,NOASSERTION,False,https://github.com/nzhenev/beehive-studio,42,nzhenev/beehive-studio
+567,RhythrosaLabs/RhythrosaLabs.github.io,1,?,False,https://github.com/RhythrosaLabs/RhythrosaLabs.github.io,28,RhythrosaLabs/RhythrosaLabs.github.io
+568,karstegg/AI_DAW,1,?,False,https://github.com/karstegg/AI_DAW,2,karstegg/AI_DAW
+569,pablopavel/AirDAW,1,AGPL-3.0,False,https://github.com/pablopavel/AirDAW,2,pablopavel/AirDAW
+570,yoh-nak/OSTF-Studio,1,GPL-3.0,False,https://github.com/yoh-nak/OSTF-Studio,0 38,yoh-nak/OSTF-Studio
+571,RedSp1ke/audio_watermarking,1,?,False,https://github.com/RedSp1ke/audio_watermarking,36,RedSp1ke/audio_watermarking
+572,Jogzh/ai-vibe-composer,1,NOASSERTION,False,https://github.com/Jogzh/ai-vibe-composer,35,Jogzh/ai-vibe-composer
+573,nebulusneighbor/icarus,1,GPL-3.0,False,https://github.com/nebulusneighbor/icarus,32,nebulusneighbor/icarus
+574,murry1998/sounder,1,GPL-3.0,False,https://github.com/murry1998/sounder,26 28,murry1998/sounder
+575,TrKeyboarder/tr-ai-daw,1,Apache-2.0,False,https://github.com/TrKeyboarder/tr-ai-daw,2 27,TrKeyboarder/tr-ai-daw
+576,dawntasy/dawntasysite,1,MIT,False,https://github.com/dawntasy/dawntasysite,25 26,dawntasy/dawntasysite
+577,xfznprojects/sessioniq,1,MIT,False,https://github.com/xfznprojects/sessioniq,35,xfznprojects/sessioniq
+578,Ubani-Studio/SYNDRAVA,1,MIT,False,https://github.com/Ubani-Studio/SYNDRAVA,28,Ubani-Studio/SYNDRAVA
+579,niksxox/SonoDS---Laphing-Buddha-,1,?,False,https://github.com/niksxox/SonoDS---Laphing-Buddha-,37,niksxox/SonoDS---Laphing-Buddha-
+580,gameswhit/synth-audio-engine,1,?,False,https://github.com/gameswhit/synth-audio-engine,36,gameswhit/synth-audio-engine
+581,Makoy32/makoy-production-ai-audio-mastering-studio-5978,1,?,False,https://github.com/Makoy32/makoy-production-ai-audio-mastering-studio-5978,36,Makoy32/makoy-production-ai-audio-mastering-studio-5978
+582,tjameswilliams/ai-sound,1,?,False,https://github.com/tjameswilliams/ai-sound,40,tjameswilliams/ai-sound
+583,joao01020/versin,1,GPL-3.0,False,https://github.com/joao01020/versin,28,joao01020/versin
+584,bigclumsypanda/nodaw-app,1,MIT,False,https://github.com/bigclumsypanda/nodaw-app,26 28 31 35,bigclumsypanda/nodaw-app
+585,mooreliving777/Stratawright,1,MIT,False,https://github.com/mooreliving777/Stratawright,3,mooreliving777/Stratawright
+586,ferdousbhai/purple,1,MIT,True,https://github.com/ferdousbhai/purple,42,ferdousbhai/purple
+587,MankowskiNick/log-dawg,1,MIT,False,https://github.com/MankowskiNick/log-dawg,26,MankowskiNick/log-dawg
+588,cxdima/RDX,1,NOASSERTION,False,https://github.com/cxdima/RDX,28,cxdima/RDX
+589,thegdsks/composer-ai-daw,1,AGPL-3.0,False,https://github.com/thegdsks/composer-ai-daw,2,thegdsks/composer-ai-daw
+590,geceleriesen/notastudio,1,MIT,False,https://github.com/geceleriesen/notastudio,34,geceleriesen/notastudio
+591,unihad/unidaw,1,AGPL-3.0,False,https://github.com/unihad/unidaw,47,unihad/unidaw
+592,Ekidio/aimasteringstudio,1,?,False,https://github.com/Ekidio/aimasteringstudio,36,Ekidio/aimasteringstudio
+593,caremottv-arch/AI-MASTERING-AUDIO,1,?,False,https://github.com/caremottv-arch/AI-MASTERING-AUDIO,36,caremottv-arch/AI-MASTERING-AUDIO
+594,pontojasko/ainomeator,1,GPL-3.0,False,https://github.com/pontojasko/ainomeator,25 26 28,pontojasko/ainomeator
+595,OmniLightX/Aizana-DAW,1,NOASSERTION,False,https://github.com/OmniLightX/Aizana-DAW,2,OmniLightX/Aizana-DAW
+596,atelierfactory/bluegarage-studio,1,NOASSERTION,False,https://github.com/atelierfactory/bluegarage-studio,38,atelierfactory/bluegarage-studio
+597,zdawan/AI_ContentCreator-Dawan18,1,?,False,https://github.com/zdawan/AI_ContentCreator-Dawan18,26,zdawan/AI_ContentCreator-Dawan18
+598,kroq86/fastmix-ai,1,NOASSERTION,False,https://github.com/kroq86/fastmix-ai,27 31,kroq86/fastmix-ai
+599,lukepring/ClearStage,1,?,False,https://github.com/lukepring/ClearStage,28,lukepring/ClearStage
+600,hovaloonline/hovalo-music-studio,1,NOASSERTION,False,https://github.com/hovaloonline/hovalo-music-studio,28,hovaloonline/hovalo-music-studio
+601,cmacsound/sync-notes,1,MIT,False,https://github.com/cmacsound/sync-notes,26,cmacsound/sync-notes
+602,nek0ma/audioaitools.com,1,?,False,https://github.com/nek0ma/audioaitools.com,36,nek0ma/audioaitools.com
+603,gogoymh/composing-mcp,1,MIT,False,https://github.com/gogoymh/composing-mcp,47,gogoymh/composing-mcp
+604,arcoveltech-maker/aurora-mastering-engine,1,?,False,https://github.com/arcoveltech-maker/aurora-mastering-engine,36,arcoveltech-maker/aurora-mastering-engine
+605,miikkij/Musica1,1,MIT,False,https://github.com/miikkij/Musica1,26 28,miikkij/Musica1
+606,infinitycloud-ch/amadeus-fastdaw,1,MIT,False,https://github.com/infinitycloud-ch/amadeus-fastdaw,36,infinitycloud-ch/amadeus-fastdaw
+607,gabrielezed/kj-daw,1,AGPL-3.0,False,https://github.com/gabrielezed/kj-daw,34,gabrielezed/kj-daw
+608,ryanraydon-star/stratawright,1,MIT,False,https://github.com/ryanraydon-star/stratawright,3,ryanraydon-star/stratawright
+609,Nixian001/NoAI_DAW,1,?,False,https://github.com/Nixian001/NoAI_DAW,2,Nixian001/NoAI_DAW
+610,CardSorting/heav3ns-muse,1,GPL-2.0,False,https://github.com/CardSorting/heav3ns-muse,32,CardSorting/heav3ns-muse
+611,Joker5514/OrchestrAI-Music-Studio-,1,?,False,https://github.com/Joker5514/OrchestrAI-Music-Studio-,2,Joker5514/OrchestrAI-Music-Studio-
+612,linnn-nb/forma,1,AGPL-3.0,False,https://github.com/linnn-nb/forma,25,linnn-nb/forma
+613,bivex/reaper-reapy-mcp,1,?,False,https://github.com/bivex/reaper-reapy-mcp,26,bivex/reaper-reapy-mcp
+614,JonPark0/web_audio_splitter,1,?,False,https://github.com/JonPark0/web_audio_splitter,28,JonPark0/web_audio_splitter
+615,zdawan/Ai_FormBuilder-Dawan18,1,?,False,https://github.com/zdawan/Ai_FormBuilder-Dawan18,26,zdawan/Ai_FormBuilder-Dawan18
+616,ShokouP/qwen3.5-4B-dawcoder,1,NOASSERTION,False,https://github.com/ShokouP/qwen3.5-4B-dawcoder,35,ShokouP/qwen3.5-4B-dawcoder
+617,surtich/IA-para-desarrolladores,1,?,False,https://github.com/surtich/IA-para-desarrolladores,26,surtich/IA-para-desarrolladores
+618,jrb00013/Aamati,1,GPL-3.0,False,https://github.com/jrb00013/Aamati,37,jrb00013/Aamati
+619,kapelogarnacho/fresh-entertainment-aurora-,1,?,False,https://github.com/kapelogarnacho/fresh-entertainment-aurora-,28,kapelogarnacho/fresh-entertainment-aurora-
+620,supercleanse/omarchy-chopshop,1,MIT,False,https://github.com/supercleanse/omarchy-chopshop,31,supercleanse/omarchy-chopshop
+621,lout33/simple-daw-ai,1,MIT,False,https://github.com/lout33/simple-daw-ai,2,lout33/simple-daw-ai
+622,sdevil7th/OpenStudioWebsite,1,?,False,https://github.com/sdevil7th/OpenStudioWebsite,26 28,sdevil7th/OpenStudioWebsite
+623,myaiplug/nodaw-orchestrator,1,NOASSERTION,False,https://github.com/myaiplug/nodaw-orchestrator,42,myaiplug/nodaw-orchestrator
+624,omar-karray/electronic-music-ai-agent,1,MIT,False,https://github.com/omar-karray/electronic-music-ai-agent,28,omar-karray/electronic-music-ai-agent
+625,danja/peasant,1,MIT,False,https://github.com/danja/peasant,35,danja/peasant
+626,ripunjay-kashyap/soundreverse,1,MIT,False,https://github.com/ripunjay-kashyap/soundreverse,35,ripunjay-kashyap/soundreverse
+627,OfficialWhyEd/wavescheck,1,?,False,https://github.com/OfficialWhyEd/wavescheck,28,OfficialWhyEd/wavescheck
+628,Peyton-C/Supercut,1,MIT,False,https://github.com/Peyton-C/Supercut,35,Peyton-C/Supercut
+629,kodnuke/AI-Muzik-Tespit-Araci,1,MIT,False,https://github.com/kodnuke/AI-Muzik-Tespit-Araci,28,kodnuke/AI-Muzik-Tespit-Araci
+630,JsonGallagher/Piano_Roll2Midi,0,?,False,https://github.com/JsonGallagher/Piano_Roll2Midi,26,JsonGallagher/Piano_Roll2Midi
+631,KrunchMuffin/ma-provider-aimetalradio,0,Apache-2.0,False,https://github.com/KrunchMuffin/ma-provider-aimetalradio,37,KrunchMuffin/ma-provider-aimetalradio
+632,tullurisaiteja/AI-Track-Splitter,0,?,False,https://github.com/tullurisaiteja/AI-Track-Splitter,26,tullurisaiteja/AI-Track-Splitter
+633,ThatRendle/SqncR,0,?,False,https://github.com/ThatRendle/SqncR,38,ThatRendle/SqncR
+634,sarna-aarya123/AI-MUSIC-MAKER,0,?,False,https://github.com/sarna-aarya123/AI-MUSIC-MAKER,34,sarna-aarya123/AI-MUSIC-MAKER
+635,aminehamlouchi/sourcewise-dawah-agent,0,?,False,https://github.com/aminehamlouchi/sourcewise-dawah-agent,26,aminehamlouchi/sourcewise-dawah-agent
+636,Mon-Tr-93/Dawai-Showcase,0,?,False,https://github.com/Mon-Tr-93/Dawai-Showcase,26,Mon-Tr-93/Dawai-Showcase
+637,newyorkcompute/composer,0,MIT,False,https://github.com/newyorkcompute/composer,0 26 28 38,newyorkcompute/composer
+638,micheal11bearden-tech/atlas-studio,0,?,False,https://github.com/micheal11bearden-tech/atlas-studio,26 28,micheal11bearden-tech/atlas-studio
+639,Corkydaggerlike92/loophole,0,MIT,False,https://github.com/Corkydaggerlike92/loophole,28 35,Corkydaggerlike92/loophole
+640,D3rrickLa/AgenticDAW,0,?,False,https://github.com/D3rrickLa/AgenticDAW,3,D3rrickLa/AgenticDAW
+641,ShokouP/daw-mcp-server,0,NOASSERTION,False,https://github.com/ShokouP/daw-mcp-server,35,ShokouP/daw-mcp-server
+642,CaleMediaDev/cale-ai-workbench-downloads,0,?,False,https://github.com/CaleMediaDev/cale-ai-workbench-downloads,28,CaleMediaDev/cale-ai-workbench-downloads
+643,MahmoudAlmasi/SomiMusic,0,GPL-3.0,False,https://github.com/MahmoudAlmasi/SomiMusic,28,MahmoudAlmasi/SomiMusic
+644,la4ox/DL-Audio-AIMasters-Course,0,?,False,https://github.com/la4ox/DL-Audio-AIMasters-Course,36,la4ox/DL-Audio-AIMasters-Course
+645,dphern/DAWA,0,?,False,https://github.com/dphern/DAWA,34,dphern/DAWA
+646,Adri-7/reaper-assistant,0,MIT,False,https://github.com/Adri-7/reaper-assistant,25,Adri-7/reaper-assistant
+647,ehsanaiverse/dawacheck-rx,0,?,False,https://github.com/ehsanaiverse/dawacheck-rx,25,ehsanaiverse/dawacheck-rx
+648,LeeAllenAF/cygnusX2,0,AGPL-3.0,False,https://github.com/LeeAllenAF/cygnusX2,26 28,LeeAllenAF/cygnusX2
+649,ShokouP/open-music-engineering-data,0,NOASSERTION,False,https://github.com/ShokouP/open-music-engineering-data,35,ShokouP/open-music-engineering-data
+650,lim950734-maker/yeban,0,GPL-3.0,False,https://github.com/lim950734-maker/yeban,0,lim950734-maker/yeban
+651,archydre/agent-daw,0,MIT,False,https://github.com/archydre/agent-daw,3 47,archydre/agent-daw
+652,gulamsarwarkhan098-arch/Ai-mixing-mastering-,0,?,False,https://github.com/gulamsarwarkhan098-arch/Ai-mixing-mastering-,37,gulamsarwarkhan098-arch/Ai-mixing-mastering-
+653,mAoyf-dev/ai-daw,0,Apache-2.0,False,https://github.com/mAoyf-dev/ai-daw,0 30,mAoyf-dev/ai-daw
+654,charleschichiu/ai-dj-academy,0,?,False,https://github.com/charleschichiu/ai-dj-academy,42,charleschichiu/ai-dj-academy
+655,artistagentone/agent-daw,0,AGPL-3.0,False,https://github.com/artistagentone/agent-daw,47,artistagentone/agent-daw TIME-FACTOR/agent-daw
+656,aivandelindt/soniq,0,?,False,https://github.com/aivandelindt/soniq,0 1 38,aivandelindt/soniq
+657,artistagentone/agent-daw-downloads,0,?,False,https://github.com/artistagentone/agent-daw-downloads,3,artistagentone/agent-daw-downloads
+658,wilsonccccc/ismail,0,MIT,False,https://github.com/wilsonccccc/ismail,3,wilsonccccc/ismail
+659,JohnEsleyer/audiolab-cli,0,?,False,https://github.com/JohnEsleyer/audiolab-cli,0,JohnEsleyer/audiolab-cli
+660,prime-optimal/fastmix-ai,0,NOASSERTION,False,https://github.com/prime-optimal/fastmix-ai,31,prime-optimal/fastmix-ai
+661,prayagupa/music-producer-llm,0,MIT,False,https://github.com/prayagupa/music-producer-llm,35,prayagupa/music-producer-llm
+662,felipeedu1803/gestor-de-midia-sociais,0,AGPL-3.0,False,https://github.com/felipeedu1803/gestor-de-midia-sociais,38,felipeedu1803/gestor-de-midia-sociais
+663,YYC-Cube/YYC3-AI-Music-Production-App,0,MIT,False,https://github.com/YYC-Cube/YYC3-AI-Music-Production-App,26 34,YYC-Cube/YYC3-AI-Music-Production-App
+664,TP417/easypants-daw,0,MPL-2.0,False,https://github.com/TP417/easypants-daw,0 30,TP417/easypants-daw
+665,whatanaiceguy/deaftones,0,NOASSERTION,False,https://github.com/whatanaiceguy/deaftones,35,whatanaiceguy/deaftones
+666,SirjohnQC/ai-mastering-lab,0,?,False,https://github.com/SirjohnQC/ai-mastering-lab,36,SirjohnQC/ai-mastering-lab
+667,kurobeats/SynthSmith,0,GPL-3.0,False,https://github.com/kurobeats/SynthSmith,28,kurobeats/SynthSmith
+668,royvillasana/orchestrAItor,0,?,False,https://github.com/royvillasana/orchestrAItor,42,royvillasana/orchestrAItor
+669,Leif-Rydenfalk/harmony,0,MIT,False,https://github.com/Leif-Rydenfalk/harmony,37,Leif-Rydenfalk/harmony
+670,iggue/bradygaster-SqncR,0,?,False,https://github.com/iggue/bradygaster-SqncR,38,iggue/bradygaster-SqncR
+671,api-evangelist/mozartai,0,?,False,https://github.com/api-evangelist/mozartai,28,api-evangelist/mozartai
+672,MIXIMAGE-BY-ZERODAY/zeroday-m-ai-mastering-console,0,?,False,https://github.com/MIXIMAGE-BY-ZERODAY/zeroday-m-ai-mastering-console,36,MIXIMAGE-BY-ZERODAY/zeroday-m-ai-mastering-console
+673,Jehyui/Stratawright,0,CC-BY-4.0,False,https://github.com/Jehyui/Stratawright,3,Jehyui/Stratawright
+674,XTSgreen/dawnHIS,0,Apache-2.0,False,https://github.com/XTSgreen/dawnHIS,0,XTSgreen/dawnHIS
+675,mathd47-rgb/AmeliorateurMP3,0,GPL-3.0,False,https://github.com/mathd47-rgb/AmeliorateurMP3,26 28,mathd47-rgb/AmeliorateurMP3
+676,kevin781130-netizen/ai-daw,0,Apache-2.0,False,https://github.com/kevin781130-netizen/ai-daw,0 30,kevin781130-netizen/ai-daw
+677,garcialovesme/ai-daw,0,Apache-2.0,False,https://github.com/garcialovesme/ai-daw,0 30,garcialovesme/ai-daw
+678,jasminyue/Stratawright,0,CC-BY-4.0,False,https://github.com/jasminyue/Stratawright,3,jasminyue/Stratawright
+679,YugrajD/AI-Powered-DAW,0,?,False,https://github.com/YugrajD/AI-Powered-DAW,33,YugrajD/AI-Powered-DAW
+680,papjamzzz/explore,0,?,False,https://github.com/papjamzzz/explore,28,papjamzzz/explore
+681,jimmypocock/DAIW,0,MIT,False,https://github.com/jimmypocock/DAIW,30,jimmypocock/DAIW
+682,Duzor12/DragNDropProduction,0,?,False,https://github.com/Duzor12/DragNDropProduction,33,Duzor12/DragNDropProduction
+683,faliciajonidis-spec/agentic-music-producer-os,0,?,False,https://github.com/faliciajonidis-spec/agentic-music-producer-os,1,faliciajonidis-spec/agentic-music-producer-os
+684,aliyomomot-alt/Ai-NATIVE-REACT-INSTRUMENT-DAW-AND-VST-APP,0,?,False,https://github.com/aliyomomot-alt/Ai-NATIVE-REACT-INSTRUMENT-DAW-AND-VST-APP,0,aliyomomot-alt/Ai-NATIVE-REACT-INSTRUMENT-DAW-AND-VST-APP
+685,SpeakingColors/AI-Purrformer,0,AGPL-3.0,False,https://github.com/SpeakingColors/AI-Purrformer,28,SpeakingColors/AI-Purrformer
+686,titouannwtt/jam-jam-api-examples,0,MIT,False,https://github.com/titouannwtt/jam-jam-api-examples,36,titouannwtt/jam-jam-api-examples
+687,gabotechs/ai-music-studio,0,?,False,https://github.com/gabotechs/ai-music-studio,1,gabotechs/ai-music-studio
+688,robink7849/notastudio,0,MIT,False,https://github.com/robink7849/notastudio,34,robink7849/notastudio
+689,yitom486/dawnsight,0,Apache-2.0,False,https://github.com/yitom486/dawnsight,26,yitom486/dawnsight
+690,secwork-hub/opendaw-mcp,0,Apache-2.0,False,https://github.com/secwork-hub/opendaw-mcp,32,secwork-hub/opendaw-mcp
+691,LAMHASEA7/SongwriterOS,0,?,False,https://github.com/LAMHASEA7/SongwriterOS,1,LAMHASEA7/SongwriterOS
+692,ShokouP/dawcoder-datasets,0,NOASSERTION,False,https://github.com/ShokouP/dawcoder-datasets,35,ShokouP/dawcoder-datasets
+693,mage19vn/MagDaw,0,?,False,https://github.com/mage19vn/MagDaw,3,mage19vn/MagDaw
+694,SceneMin/Stratawright,0,CC-BY-4.0,False,https://github.com/SceneMin/Stratawright,3,SceneMin/Stratawright
+695,kajisho5/volund,0,Apache-2.0,False,https://github.com/kajisho5/volund,47,kajisho5/volund
+696,bzalk-bolt/sound-mixer-studio,0,?,False,https://github.com/bzalk-bolt/sound-mixer-studio,36,bzalk-bolt/sound-mixer-studio
+697,erdzhemadinov/DL-Audio-AIMasters-Course,0,?,False,https://github.com/erdzhemadinov/DL-Audio-AIMasters-Course,36,erdzhemadinov/DL-Audio-AIMasters-Course
+698,CodesManiac/dawai-showcase,0,?,False,https://github.com/CodesManiac/dawai-showcase,25,CodesManiac/dawai-showcase
+699,abhipritjagvir/DAWn,0,NOASSERTION,False,https://github.com/abhipritjagvir/DAWn,0 30,abhipritjagvir/DAWn
+700,AI-Guru/lucidproducer-site,0,?,False,https://github.com/AI-Guru/lucidproducer-site,3,AI-Guru/lucidproducer-site
+701,Vedaant17/AudioMutant-v2,0,?,False,https://github.com/Vedaant17/AudioMutant-v2,33,Vedaant17/AudioMutant-v2
+702,semenpsycho-source/fl-studio-ai-assistant,0,MIT,False,https://github.com/semenpsycho-source/fl-studio-ai-assistant,28,semenpsycho-source/fl-studio-ai-assistant
+703,romanbelaire/waveform-mcp,0,MIT,False,https://github.com/romanbelaire/waveform-mcp,47,romanbelaire/waveform-mcp
+704,robinchoice/pinna,0,Apache-2.0,True,https://github.com/robinchoice/pinna,32,robinchoice/pinna
+705,BuboTheWise/Melos,0,MIT,False,https://github.com/BuboTheWise/Melos,42,BuboTheWise/Melos
+706,wwwmrtayyab1234-dot/Ai-master-pro,0,?,False,https://github.com/wwwmrtayyab1234-dot/Ai-master-pro,36,wwwmrtayyab1234-dot/Ai-master-pro
+707,Mawsome-Agency/harmonic-daw,0,?,False,https://github.com/Mawsome-Agency/harmonic-daw,0 30,Mawsome-Agency/harmonic-daw
+708,kastorkaaaaa/DL-Audio-AIMasters-Course,0,?,False,https://github.com/kastorkaaaaa/DL-Audio-AIMasters-Course,36,kastorkaaaaa/DL-Audio-AIMasters-Course
+709,gabrielmahia/dawa-ai,0,MIT,False,https://github.com/gabrielmahia/dawa-ai,26,gabrielmahia/dawa-ai
+710,j0shkim47/Reaper-AI-Co-Producer,0,MIT,False,https://github.com/j0shkim47/Reaper-AI-Co-Producer,26 28,j0shkim47/Reaper-AI-Co-Producer
+711,Js6hacker/Mixifia,0,?,False,https://github.com/Js6hacker/Mixifia,28,Js6hacker/Mixifia
+712,mabbiexfard/OffsetGrid,0,MIT,False,https://github.com/mabbiexfard/OffsetGrid,26,mabbiexfard/OffsetGrid
+713,Chen-hash30/harmonia,0,NOASSERTION,False,https://github.com/Chen-hash30/harmonia,26,Chen-hash30/harmonia
+714,Georgemvp/roonsage,0,MIT,False,https://github.com/Georgemvp/roonsage,37,Georgemvp/roonsage
+715,farmhutsoftwareteam/ableton-mcp-extended,0,MIT,False,https://github.com/farmhutsoftwareteam/ableton-mcp-extended,27,farmhutsoftwareteam/ableton-mcp-extended
+716,Clark-Wallace/ResonantGen,0,?,False,https://github.com/Clark-Wallace/ResonantGen,1,Clark-Wallace/ResonantGen
+717,holgerkampffmeyer2/ai-artists-db,0,?,False,https://github.com/holgerkampffmeyer2/ai-artists-db,28,holgerkampffmeyer2/ai-artists-db
+718,fairhopeweb/magda-reaper,0,GPL-3.0,False,https://github.com/fairhopeweb/magda-reaper,33,fairhopeweb/magda-reaper
+719,prx0r/soundworld-daw,0,?,False,https://github.com/prx0r/soundworld-daw,0,prx0r/soundworld-daw
+720,artistagentone/agent-daw-translations,0,AGPL-3.0,False,https://github.com/artistagentone/agent-daw-translations,3,artistagentone/agent-daw-translations
+721,lemon-official/Loopsmith,0,MIT,False,https://github.com/lemon-official/Loopsmith,32,lemon-official/Loopsmith
+722,Supsource/Melodex,0,?,False,https://github.com/Supsource/Melodex,0,Supsource/Melodex
+723,AudialAI/audial-assist-releases,0,?,False,https://github.com/AudialAI/audial-assist-releases,26 28,AudialAI/audial-assist-releases
+724,eigenzayn/committee-exam-prep,0,?,False,https://github.com/eigenzayn/committee-exam-prep,36,eigenzayn/committee-exam-prep
+725,neohet/AgentDAW,0,GPL-3.0,False,https://github.com/neohet/AgentDAW,0,neohet/AgentDAW
+726,lautaro-perrotti/music-platform,0,?,False,https://github.com/lautaro-perrotti/music-platform,42,lautaro-perrotti/music-platform
+727,pbansal426/DAW,0,?,False,https://github.com/pbansal426/DAW,0,pbansal426/DAW
+728,m-dawood827/m-dawood827,0,NOASSERTION,False,https://github.com/m-dawood827/m-dawood827,26,m-dawood827/m-dawood827
+729,tenplus1000/samplepick,0,MIT,False,https://github.com/tenplus1000/samplepick,35,tenplus1000/samplepick
+730,Ezekeiel32/sotadaw,0,GPL-3.0,False,https://github.com/Ezekeiel32/sotadaw,0 30 35,Ezekeiel32/sotadaw
+731,mikepanfilov/DL-Audio-AIMasters-Course,0,?,False,https://github.com/mikepanfilov/DL-Audio-AIMasters-Course,36,mikepanfilov/DL-Audio-AIMasters-Course
+732,nas963/lyrion-unified-music,0,MIT,False,https://github.com/nas963/lyrion-unified-music,37,nas963/lyrion-unified-music
+733,ransayada/AIHQ,0,?,False,https://github.com/ransayada/AIHQ,34,ransayada/AIHQ
+734,nikitadenisovdesign/sfx-daw,0,?,False,https://github.com/nikitadenisovdesign/sfx-daw,31,nikitadenisovdesign/sfx-daw
+735,taha-asadi/producer-copilot,0,MIT,False,https://github.com/taha-asadi/producer-copilot,35,taha-asadi/producer-copilot
+736,Sovereign-Music-Lab/SovaFlow,0,Apache-2.0,False,https://github.com/Sovereign-Music-Lab/SovaFlow,34 42,Sovereign-Music-Lab/SovaFlow
+737,blessdog/blessdog,0,?,False,https://github.com/blessdog/blessdog,28 35,blessdog/blessdog
+738,apicalshark/vibewhl,0,GPL-3.0,False,https://github.com/apicalshark/vibewhl,47,apicalshark/vibewhl
+739,wilsonccccc/stemlufs-mcp,0,MIT,False,https://github.com/wilsonccccc/stemlufs-mcp,36,wilsonccccc/stemlufs-mcp
+740,RanniedelCenteno/Stratawright,0,MIT,False,https://github.com/RanniedelCenteno/Stratawright,3,RanniedelCenteno/Stratawright
+741,an4571104-lab/Dawn-of-the-Centaur,0,?,False,https://github.com/an4571104-lab/Dawn-of-the-Centaur,26,an4571104-lab/Dawn-of-the-Centaur
+742,fremjulio-gif/home_studaw,0,?,False,https://github.com/fremjulio-gif/home_studaw,27,fremjulio-gif/home_studaw
+743,galymzhantore/audio_watermarking,0,?,False,https://github.com/galymzhantore/audio_watermarking,36,galymzhantore/audio_watermarking
+744,kaushikendluri/headroom,0,MIT,False,https://github.com/kaushikendluri/headroom,26 28,kaushikendluri/headroom
+745,OBrown101/dawson-server,0,AGPL-3.0,False,https://github.com/OBrown101/dawson-server,26,OBrown101/dawson-server
+746,3289david/spatial-sound-os,0,?,False,https://github.com/3289david/spatial-sound-os,37,3289david/spatial-sound-os
+747,aarx0/ableton-mcp,0,MIT,False,https://github.com/aarx0/ableton-mcp,35,aarx0/ableton-mcp
+748,esha-maker/dawat-dish-discover,0,MIT,False,https://github.com/esha-maker/dawat-dish-discover,26,esha-maker/dawat-dish-discover
+749,SchokaJoka/COMPP_Project,0,MIT,False,https://github.com/SchokaJoka/COMPP_Project,28,SchokaJoka/COMPP_Project
+750,ermakovvova/DL-Audio-AIMasters-Course,0,?,False,https://github.com/ermakovvova/DL-Audio-AIMasters-Course,36,ermakovvova/DL-Audio-AIMasters-Course
+751,rittenpoems-beep/workflow-decomposition,0,MIT,False,https://github.com/rittenpoems-beep/workflow-decomposition,28,rittenpoems-beep/workflow-decomposition
+752,fsan70056-ctrl/purple,0,MIT,False,https://github.com/fsan70056-ctrl/purple,42,fsan70056-ctrl/purple
+753,dev-james0723/DocOracle,0,MIT,False,https://github.com/dev-james0723/DocOracle,35,dev-james0723/DocOracle
+754,sandeepsj/octave,0,?,False,https://github.com/sandeepsj/octave,0 26 28 38,sandeepsj/octave
+755,ruud0/harmonAIze,0,?,False,https://github.com/ruud0/harmonAIze,26,ruud0/harmonAIze
+756,cclawton/preset-semantic,0,MIT,False,https://github.com/cclawton/preset-semantic,42,cclawton/preset-semantic
+757,Scalino1984/sunoapi-fastapi,0,NOASSERTION,False,https://github.com/Scalino1984/sunoapi-fastapi,42,Scalino1984/sunoapi-fastapi
+758,kouryu339/reidom,0,Apache-2.0,False,https://github.com/kouryu339/reidom,33,kouryu339/reidom
+759,aivrar/rocko-daw,0,NOASSERTION,False,https://github.com/aivrar/rocko-daw,0 38,aivrar/rocko-daw
+760,Jayesh0321/Still-Room,0,?,False,https://github.com/Jayesh0321/Still-Room,0,Jayesh0321/Still-Room
+761,BrainAV/.github,0,MIT,False,https://github.com/BrainAV/.github,35,BrainAV/.github
+762,stemixteamdev/stemix-releases,0,?,False,https://github.com/stemixteamdev/stemix-releases,28,stemixteamdev/stemix-releases
+763,bodo-audio/bodo,0,GPL-3.0,False,https://github.com/bodo-audio/bodo,30,bodo-audio/bodo
+764,B20DCCN728/nova-studio,0,MIT,False,https://github.com/B20DCCN728/nova-studio,35,B20DCCN728/nova-studio
+765,northbeam-dev/stemlufs-mcp,0,MIT,False,https://github.com/northbeam-dev/stemlufs-mcp,36,northbeam-dev/stemlufs-mcp
+766,wenyang9/Stratawright,0,MIT,False,https://github.com/wenyang9/Stratawright,3,wenyang9/Stratawright
+767,deenbee/GPT_2_Midi,0,NOASSERTION,False,https://github.com/deenbee/GPT_2_Midi,26,deenbee/GPT_2_Midi
+768,codeguytx/NINA-G103-DFW,0,?,False,https://github.com/codeguytx/NINA-G103-DFW,33,codeguytx/NINA-G103-DFW
+769,youmakesi/sinfinite,0,NOASSERTION,False,https://github.com/youmakesi/sinfinite,26,youmakesi/sinfinite
+770,soydiloreto/daw-mini,0,?,False,https://github.com/soydiloreto/daw-mini,31,soydiloreto/daw-mini
+771,Rvk30/SonoDS---Laphing-Buddha-,0,?,False,https://github.com/Rvk30/SonoDS---Laphing-Buddha-,37,Rvk30/SonoDS---Laphing-Buddha-
+772,dededededededa/BarHandoff,0,?,False,https://github.com/dededededededa/BarHandoff,27,dededededededa/BarHandoff
+773,GaussianArt/Stratawright,0,MIT,False,https://github.com/GaussianArt/Stratawright,3,GaussianArt/Stratawright
+774,AudialAI/text2vox-releases,0,?,False,https://github.com/AudialAI/text2vox-releases,26,AudialAI/text2vox-releases
+775,LCJD99/dawnat9-agent,0,?,False,https://github.com/LCJD99/dawnat9-agent,0,LCJD99/dawnat9-agent
+776,lucaspr92/music-platform,0,?,False,https://github.com/lucaspr92/music-platform,42,lucaspr92/music-platform
+777,unchinosolo/El-Gallo-AI-Mastering-suite,0,?,False,https://github.com/unchinosolo/El-Gallo-AI-Mastering-suite,36,unchinosolo/El-Gallo-AI-Mastering-suite
+778,iwbtc/ai-music-studio,0,MIT,False,https://github.com/iwbtc/ai-music-studio,26,iwbtc/ai-music-studio
+779,artistagentone/soundscrypt,0,MIT,False,https://github.com/artistagentone/soundscrypt,3,artistagentone/soundscrypt
+780,EliasTeikari/earcandy-app,0,?,False,https://github.com/EliasTeikari/earcandy-app,0 1,EliasTeikari/earcandy-app
+781,ozkar99/daw,0,?,False,https://github.com/ozkar99/daw,0 30,ozkar99/daw
+782,ShahabSL/oktalith,0,MIT,False,https://github.com/ShahabSL/oktalith,32,ShahabSL/oktalith
+783,mikaelmoran/StemLab-AI-Releases,0,?,False,https://github.com/mikaelmoran/StemLab-AI-Releases,38,mikaelmoran/StemLab-AI-Releases
+784,lucksxing/Stratawright,0,MIT,False,https://github.com/lucksxing/Stratawright,3,lucksxing/Stratawright
+785,ruud0/daw-mcp,0,?,False,https://github.com/ruud0/daw-mcp,26 28,ruud0/daw-mcp
+786,sturgisreceived957/Strata-Model-Importer,0,NOASSERTION,False,https://github.com/sturgisreceived957/Strata-Model-Importer,35,sturgisreceived957/Strata-Model-Importer
+787,shiningtreesky/AgentDAW,0,GPL-3.0,False,https://github.com/shiningtreesky/AgentDAW,0,shiningtreesky/AgentDAW
+788,feiyunwill/Stratawright,0,MIT,False,https://github.com/feiyunwill/Stratawright,3,feiyunwill/Stratawright
+789,F1shLu0/Casual-Music,0,?,False,https://github.com/F1shLu0/Casual-Music,42,F1shLu0/Casual-Music
+790,holgerkampffmeyer2/ai-music-checker,0,MIT,False,https://github.com/holgerkampffmeyer2/ai-music-checker,28,holgerkampffmeyer2/ai-music-checker
+791,iKajalpatel21/Azure-Multi-Modal-Compliance-Orchestration-Engine-using-LangGraph-and-LangSmith,0,?,False,https://github.com/iKajalpatel21/Azure-Multi-Modal-Compliance-Orchestration-Engine-using-LangGraph-and-LangSmith,36,iKajalpatel21/Azure-Multi-Modal-Compliance-Orchestration-Engine-using-LangGraph-and-LangSmith
+792,3DawnRH/3dawn-mcp,0,MIT,False,https://github.com/3DawnRH/3dawn-mcp,26,3DawnRH/3dawn-mcp
+793,shahzroux/Shahzroux-AI-Mastering,0,?,False,https://github.com/shahzroux/Shahzroux-AI-Mastering,36,shahzroux/Shahzroux-AI-Mastering
+794,tt8iga/TBDA,0,MIT,False,https://github.com/tt8iga/TBDA,0 1 38,tt8iga/TBDA
+795,cfunkycreations-tech/lyricist-releases,0,?,False,https://github.com/cfunkycreations-tech/lyricist-releases,26 28,cfunkycreations-tech/lyricist-releases
+796,jono420dante-art/ED-MUSIC-AI,0,?,False,https://github.com/jono420dante-art/ED-MUSIC-AI,34,jono420dante-art/ED-MUSIC-AI
+797,PRIMEAPE-music/program-beats,0,?,False,https://github.com/PRIMEAPE-music/program-beats,33,PRIMEAPE-music/program-beats
+798,ViveksuriyanS/Scrum-AI-Master,0,?,False,https://github.com/ViveksuriyanS/Scrum-AI-Master,36,ViveksuriyanS/Scrum-AI-Master
+799,Embervion/AI-powered-DAW-V2,0,?,False,https://github.com/Embervion/AI-powered-DAW-V2,33,Embervion/AI-powered-DAW-V2
+800,rezponze/Dawn,0,?,False,https://github.com/rezponze/Dawn,0,rezponze/Dawn
+801,newyngwieslash-ops/AgentDAW,0,GPL-3.0,False,https://github.com/newyngwieslash-ops/AgentDAW,0,newyngwieslash-ops/AgentDAW
+802,reeldemo/reeldemo-daw,0,MIT,False,https://github.com/reeldemo/reeldemo-daw,31,reeldemo/reeldemo-daw
+803,proofstudio/proof-studio,0,AGPL-3.0,False,https://github.com/proofstudio/proof-studio,26 28,proofstudio/proof-studio
+804,Rinandroide/R-Sampler,0,NOASSERTION,False,https://github.com/Rinandroide/R-Sampler,25,Rinandroide/R-Sampler
+805,mateosg/samples2llm,0,?,False,https://github.com/mateosg/samples2llm,35,mateosg/samples2llm
+806,Uncheese1Unko/rust-studio,0,?,False,https://github.com/Uncheese1Unko/rust-studio,0,Uncheese1Unko/rust-studio
+807,ColorsPotterDarnss/izotope-ozone-mastering-engine-cracked,0,Apache-2.0,False,https://github.com/ColorsPotterDarnss/izotope-ozone-mastering-engine-cracked,36,ColorsPotterDarnss/izotope-ozone-mastering-engine-cracked
+808,popiano123/AgentDAW,0,GPL-3.0,False,https://github.com/popiano123/AgentDAW,0,popiano123/AgentDAW
+809,joaoprocopio/clave,0,?,False,https://github.com/joaoprocopio/clave,32,joaoprocopio/clave
+810,rahmsc/kwinci,0,NOASSERTION,False,https://github.com/rahmsc/kwinci,28,rahmsc/kwinci
+811,Joliwood/agentic_daw,0,Apache-2.0,False,https://github.com/Joliwood/agentic_daw,3,Joliwood/agentic_daw
+812,abubakry121/DL-Audio-AIMasters-Course,0,?,False,https://github.com/abubakry121/DL-Audio-AIMasters-Course,36,abubakry121/DL-Audio-AIMasters-Course
+813,Louis-the-code/vibely-music-project,0,MIT,False,https://github.com/Louis-the-code/vibely-music-project,28,Louis-the-code/vibely-music-project
+814,cguiguet/Stratawright,0,MIT,False,https://github.com/cguiguet/Stratawright,3,cguiguet/Stratawright
+815,3DawnRH/3dawn-app,0,MIT,False,https://github.com/3DawnRH/3dawn-app,26,3DawnRH/3dawn-app
+816,Heaveans/Dawa-Yetu,0,?,False,https://github.com/Heaveans/Dawa-Yetu,25,Heaveans/Dawa-Yetu
+817,ro-vlasov/DL-Audio-AIMasters-Course,0,?,False,https://github.com/ro-vlasov/DL-Audio-AIMasters-Course,36,ro-vlasov/DL-Audio-AIMasters-Course
+818,zhaochenyu-sudio/ShengLanStudio,0,NOASSERTION,False,https://github.com/zhaochenyu-sudio/ShengLanStudio,26 28,zhaochenyu-sudio/ShengLanStudio
+819,MarcinEL/DL-Audio-AIMasters-Course,0,?,False,https://github.com/MarcinEL/DL-Audio-AIMasters-Course,36,MarcinEL/DL-Audio-AIMasters-Course
+820,Airsickmammal/Stratawright,0,MIT,False,https://github.com/Airsickmammal/Stratawright,3,Airsickmammal/Stratawright
+821,jasonliu119/ai-rap-tools,0,MIT,False,https://github.com/jasonliu119/ai-rap-tools,28,jasonliu119/ai-rap-tools
+822,skipday-io/llama.cpp,0,MIT,False,https://github.com/skipday-io/llama.cpp,28,skipday-io/llama.cpp
+823,AllendiaLabs/Lab,0,Apache-2.0,False,https://github.com/AllendiaLabs/Lab,26 28,AllendiaLabs/Lab
+824,spencerReith/AI_DAW_tool,0,?,False,https://github.com/spencerReith/AI_DAW_tool,3,spencerReith/AI_DAW_tool

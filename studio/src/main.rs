@@ -1,0 +1,103 @@
+mod audio;
+mod host;
+mod project;
+use anyhow::{Result, bail, ensure};
+use project::Project;
+use std::{env, fs::File, path::Path};
+
+const HELP: &str = "SMIDJA • offline / Plain Gain + First Blade • 48 kHz
+  smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
+  smidja info DIR
+  smidja gain DIR PARENT TRUSTED.clap DB
+  smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
+  smidja replace DIR PARENT TRUSTED.clap CLIP IN.wav [EXTRA_FRAMES]
+  smidja restore DIR PARENT REVISION
+  smidja render DIR TRUSTED.clap OUT.wav [REVISION [BLOCK [START END]]]
+  smidja compare BEFORE.wav AFTER.wav [ALLOWED_START ALLOWED_END]
+PARENT must match the current revision. Supply only trusted local native plug-ins.";
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] | ["--help"] | ["help"] => println!("{HELP}"),
+        ["new", dir, plugin, files @ ..] => {
+            let paths: Vec<_> = files.iter().map(Path::new).collect();
+            Project::create(Path::new(dir), Path::new(plugin), &paths)?;
+            println!("revision 0");
+        }
+        ["info", dir] => println!(
+            "{}",
+            serde_json::to_string_pretty(&Project::read(Path::new(dir))?)?
+        ),
+        ["render", dir, plugin, out, rev @ ..] if matches!(rev.len(), 0 | 1 | 2 | 4) => {
+            let dir = Path::new(dir);
+            let p = Project::read(dir)?;
+            let block = rev
+                .get(1)
+                .map(|s| s.parse())
+                .transpose()?
+                .unwrap_or(host::BLOCK);
+            let range = match rev {
+                [_, _, start, end] => Some(start.parse()?..end.parse()?),
+                _ => None,
+            };
+            let rev = rev
+                .first()
+                .map(|v| v.parse())
+                .transpose()?
+                .unwrap_or(p.head());
+            p.render(dir, Path::new(plugin), rev, Path::new(out), block, range)?;
+            println!("rendered revision {rev}");
+        }
+        ["compare", a, b, r @ ..] => {
+            let allowed = match r {
+                [] => 0..0,
+                [start, end] => start.parse()?..end.parse()?,
+                _ => bail!("{HELP}"),
+            };
+            let diff = project::compare(Path::new(a), Path::new(b), allowed)?;
+            println!("{}", serde_json::to_string(&diff)?);
+            ensure!(diff.passed, "audio differs outside the allowed range");
+        }
+        [
+            op @ ("restore" | "gain" | "replace" | "param"),
+            dir,
+            parent,
+            values @ ..,
+        ] => {
+            let dir = Path::new(dir);
+            let lock = File::open(dir)?;
+            lock.try_lock()?;
+            let mut p = Project::read(dir)?;
+            ensure!(
+                p.head() == parent.parse::<usize>()?,
+                "stale revision (current: {})",
+                p.head()
+            );
+            match (*op, values) {
+                ("gain", [plugin, db]) => {
+                    let scaled = db.parse::<f64>()? * 1000.;
+                    ensure!(
+                        (-60000.0..=12000.0).contains(&scaled)
+                            && (scaled - scaled.round()).abs() < 1e-7,
+                        "gain must be -60..12 dB in 0.001 dB steps"
+                    );
+                    p.set_gain(dir, Path::new(plugin), scaled.round() as i32)?;
+                }
+                ("param", [plugin, key, v]) => p.set_blade(dir, Path::new(plugin), key, v)?,
+                ("restore", [rev]) => p.restore(dir, rev.parse()?)?,
+                ("replace", [plugin, id, file, extra @ ..]) if extra.len() <= 1 => p.replace(
+                    dir,
+                    Path::new(plugin),
+                    id.parse()?,
+                    Path::new(file),
+                    extra.first().map(|s| s.parse()).transpose()?.unwrap_or(0),
+                )?,
+                _ => bail!("{HELP}"),
+            }
+            println!("revision {}", p.head());
+        }
+        _ => bail!("{HELP}"),
+    }
+    Ok(())
+}

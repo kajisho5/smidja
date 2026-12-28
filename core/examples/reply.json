@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "project": 20,
+  "rate": 48000,
+  "assets": [{"id": 1, "frames": 67200}, {"id": 2, "frames": 67200}],
+  "initial": {
+    "clips": [
+      {"id": 30, "asset": 1, "start": 0, "offset": 0, "frames": 67200},
+      {"id": 20, "asset": 1, "start": 67200, "offset": 0, "frames": 67200},
+      {"id": 10, "asset": 1, "start": 134400, "offset": 0, "frames": 67200}
+    ],
+    "gain_mdb": 0
+  },
+  "edits": [
+    {"project": 20, "id": 1, "parent": 0, "edit": {"op": "replace", "clip": 20, "asset": 2}},
+    {"project": 20, "id": 2, "parent": 1, "edit": {"op": "restore", "revision": 0}}
+  ]
+}
