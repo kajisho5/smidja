@@ -721,6 +721,60 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[ignore = "requires forged compressor and late"]
+    fn keyed_seek_keeps_an_ended_echo_and_invalidates_on_gain_change() -> Result<()> {
+        use crate::mix::graph::Graph;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let late = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/late/build/SMIDJA Late.clap"
+        );
+        let comp = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/compressor/build/SMIDJA Compressor.clap"
+        );
+        let plugins = &[comp, late];
+        for (name, plugin, n) in [("Key", late, 30175), ("Main", comp, 51561)] {
+            let wav = root.join(format!("{name}.wav"));
+            let signal: Vec<_> = (0..n)
+                .map(|i| {
+                    let v = (i % 256) as f32 / 256.;
+                    [v, -v]
+                })
+                .collect();
+            crate::audio::encode(std::fs::File::create(&wav)?, &signal)?;
+            crate::project::Project::create(&root.join(name), Path::new(plugin), &[&wav])?;
+        }
+        let path = root.join("mix.json");
+        Mix::create(&path, &["Main", "Key"])?;
+        let mut m = Mix::read(&path)?;
+        m.nodes[0].sidechain = Some("Key".into());
+        if let Source::Track { ref mut start, .. } = m.nodes[0].source {
+            *start = 22111;
+        }
+        let (mut graph, owners) = Graph::prepare(&m, &path, plugins)?;
+        let mut block = [[0.; 2]; 512];
+        for gain in [1., 0.] {
+            m.nodes[1].level = gain;
+            graph.set_level(1, gain, true);
+            let reference = m.render(&path, plugins)?;
+            for pos in [
+                42513, 43111, 30001, 15461, 14732, 22113, 42175, 0, 12137, 12138,
+            ] {
+                graph.seek(pos).map_err(Error::msg)?;
+                graph.run(pos, &mut block).map_err(Error::msg)?;
+                assert!(
+                    block == reference.master[pos..pos + 512],
+                    "key {gain} at {pos}"
+                );
+            }
+        }
+        graph.finish(owners);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires forged EQ and compressor"]
     fn control_events_reach_the_live_processors() -> Result<()> {
         use crate::mix::graph::Graph;
@@ -751,12 +805,32 @@ mod tests {
             for j in 1..32 {
                 g.run(j * 512, &mut samples).map_err(Error::msg)?;
             }
-            g.finish(owners);
             assert!(
                 samples[511][0] > 1.8 * before,
                 "{plugin} {}",
                 samples[511][0]
             );
+            // Seek before the device has consumed the last gesture.
+            g.parameter(&mut owners, 0, i, "-6 dB")?;
+            let key = crate::insert::controls(&m.nodes[0].insert.as_ref().unwrap().product)?[i].key;
+            m.nodes[0]
+                .insert
+                .as_mut()
+                .unwrap()
+                .values
+                .insert(key.into(), -6.);
+            let reference = m.render(&path, &[plugin])?;
+            for pos in [0, 1001, 25894, 125, 2222] {
+                g.seek(pos).map_err(Error::msg)?;
+                g.run(pos, &mut samples).map_err(Error::msg)?;
+                assert!(
+                    samples == reference.master[pos..pos + samples.len()],
+                    "{plugin} after seek to {pos}: {} vs {}",
+                    samples[0][0],
+                    reference.master[pos][0]
+                );
+            }
+            g.finish(owners);
         }
         Ok(())
     }

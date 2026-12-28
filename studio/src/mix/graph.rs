@@ -2,7 +2,7 @@
 use super::{Mix, Source, folder, track};
 use crate::{
     audio::{self, Frame},
-    host::{BLOCK, Effect, Stream},
+    host::{self, BLOCK, Effect, Stream},
     project,
 };
 use anyhow::{Context, Result, ensure};
@@ -15,6 +15,7 @@ type ProcessResult = std::result::Result<(), &'static str>;
 
 struct Track {
     owner: usize,
+    history: Option<usize>,
     stream: Box<Stream>,
     input: Vec<Frame>,
     start: usize,
@@ -25,6 +26,7 @@ struct Stage {
     track: Option<Track>,
     inputs: Edges,
     end: usize,
+    warm_from: usize,
     level: f32,
     target: f32,
     ramp: usize,
@@ -38,6 +40,8 @@ pub struct Graph {
     display: Vec<usize>,
     master_peak: f32,
     pub frames: usize,
+    position: usize,
+    edited: bool,
 }
 
 impl Track {
@@ -106,6 +110,8 @@ impl Graph {
             display: vec![],
             master_peak: 0.,
             frames: 0,
+            position: 0,
+            edited: false,
         };
         let build = (|| -> Result<()> {
             let mut ids = BTreeMap::new();
@@ -115,6 +121,7 @@ impl Graph {
                     track: None,
                     inputs: vec![],
                     end: 0,
+                    warm_from: 0,
                     level: n.level,
                     target: n.level,
                     ramp: 0,
@@ -153,12 +160,24 @@ impl Graph {
                         )?;
                         let key = n.sidechain.as_ref().map(|id| ids[id.as_str()]);
                         let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
+                        // Only these known processors have a proven finite memory.
+                        // The CLAP tail alone says nothing about detector history.
+                        let history = match effect.1 {
+                            host::PRODUCT | host::DUCK if timing.latency_frames == 0 => Some(0),
+                            host::LATE
+                                if timing.latency_frames == 137 && timing.tail_frames == 12000 =>
+                            {
+                                Some(12137)
+                            }
+                            _ => None,
+                        };
                         effects.push(effect);
                         let latency = timing.latency_frames;
                         stage.end = start + input.len() + timing.tail_frames;
                         input.resize(input.len() + timing.tail_frames + latency, [0.; 2]);
                         stage.track = Some(Track {
                             owner: effects.len() - 1,
+                            history,
                             stream: Box::new(stream),
                             input,
                             start,
@@ -200,11 +219,17 @@ impl Graph {
         Ok((graph, effects))
     }
     pub fn run(&mut self, offset: usize, out: &mut [Frame]) -> ProcessResult {
+        self.process::<false>(offset, out)
+    }
+    fn process<const WARM: bool>(&mut self, offset: usize, out: &mut [Frame]) -> ProcessResult {
         for i in 0..self.stages.len() {
             let (prior, rest) = self.stages.split_at_mut(i);
             let stage = &mut rest[0];
             let buf = &mut stage.signal[..out.len()];
             buf.fill([0.; 2]);
+            if WARM && (offset + out.len() <= stage.warm_from || offset >= stage.end) {
+                continue;
+            }
             if let Some(t) = &mut stage.track {
                 t.process(prior, offset, stage.end, buf)?;
             } else {
@@ -223,9 +248,15 @@ impl Graph {
                     if !v.is_finite() {
                         return Err("gain overflow");
                     }
-                    stage.peak = stage.peak.max(v.abs());
+                    if !WARM {
+                        stage.peak = stage.peak.max(v.abs());
+                    }
                 }
             }
+        }
+        self.position = offset + out.len();
+        if WARM {
+            return Ok(());
         }
         out.fill([0.; 2]);
         sum(&self.master, &self.stages, offset, out)?;
@@ -259,31 +290,80 @@ impl Graph {
         ensure!(index < 6, "unexpected parameter");
         let value = effects[track.owner].normalized(index as u32 + 2, text)?;
         track.stream.set(index, value);
+        self.edited = true;
         Ok(())
     }
     pub fn set_level(&mut self, index: usize, gain: f32, playing: bool) {
         let s = &mut self.stages[self.display[index]];
+        self.edited = true;
         s.target = gain;
         s.ramp = if playing { 128 } else { 0 };
         if !playing {
             s.level = gain;
         }
     }
-    // Run only while the device callback is excluded. Rebuild effect history
-    // from the start, including delay lines, instead of jumping the DSP clock.
-    pub fn seek(&mut self, to: usize) -> ProcessResult {
+    // Work backwards through the routing plan. A compressor may require its
+    // key long before the destination, even after that source has ended.
+    fn warm_start(&mut self, to: usize) -> usize {
+        for s in &mut self.stages {
+            s.warm_from = to;
+        }
+        let mut first = to;
+        for i in (0..self.stages.len()).rev() {
+            let (prior, rest) = self.stages.split_at_mut(i);
+            let s = &mut rest[0];
+            if s.end <= s.warm_from {
+                s.warm_from = to;
+                continue;
+            }
+            if let Some(t) = &s.track {
+                s.warm_from = match t.history {
+                    Some(n) => s.warm_from.saturating_sub(n).max(t.start),
+                    None => t.start,
+                }
+                .min(to);
+                if let Some(k) = t.key {
+                    prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
+                }
+            } else {
+                for &(k, _) in &s.inputs {
+                    prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
+                }
+            }
+            first = first.min(s.warm_from);
+        }
+        first
+    }
+    fn reset(&mut self) -> ProcessResult {
         for s in &mut self.stages {
             s.level = s.target;
             s.ramp = 0;
             if let Some(track) = &mut s.track {
-                track.stream.reset();
+                track.stream.reset()?;
                 track.prime()?;
             }
         }
-        let mut block = [[0.; 2]; BLOCK];
-        for offset in (0..to).step_by(BLOCK) {
-            self.run(offset, &mut block[..BLOCK.min(to - offset)])?;
+        self.edited = false;
+        Ok(())
+    }
+    // Run with the device callback excluded. Reuse an uninterrupted prefix
+    // only when all controls and levels are still the ones that produced it.
+    pub fn seek(&mut self, to: usize) -> ProcessResult {
+        if to > self.frames {
+            return Err("seek past end");
         }
+        let earliest = self.warm_start(to);
+        let from = if !self.edited && (earliest..=to).contains(&self.position) {
+            self.position
+        } else {
+            self.reset()?;
+            earliest
+        };
+        let mut block = [[0.; 2]; BLOCK];
+        for offset in (from..to).step_by(BLOCK) {
+            self.process::<true>(offset, &mut block[..BLOCK.min(to - offset)])?;
+        }
+        self.position = to;
         self.master_peak = 0.;
         for s in &mut self.stages {
             s.peak = 0.;
@@ -295,4 +375,63 @@ impl Graph {
             effect.finish(*t.stream);
         }
     }
+}
+
+// Diagnostic for a cold seek. Include reset and priming on both paths, but
+// exclude plugin loading and the full suffix comparison from the timings.
+pub fn check_seek(path: &Path, to: usize, plugins: &[&str]) -> Result<()> {
+    use std::time::Instant;
+    let mix = Mix::read(path)?;
+    let (mut slow, owners) = Graph::prepare(&mix, path, plugins)?;
+    let result = (|| -> Result<()> {
+        ensure!(to < slow.frames, "select a frame before the end");
+        let (mut fast, instances) = Graph::prepare(&mix, path, plugins)?;
+        let run = (|| -> Result<()> {
+            let mut a = [[0.; 2]; BLOCK];
+            let mut b = a;
+            let first = fast.warm_start(to);
+            let start = Instant::now();
+            slow.reset().map_err(anyhow::Error::msg)?;
+            for offset in (0..to).step_by(BLOCK) {
+                slow.run(offset, &mut a[..BLOCK.min(to - offset)])
+                    .map_err(anyhow::Error::msg)?;
+            }
+            let before = start.elapsed();
+            let start = Instant::now();
+            fast.seek(to).map_err(anyhow::Error::msg)?;
+            let after = start.elapsed();
+            for offset in (to..slow.frames).step_by(BLOCK) {
+                let n = BLOCK.min(slow.frames - offset);
+                slow.run(offset, &mut a[..n]).map_err(anyhow::Error::msg)?;
+                fast.run(offset, &mut b[..n]).map_err(anyhow::Error::msg)?;
+                let compare = |x: &Block, y: &Block, stage: usize| -> Result<()> {
+                    if let Some(i) = x[..n]
+                        .iter()
+                        .zip(y)
+                        .position(|(x, y)| x.map(f32::to_bits) != y.map(f32::to_bits))
+                    {
+                        anyhow::bail!("seek mismatch at frame {} stage {stage}", offset + i);
+                    }
+                    Ok(())
+                };
+                compare(&a, &b, 0)?;
+                for (i, (x, y)) in slow.stages.iter().zip(&fast.stages).enumerate() {
+                    compare(&x.signal, &y.signal, i + 1)?;
+                }
+            }
+            println!(
+                "seek {to} frames: full {} us, optimized {} us, replayed {} frames, bit-identical {} frames (master + {} stages)",
+                before.as_micros(),
+                after.as_micros(),
+                to - first,
+                slow.frames - to,
+                slow.stages.len()
+            );
+            Ok(())
+        })();
+        fast.finish(instances);
+        run
+    })();
+    slow.finish(owners);
+    result
 }

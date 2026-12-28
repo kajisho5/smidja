@@ -29,6 +29,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja mix-insert MIX.json COPY.json TRACK TRUSTED.clap|original [CONTROL VALUE ...]
   smidja mix-level MIX.json COPY.json NODE AMPLITUDE
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
+  smidja seek-check MIX.json FRAME TRUSTED.clap [...]  (desktop)
   smidja live-mix MIX.json OUT.wav|- TRUSTED.clap [...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio MIX.json TRUSTED.clap [...]  (build with --features desktop)
@@ -72,6 +73,10 @@ fn main() -> Result<()> {
             let paths: Vec<_> = files.iter().map(Path::new).collect();
             Project::create(Path::new(dir), Path::new(plugin), &paths)?;
             println!("revision 0");
+        }
+        #[cfg(feature = "desktop")]
+        ["seek-check", path, frame, plugins @ ..] => {
+            mix::graph::check_seek(Path::new(path), frame.parse()?, plugins)?
         }
         #[cfg(feature = "desktop")]
         ["live-mix", path, out, plugins @ ..] => live::play_mix(

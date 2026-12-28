@@ -300,8 +300,13 @@ impl Stream {
     }
 
     #[cfg(feature = "desktop")]
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self) -> std::result::Result<(), &'static str> {
+        // Settle edits queued while paused before resetting the DSP's history.
+        if self.pending.iter().any(Option::is_some) {
+            self.run(&mut [[0.; 2]; 32], 0, None)?;
+        }
         self.processor.reset();
+        Ok(())
     }
     pub fn run(
         &mut self,
