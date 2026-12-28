@@ -1,4 +1,4 @@
-//! Offline host for the VOLUND Plain Gain and First Blade examples. Never load a path from a project.
+//! Offline host for the VOLUND examples and SMIDJA test fixtures. Never load a path from a project.
 use anyhow::{Context, Result, ensure};
 use clack_extensions::{
     audio_ports::{AudioPortInfoBuffer, PluginAudioPorts},
@@ -11,6 +11,7 @@ use clack_extensions::{
 use clack_host::{events::event_types::ParamValueEvent, prelude::*, utils::ClapId};
 use std::path::Path;
 
+pub const DUCK: &str = "org.smidja.duck";
 pub const LATE: &str = "org.smidja.late";
 #[derive(Debug, serde::Serialize)]
 pub struct Timing {
@@ -72,7 +73,7 @@ impl Effect {
             .plugin_descriptors()
             .find_map(|d| {
                 let id = d.id()?;
-                [PRODUCT, BLADE, LATE]
+                [PRODUCT, BLADE, LATE, DUCK]
                     .into_iter()
                     .find(|s| s.as_bytes() == id.to_bytes())
             })
@@ -86,13 +87,19 @@ impl Effect {
             .context("missing audio ports")?;
         for input in [true, false] {
             let mut buf = AudioPortInfoBuffer::new();
+            let count = if input && id == DUCK { 2 } else { 1 };
             ensure!(
-                ports.count(&handle, input) == 1
-                    && ports
-                        .get(&handle, 0, input, &mut buf)
-                        .is_some_and(|p| p.channel_count == 2),
-                "expected a single stereo port"
+                ports.count(&handle, input) == count,
+                "unexpected port count"
             );
+            for i in 0..count {
+                ensure!(
+                    ports
+                        .get(&handle, i, input, &mut buf)
+                        .is_some_and(|p| p.channel_count == 2),
+                    "expected stereo"
+                );
+            }
         }
         let params = handle
             .get_extension::<PluginParams>()
@@ -178,6 +185,16 @@ impl Effect {
         self.verify(state)
     }
     pub fn process(&mut self, audio: &mut Vec<[f32; 2]>, block: usize) -> Result<Timing> {
+        self.process_keyed(audio, block, None)
+    }
+    pub fn process_keyed(
+        &mut self,
+        audio: &mut Vec<[f32; 2]>,
+        block: usize,
+        side: Option<&[crate::audio::Frame]>,
+    ) -> Result<Timing> {
+        let keyed = self.1 == DUCK;
+        ensure!(side.is_none() || keyed, "no sidechain input on {}", self.1);
         ensure!((1..=BLOCK).contains(&block), "block must be 1..512 frames");
         let h = self.0.plugin_handle();
         if let Some(render) = h.get_extension::<PluginRender>() {
@@ -198,7 +215,8 @@ impl Effect {
         let mut processor = stopped
             .start_processing()
             .map_err(|_| anyhow::anyhow!("start processing failed"))?;
-        let mut ports_in = AudioPorts::with_capacity(2, 1);
+        let mut ports_in = AudioPorts::with_capacity(4, 2);
+        let mut key = [[0f32; BLOCK]; 2];
         let mut ports_out = AudioPorts::with_capacity(2, 1);
         let mut input = [[0f32; BLOCK]; 2];
         let mut output = [[0f32; BLOCK]; 2];
@@ -220,14 +238,27 @@ impl Effect {
                     input[1][i] = frame[1];
                 }
                 output.fill([0.; BLOCK]);
-                let buffers = ports_in.with_input_buffers([AudioPortBuffer {
-                    latency: 0,
-                    channels: AudioPortBufferType::f32_input_only(
-                        input
-                            .iter_mut()
-                            .map(|x| InputChannel::variable(&mut x[..n])),
-                    ),
-                }]);
+                if keyed {
+                    for i in 0..n {
+                        let [l, r] = side
+                            .and_then(|x| x.get(index * block + i))
+                            .copied()
+                            .unwrap_or_default();
+                        key[0][i] = l;
+                        key[1][i] = r;
+                    }
+                }
+                let buffers = ports_in.with_input_buffers(
+                    [&mut input, &mut key]
+                        .into_iter()
+                        .take(if keyed { 2 } else { 1 })
+                        .map(|port| AudioPortBuffer {
+                            latency: 0,
+                            channels: AudioPortBufferType::f32_input_only(
+                                port.iter_mut().map(|x| InputChannel::variable(&mut x[..n])),
+                            ),
+                        }),
+                );
                 let mut out = ports_out.with_output_buffers([AudioPortBuffer {
                     latency: 0,
                     channels: AudioPortBufferType::f32_output_only(

@@ -1,5 +1,6 @@
 mod audio;
 mod host;
+mod mix;
 mod project;
 use anyhow::{Result, bail, ensure};
 use project::Project;
@@ -7,6 +8,8 @@ use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • offline / Plain Gain + First Blade • 48 kHz
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
+  smidja mix-new MIX.json TRACK [TRACK ...]
+  smidja mix MIX.json OUT.wav TRUSTED.clap [...]
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
@@ -24,6 +27,17 @@ fn main() -> Result<()> {
             let paths: Vec<_> = files.iter().map(Path::new).collect();
             Project::create(Path::new(dir), Path::new(plugin), &paths)?;
             println!("revision 0");
+        }
+        ["mix-new", path, names @ ..] => mix::Mix::create(Path::new(path), names)?,
+        ["mix", path, out, plugins @ ..] => {
+            let path = Path::new(path);
+            let result = mix::Mix::read(path)?.render(path, plugins)?;
+            project::publish(Path::new(out), false, |f| audio::encode(f, &result.master))?;
+            println!(
+                "{} stems, {} frames",
+                result.stems.len(),
+                result.master.len()
+            );
         }
         ["info", dir] => println!(
             "{}",

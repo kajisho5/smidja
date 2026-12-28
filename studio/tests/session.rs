@@ -304,3 +304,86 @@ fn compensation_preserves_direct_and_echo() {
     assert!(r.status.success());
     l.run(&["compare", "ref/b.wav", "full.wav"], true);
 }
+
+fn fixture(name: &str, product: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("fixtures/{name}/build/SMIDJA {product}.clap"))
+        .display()
+        .to_string()
+}
+fn samples(path: PathBuf) -> Vec<f32> {
+    hound::WavReader::open(path)
+        .unwrap()
+        .into_samples()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+#[ignore = "requires VOLUND and forged fixtures/late"]
+fn compensated_bus_send_and_pinned_revision() {
+    let l = Lab::new();
+    let g = &gain();
+    let late = &fixture("late", "Late");
+    l.run(&["new", "dry", g, "b.wav"], true);
+    l.run(&["new", "wet", late, "b.wav"], true);
+    l.run(&["mix-new", "mix.json", "dry", "wet"], true);
+    let file = l.file("mix.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    m["nodes"][0]["sends"] = serde_json::json!([{"to":"return","level":0.5}]);
+    m["nodes"][1]["output"] = "return".into();
+    m["nodes"].as_array_mut().unwrap().push(serde_json::json!({"id":"return","source":"bus","level":0.5,"output":"master","sends":[],"sidechain":null}));
+    fs::write(&file, m.to_string()).unwrap();
+    l.run(&["mix", "mix.json", "mix.wav", g], false);
+    l.run(&["mix", "mix.json", "mix.wav", g, late], true);
+    let frames = samples(l.file("mix.wav"));
+    let x = 1_000_000. / 8388608.;
+    assert_eq!(frames.len(), 13025 * 2);
+    assert_eq!(&frames[2048..2050], &[x * 1.75, -x * 1.75]);
+    assert_eq!(frames[13024 * 2], x * 0.125);
+    assert_eq!(frames.iter().filter(|&&v| v != 0.).count(), 4);
+    l.run(&["gain", "dry", "0", g, "-6"], true);
+    assert_eq!(fs::read(&file).unwrap(), m.to_string().as_bytes());
+    m["nodes"].as_array_mut().unwrap().reverse();
+    fs::write(&file, m.to_string()).unwrap();
+    l.run(&["mix", "mix.json", "again.wav", late, g], true);
+    assert_eq!(
+        fs::read(l.file("mix.wav")).unwrap(),
+        fs::read(l.file("again.wav")).unwrap()
+    );
+    m["nodes"][2]["source"]["track"]["revision"] = 1.into();
+    fs::write(&file, m.to_string()).unwrap();
+    l.run(&["mix", "mix.json", "updated.wav", g, late], true);
+    let d = l.json(&["compare", "mix.wav", "updated.wav", "1024", "1025"], true);
+    assert_eq!(d["different_frames"], 1);
+    m["nodes"][2]["source"]["track"]["project"] = 0.into();
+    fs::write(&file, m.to_string()).unwrap();
+    l.run(&["mix", "mix.json", "bad.wav", g, late], false);
+    assert!(!l.file("bad.wav").exists());
+}
+
+#[test]
+#[ignore = "requires forged fixtures/late and fixtures/duck"]
+fn compensated_sidechain_respects_track_offsets_and_never_leaks() {
+    let l = Lab::new();
+    let duck = &fixture("duck", "Duck");
+    let late = &fixture("late", "Late");
+    l.run(&["new", "key", late, "b.wav"], true);
+    l.run(&["new", "main", duck, "b.wav"], true);
+    l.run(&["mix-new", "mix.json", "main", "key"], true);
+    let file = l.file("mix.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    m["nodes"][0]["sidechain"] = "key".into();
+    m["nodes"][1]["output"] = Value::Null;
+    m["nodes"][1]["source"]["track"]["start"] = 31.into();
+    let x = 1_000_000f32 / 8388608.;
+    for (start, out, want) in [(31, "sync.wav", x / (1. + 4. * x)), (32, "miss.wav", x)] {
+        m["nodes"][0]["source"]["track"]["start"] = start.into();
+        fs::write(&file, m.to_string()).unwrap();
+        l.run(&["mix", "mix.json", out, duck, late], true);
+        let frames = samples(l.file(out));
+        assert_eq!(frames.len(), (1025 + start) * 2);
+        assert_eq!(frames.iter().filter(|&&v| v != 0.).count(), 2);
+        assert!((frames[frames.len() - 2] - want).abs() < 1e-7);
+    }
+}

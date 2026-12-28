@@ -1,0 +1,21 @@
+# Written by volund. Do not edit it; commit it together with volund.toml
+format = 1
+
+[ids]
+plugin      = "org.smidja.duck"
+maker       = "Smdj"
+vst3        = "c78f820494845ee5a7a161b587b023aa"
+au_type     = "aufx"
+au_subtype  = "Pdll"
+aax_product = "Pdll"
+
+[ids.aax_native]
+mono   = "Hfq6"
+stereo = "SpQN"
+
+[[param]]
+n     = 1
+id    = "volund.bypass"
+kind  = "step"
+count = 2
+steps = ["Off", "On"]

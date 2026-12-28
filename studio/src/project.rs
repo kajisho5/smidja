@@ -20,7 +20,7 @@ const MAX_HISTORY: usize = 512;
 fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
-fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
     ensure!(f.metadata()?.is_file(), "expected file");
     let mut data = Vec::new();
@@ -99,7 +99,7 @@ struct ReplacementCheck {
 fn media_path(dir: &Path, id: &str) -> std::path::PathBuf {
     dir.join(format!("asset-{id}.wav"))
 }
-fn plugin_hash(path: &Path) -> Result<String> {
+pub fn plugin_hash(path: &Path) -> Result<String> {
     Ok(hash(&read_file(path, 64 * 1024 * 1024)?))
 }
 
@@ -194,7 +194,10 @@ impl Project {
             "invalid checksum"
         );
         ensure!(
-            matches!(self.product.as_str(), PRODUCT | BLADE | crate::host::LATE),
+            matches!(
+                self.product.as_str(),
+                PRODUCT | BLADE | crate::host::LATE | crate::host::DUCK
+            ),
             "wrong product"
         );
         ensure!(
@@ -224,7 +227,10 @@ impl Project {
                 ensure!(state.parameters.is_empty(), "unexpected parameters");
             } else {
                 ensure!(
-                    state.gain_mdb == 0 && state.parameters.keys().all(|id| (2..=6).contains(id)),
+                    state.gain_mdb == 0
+                        && (state.parameters.is_empty()
+                            || self.product == BLADE
+                                && state.parameters.keys().all(|id| (2..=6).contains(id))),
                     "unexpected parameters"
                 );
             }
@@ -415,6 +421,12 @@ impl Project {
         }
         Ok(audio)
     }
+    pub fn id(&self) -> u64 {
+        self.document.project
+    }
+    pub fn binary_digest(&self) -> &str {
+        &self.plugin_sha256
+    }
     pub fn bounce(
         &self,
         dir: &Path,
@@ -422,8 +434,20 @@ impl Project {
         rev: usize,
         block: usize,
     ) -> Result<(Vec<audio::Frame>, crate::host::Timing)> {
+        self.bounce_keyed(dir, plugin, rev, block, None)
+    }
+    pub fn bounce_keyed(
+        &self,
+        dir: &Path,
+        plugin: &Path,
+        rev: usize,
+        block: usize,
+        side: Option<&[audio::Frame]>,
+    ) -> Result<(Vec<audio::Frame>, crate::host::Timing)> {
         let mut audio = self.timeline(dir, &self.state(rev)?)?;
-        let timing = self.open_effect(plugin, rev)?.process(&mut audio, block)?;
+        let timing = self
+            .open_effect(plugin, rev)?
+            .process_keyed(&mut audio, block, side)?;
         Ok((audio, timing))
     }
     pub fn render(

@@ -1,0 +1,282 @@
+//! Each track pins a sibling project revision. Routing lives outside the editable songs.
+use crate::{
+    audio::{self, Frame},
+    host,
+    project::{self, Project},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mix {
+    version: u8,
+    pub nodes: Vec<Node>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: String,
+    pub source: Source,
+    pub level: f32,
+    pub output: Option<String>,
+    pub sends: Vec<Send>,
+    pub sidechain: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Source {
+    Track {
+        project: u64,
+        revision: usize,
+        start: usize,
+    },
+    Bus,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Send {
+    pub to: String,
+    pub level: f32,
+}
+
+fn folder(path: &Path, id: &str) -> Result<PathBuf> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 80
+            && id != "master"
+            && id
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')),
+        "invalid track or bus name"
+    );
+    Ok(path.parent().context("missing parent")?.join(id))
+}
+fn track(dir: &Path) -> Result<Project> {
+    ensure!(
+        dir.symlink_metadata()?.is_dir(),
+        "expected local project directory"
+    );
+    Project::read(dir)
+}
+fn level(value: f32) -> Result<()> {
+    ensure!((0.0..=4.0).contains(&value), "invalid linear gain");
+    Ok(())
+}
+type Inputs<'a> = BTreeMap<&'a str, Vec<(&'a str, f32)>>;
+pub struct Render {
+    pub master: Vec<Frame>,
+    pub stems: BTreeMap<String, Vec<Frame>>,
+}
+
+impl Mix {
+    pub fn create(path: &Path, names: &[&str]) -> Result<()> {
+        let mut mix = Self {
+            version: 1,
+            nodes: vec![],
+        };
+        for &name in names {
+            let p = track(&folder(path, name)?)?;
+            mix.nodes.push(Node {
+                id: name.into(),
+                source: Source::Track {
+                    project: p.id(),
+                    revision: p.head(),
+                    start: 0,
+                },
+                level: 1.,
+                output: Some("master".into()),
+                sends: vec![],
+                sidechain: None,
+            });
+        }
+        mix.plan(path)?;
+        project::publish(path, false, |f| Ok(serde_json::to_writer_pretty(f, &mix)?))
+    }
+    pub fn read(path: &Path) -> Result<Self> {
+        Ok(serde_json::from_slice(&project::read_file(
+            path,
+            256 * 1024,
+        )?)?)
+    }
+    // A fixed summation order makes display reordering inaudible.
+    fn plan(&self, path: &Path) -> Result<(Vec<&Node>, Inputs<'_>)> {
+        ensure!(
+            self.version == 1 && (1..=64).contains(&self.nodes.len()),
+            "invalid mix version or size"
+        );
+        let mut pending = BTreeMap::new();
+        let mut inputs = Inputs::from([("master", vec![])]);
+        for n in &self.nodes {
+            folder(path, &n.id)?;
+            level(n.level)?;
+            ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
+            match n.source {
+                Source::Bus => {
+                    ensure!(n.sidechain.is_none(), "bus has no key input");
+                    inputs.insert(&n.id, vec![]);
+                }
+                Source::Track { start, .. } => ensure!(start < audio::MAX_FRAMES, "invalid offset"),
+            }
+        }
+        for &n in pending.values() {
+            if let Some(key) = &n.sidechain {
+                ensure!(pending.contains_key(key.as_str()), "missing key {key}");
+            }
+            let mut targets = BTreeSet::new();
+            for (to, gain) in n
+                .output
+                .iter()
+                .map(|id| (id, 1.))
+                .chain(n.sends.iter().map(|s| (&s.to, s.level)))
+            {
+                level(gain)?;
+                ensure!(targets.insert(to), "duplicate route");
+                inputs
+                    .get_mut(to.as_str())
+                    .with_context(|| format!("unknown bus {to}"))?
+                    .push((&n.id, gain));
+            }
+        }
+        for (id, v) in &inputs {
+            ensure!(!v.is_empty(), "no input to {id}");
+        }
+        let mut order = vec![];
+        while !pending.is_empty() {
+            let (&id, &node) = pending
+                .iter()
+                .find(|&(&id, n)| {
+                    n.sidechain
+                        .as_ref()
+                        .is_none_or(|key| !pending.contains_key(key.as_str()))
+                        && inputs
+                            .get(id)
+                            .is_none_or(|v| v.iter().all(|(src, _)| !pending.contains_key(src)))
+                })
+                .context("routing cycle")?;
+            pending.remove(id);
+            order.push(node);
+        }
+        Ok((order, inputs))
+    }
+    pub fn render(&self, path: &Path, plugins: &[&str]) -> Result<Render> {
+        let (order, inputs) = self.plan(path)?;
+        let mut binaries = BTreeMap::new();
+        for path in plugins.iter().map(Path::new) {
+            binaries.insert(project::plugin_hash(path)?, path);
+        }
+        let mut stems = BTreeMap::<String, Vec<Frame>>::new();
+        let mut budget = 4 * (audio::MAX_FRAMES + audio::MAX_TAIL);
+        for n in order {
+            let mut signal = match n.source {
+                Source::Bus => sum(&inputs[n.id.as_str()], &stems)?,
+                Source::Track {
+                    project,
+                    revision,
+                    start,
+                } => {
+                    let dir = folder(path, &n.id)?;
+                    let p = track(&dir)?;
+                    ensure!(p.id() == project, "project changed: {}", n.id);
+                    let plugin = binaries
+                        .get(p.binary_digest())
+                        .with_context(|| format!("supply matching CLAP for {}", n.id))?;
+                    let side = n
+                        .sidechain
+                        .as_ref()
+                        .map(|k| stems[k].get(start..).unwrap_or_default());
+                    let (mut data, _) =
+                        p.bounce_keyed(&dir, plugin, revision, host::BLOCK, side)?;
+                    ensure!(
+                        start + data.len() <= audio::MAX_FRAMES + audio::MAX_TAIL,
+                        "mix too long"
+                    );
+                    if start != 0 {
+                        data.resize(start + data.len(), [0.; 2]);
+                        data.rotate_right(start);
+                    }
+                    data
+                }
+            };
+            budget = budget
+                .checked_sub(signal.len())
+                .context("mix exceeds buffer budget")?;
+            for v in signal.iter_mut().flatten() {
+                *v *= n.level;
+                ensure!(v.is_finite(), "gain overflow");
+            }
+            stems.insert(n.id.clone(), signal);
+        }
+        let master = sum(&inputs["master"], &stems)?;
+        Ok(Render { master, stems })
+    }
+}
+
+fn sum(inputs: &[(&str, f32)], stems: &BTreeMap<String, Vec<Frame>>) -> Result<Vec<Frame>> {
+    let frames = inputs
+        .iter()
+        .map(|(id, _)| stems[*id].len())
+        .max()
+        .context("empty bus")?;
+    let mut result = vec![[0f32; 2]; frames];
+    for &(id, level) in inputs {
+        for (out, input) in result.iter_mut().flatten().zip(stems[id].iter().flatten()) {
+            *out += input * level;
+            ensure!(out.is_finite(), "sum overflow");
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_bad_routes_before_loading_audio() {
+        let path = Path::new("mix.json");
+        let mut m = Mix {
+            version: 1,
+            nodes: vec![
+                Node {
+                    id: "voice".into(),
+                    source: Source::Track {
+                        project: 1,
+                        revision: 0,
+                        start: 0,
+                    },
+                    level: 1.,
+                    output: Some("master".into()),
+                    sends: vec![Send {
+                        to: "aux".into(),
+                        level: 1.,
+                    }],
+                    sidechain: None,
+                },
+                Node {
+                    id: "aux".into(),
+                    source: Source::Bus,
+                    level: 1.,
+                    output: Some("master".into()),
+                    sends: vec![],
+                    sidechain: None,
+                },
+            ],
+        };
+        assert!(m.plan(path).is_ok());
+        m.nodes[0].sidechain = Some("aux".into());
+        assert!(m.plan(path).is_err());
+        m.nodes[0].sidechain = None;
+        m.nodes[0].level = -1.;
+        assert!(m.plan(path).is_err());
+        m.nodes[0].level = 1.;
+        m.nodes[0].id = "../bad".into();
+        assert!(m.plan(path).is_err());
+        m.nodes[0].id = "voice".into();
+        m.nodes[0].output = Some("missing".into());
+        assert!(m.plan(path).is_err());
+    }
+}

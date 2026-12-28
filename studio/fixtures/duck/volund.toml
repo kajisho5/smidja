@@ -1,0 +1,13 @@
+[plugin]
+id = "org.smidja.duck"
+name = "SMIDJA Duck"
+version = "0.1.0"
+summary = "Sidechain verification with instantaneous linked stereo attenuation"
+features = ["compressor"]
+
+[maker]
+name = "SMIDJA"
+code = "Smdj"
+
+[audio]
+sidechain = true
