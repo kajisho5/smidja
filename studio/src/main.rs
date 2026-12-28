@@ -26,10 +26,10 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja mix-new MIX.json TRACK [TRACK ...]
-  smidja mix-chain MIX.json COPY.json TRACK add TRUSTED.clap [CONTROL VALUE ...]
-  smidja mix-chain MIX.json COPY.json TRACK set SLOT TRUSTED.clap [CONTROL VALUE ...]
-  smidja mix-chain MIX.json COPY.json TRACK move FROM TO | remove SLOT | clear
-  smidja mix-insert MIX.json COPY.json TRACK TRUSTED.clap|original [CONTROL VALUE ...]
+  smidja mix-chain MIX.json COPY.json NODE add TRUSTED.clap [CONTROL VALUE ...]
+  smidja mix-chain MIX.json COPY.json NODE set SLOT TRUSTED.clap [CONTROL VALUE ...]
+  smidja mix-chain MIX.json COPY.json NODE move FROM TO | remove SLOT | clear
+  smidja mix-insert MIX.json COPY.json NODE TRUSTED.clap|original [CONTROL VALUE ...]
   smidja mix-level MIX.json COPY.json NODE AMPLITUDE
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
   smidja seek-check MIX.json FRAME TRUSTED.clap [...]  (desktop)

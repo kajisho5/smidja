@@ -871,3 +871,77 @@ fn serial_chain_reorders_repeated_processors_and_restores_song() {
         fs::read(l.file("i.json")).unwrap()
     );
 }
+
+#[test]
+#[ignore = "requires VOLUND, late, compressor and EQ"]
+fn bus_chain_preserves_direct_send_nested_returns_and_key() {
+    let l = Lab::new();
+    let (gain, eq, comp, late) = (
+        &gain(),
+        &instrument("eq", "EQ"),
+        &instrument("compressor", "Compressor"),
+        &fixture("late", "Late"),
+    );
+    l.run(&["new", "pulse", gain, "b.wav"], true);
+    l.run(&["new", "voice", comp, "b.wav"], true);
+    l.run(&["mix-new", "base.json", "pulse", "voice"], true);
+    let mut m: Value = serde_json::from_slice(&fs::read(l.file("base.json")).unwrap()).unwrap();
+    m["nodes"][0]["sends"] = serde_json::json!([{"to":"aux","level":0.5}]);
+    m["nodes"][1]["sidechain"] = "aux".into();
+    for (id, to) in [("aux", "return"), ("return", "master")] {
+        m["nodes"].as_array_mut().unwrap().push(serde_json::json!({"id":id,"source":"bus","level":1.0,"output":to,"sends":[],"sidechain":null}));
+    }
+    fs::write(l.file("mix.json"), m.to_string()).unwrap();
+    l.run(
+        &["mix-chain", "mix.json", "a.json", "aux", "add", late],
+        true,
+    );
+    l.run(
+        &[
+            "mix-chain",
+            "a.json",
+            "b.json",
+            "return",
+            "add",
+            eq,
+            "mid",
+            "8",
+        ],
+        true,
+    );
+    l.run(
+        &["mix-chain", "b.json", "c.json", "return", "add", late],
+        true,
+    );
+    l.run(&["mix", "c.json", "out.wav", gain, eq, late, comp], true);
+    let data = samples(l.file("out.wav"));
+    assert_eq!(data.len(), (1025 + 4800 + 24000 + 24000) * 2);
+    assert!(data[..2048].iter().all(|x| *x == 0.));
+    assert!(data[2048] > 0.2);
+    assert!(data[2 * (1024 + 12000)] > 0.);
+    #[cfg(feature = "desktop")]
+    {
+        l.run(
+            &[
+                "snapshot",
+                "c.json",
+                "FX:return:2",
+                "bus.png",
+                gain,
+                eq,
+                late,
+                comp,
+            ],
+            true,
+        );
+        l.run(
+            &["live-mix", "c.json", "live.wav", gain, eq, late, comp],
+            true,
+        );
+        assert_eq!(data, samples(l.file("live.wav")));
+        l.run(&["seek-check", "c.json", "888", gain, eq, late, comp], true);
+    }
+    l.run(&["mix-chain", "a.json", "back.json", "aux", "clear"], true);
+    let restored: Value = serde_json::from_slice(&fs::read(l.file("back.json")).unwrap()).unwrap();
+    assert_eq!(restored, m);
+}

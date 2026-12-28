@@ -146,7 +146,7 @@ impl Chain {
         let item = self.0.remove(src);
         self.0.insert(to, item);
     }
-    pub fn edit(&mut self, args: &[&str], keyed: bool) -> Result<()> {
+    pub fn edit(&mut self, args: &[&str], keyed: bool, bus: bool) -> Result<()> {
         let index = |s: &str| -> Result<usize> {
             let n = s.parse::<usize>()?;
             ensure!((1..=self.0.len()).contains(&n), "invalid slot");
@@ -156,10 +156,19 @@ impl Chain {
             ["clear"] => self.0 = vec![None],
             ["remove", s] => self.remove(index(s)?),
             ["move", s, d] => self.move_to(index(s)?, index(d)?),
+            ["set", "1", "original"] if bus => self.0 = vec![None],
             ["set", "1", "original"] => self.0[0] = None,
             ["add", ..] | ["set", ..] => {
                 let (slot, path, params) = match args {
-                    ["add", path, params @ ..] => (self.0.len(), *path, params),
+                    ["add", path, params @ ..] => (
+                        if bus && self.0[0].is_none() {
+                            0
+                        } else {
+                            self.0.len()
+                        },
+                        *path,
+                        params,
+                    ),
                     ["set", s, path, params @ ..] => (index(s)?, *path, params),
                     _ => bail!("expected a plugin path"),
                 };

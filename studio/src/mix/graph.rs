@@ -39,6 +39,9 @@ struct Stage {
     ramp: usize,
     peak: f32,
     signal: Block,
+    upstream: usize,
+    lag: usize,
+    window: Vec<Frame>,
 }
 pub struct Graph {
     stages: Vec<Stage>,
@@ -49,11 +52,14 @@ pub struct Graph {
     pub frames: usize,
     position: usize,
     edited: bool,
+    delay: usize,
 }
 
 impl Track {
     fn feed(&mut self, at: usize, chunk: &mut [Frame], side: Option<&[Frame]>) -> ProcessResult {
-        chunk.copy_from_slice(&self.input[at..at + chunk.len()]);
+        if !self.input.is_empty() {
+            chunk.copy_from_slice(&self.input[at..at + chunk.len()]);
+        }
         for (slot, unit) in self.units.iter_mut().enumerate() {
             let a = unit.begin.saturating_sub(at).min(chunk.len());
             let b = unit.end.saturating_sub(at).min(chunk.len());
@@ -81,6 +87,7 @@ impl Track {
         offset: usize,
         end: usize,
         out: &mut [Frame],
+        skip: usize,
     ) -> ProcessResult {
         let first = offset.max(self.start);
         let last = (offset + out.len()).min(end);
@@ -91,7 +98,7 @@ impl Track {
         let chunk = &mut out[first - offset..last - offset];
         let side = self
             .key
-            .map(|idx| &prior[idx].signal[first - offset..last - offset]);
+            .map(|idx| &prior[idx].signal[skip + first - offset..skip + last - offset]);
         self.feed(at, chunk, side)
     }
 }
@@ -131,6 +138,7 @@ impl Graph {
             frames: 0,
             position: 0,
             edited: false,
+            delay: 0,
         };
         let build = (|| -> Result<()> {
             let mut ids = BTreeMap::new();
@@ -146,13 +154,27 @@ impl Graph {
                     ramp: 0,
                     peak: 0.,
                     signal: [[0.; 2]; BLOCK],
+                    upstream: 0,
+                    lag: 0,
+                    window: vec![],
                 };
+                let mut chain = vec![];
+                let mut input = vec![];
+                let mut key = None;
+                let mut origin = 0;
                 match n.source {
                     Source::Bus => {
                         for &(name, gain) in &inputs[n.id.as_str()] {
                             let idx: usize = ids[name];
                             stage.inputs.push((idx, gain));
                             stage.end = stage.end.max(graph.stages[idx].end);
+                            stage.upstream = stage.upstream.max(graph.stages[idx].lag);
+                        }
+                        if let Some(i) = &n.insert {
+                            let bin = binaries
+                                .get(&i.sha256)
+                                .with_context(|| format!("supply matching CLAP for {}", n.id))?;
+                            chain.push(i.open(bin, false)?);
                         }
                     }
                     Source::Track {
@@ -170,64 +192,76 @@ impl Graph {
                                     .map_or(p.binary_digest(), |i| i.sha256.as_str()),
                             )
                             .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                        let (input, effect) = p.live_input(
+                        let (source, effect) = p.live_input(
                             &dir,
                             plugin,
                             revision,
                             n.insert.as_ref(),
                             n.sidechain.is_some(),
                         )?;
-                        let key = n.sidechain.as_ref().map(|id| ids[id.as_str()]);
-                        let mut chain = vec![effect];
-                        for insert in &n.after {
-                            let bin = binaries
-                                .get(&insert.sha256)
-                                .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                            chain.push(insert.open(bin, false)?);
+                        input = source;
+                        origin = start;
+                        key = n.sidechain.as_ref().map(|id| ids[id.as_str()]);
+                        if let Some(k) = key {
+                            stage.upstream = graph.stages[k].lag;
                         }
+                        chain.push(effect);
                         stage.end = start + input.len();
-                        stage.track = Some(Track {
-                            owner: effects.len(),
-                            history: Some(0),
-                            units: vec![],
-                            input: Arc::new(input),
-                            start,
-                            latency: 0,
-                            key,
-                        });
-                        // Register ownership before any fallible activation. On
-                        // failure finish() deactivates every started processor.
-                        graph.stages.push(stage);
-                        let current = graph.stages.last_mut().unwrap();
-                        let t = current.track.as_mut().unwrap();
-                        for mut effect in chain {
-                            let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
-                            let history = match effect.1 {
-                                host::PRODUCT | host::DUCK if timing.latency_frames == 0 => Some(0),
-                                host::LATE
-                                    if timing.latency_frames == 137
-                                        && timing.tail_frames == 12000 =>
-                                {
-                                    Some(12137)
-                                }
-                                _ => None,
-                            };
-                            t.history = t.history.zip(history).map(|(a, b)| a + b);
-                            let begin = t.latency;
-                            t.latency += timing.latency_frames;
-                            current.end += timing.tail_frames;
-                            t.units.push(Unit {
-                                stream: Box::new(stream),
-                                begin,
-                                end: current.end - start + t.latency,
-                            });
-                            effects.push(effect);
-                        }
-                        Arc::make_mut(&mut t.input)
-                            .resize(current.end - start + t.latency, [0.; 2]);
-                        stage = graph.stages.pop().unwrap();
                     }
                 }
+                for i in &n.after {
+                    let bin = binaries
+                        .get(&i.sha256)
+                        .with_context(|| format!("supply matching CLAP for {}", n.id))?;
+                    chain.push(i.open(bin, false)?);
+                }
+                stage.lag = stage.upstream;
+                if !chain.is_empty() {
+                    stage.track = Some(Track {
+                        owner: effects.len(),
+                        history: Some(0),
+                        units: vec![],
+                        input: Arc::new(input),
+                        start: origin,
+                        latency: 0,
+                        key,
+                    });
+                    // Register ownership before any fallible activation. On
+                    // failure finish() deactivates every started processor.
+                    graph.stages.push(stage);
+                    let current = graph.stages.last_mut().unwrap();
+                    let t = current.track.as_mut().unwrap();
+                    for mut effect in chain {
+                        let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
+                        let history = match effect.1 {
+                            host::PRODUCT | host::DUCK if timing.latency_frames == 0 => Some(0),
+                            host::LATE
+                                if timing.latency_frames == 137 && timing.tail_frames == 12000 =>
+                            {
+                                Some(12137)
+                            }
+                            _ => None,
+                        };
+                        t.history = t.history.zip(history).map(|(a, b)| a + b);
+                        let begin = t.latency;
+                        t.latency += timing.latency_frames;
+                        current.end += timing.tail_frames;
+                        t.units.push(Unit {
+                            stream: Box::new(stream),
+                            begin,
+                            end: current.end - origin + t.latency,
+                        });
+                        effects.push(effect);
+                    }
+                    if current.inputs.is_empty() {
+                        Arc::make_mut(&mut t.input)
+                            .resize(current.end - origin + t.latency, [0.; 2]);
+                    } else {
+                        current.lag += t.latency;
+                    }
+                    stage = graph.stages.pop().unwrap();
+                }
+                graph.delay = graph.delay.max(stage.lag);
                 ids.insert(n.id.as_str(), graph.stages.len());
                 graph.stages.push(stage);
                 let stage = graph.stages.last_mut().unwrap();
@@ -243,8 +277,22 @@ impl Graph {
                         track.key.is_none() || track.latency == 0,
                         "delayed key inputs unsupported"
                     );
-                    track.prime().map_err(anyhow::Error::msg)?;
+                    if stage.inputs.is_empty() {
+                        track.prime().map_err(anyhow::Error::msg)?;
+                    }
                 }
+            }
+            if graph.delay > 0 {
+                ensure!(
+                    graph.delay <= host::RATE as usize,
+                    "cumulative bus latency exceeds one second"
+                );
+                for stage in &mut graph.stages {
+                    stage
+                        .window
+                        .resize(graph.delay - stage.lag + BLOCK, [0.; 2]);
+                }
+                graph.prime_buses().map_err(anyhow::Error::msg)?;
             }
             graph.display = mix.nodes.iter().map(|n| ids[n.id.as_str()]).collect();
             for &(name, gain) in &inputs["master"] {
@@ -280,21 +328,54 @@ impl Graph {
     pub fn run(&mut self, offset: usize, out: &mut [Frame]) -> ProcessResult {
         self.process::<false>(offset, out)
     }
-    fn process<const WARM: bool>(&mut self, offset: usize, out: &mut [Frame]) -> ProcessResult {
+    fn prime_buses(&mut self) -> ProcessResult {
+        for at in (0..self.delay).step_by(BLOCK) {
+            self.tick::<false>(at, BLOCK.min(self.delay - at))?;
+        }
+        Ok(())
+    }
+    // At clock t a stage emits timeline frame t-lag. Each window retains
+    // the additional samples needed by slower paths and aligned solo taps.
+    fn tick<const WARM: bool>(&mut self, tick: usize, n: usize) -> ProcessResult {
+        let delay = self.delay;
         for i in 0..self.stages.len() {
             let (prior, rest) = self.stages.split_at_mut(i);
             let stage = &mut rest[0];
-            let buf = &mut stage.signal[..out.len()];
+            let buf = &mut stage.signal[..n];
             buf.fill([0.; 2]);
-            if WARM && (offset + out.len() <= stage.warm_from || offset >= stage.end) {
+            if WARM && delay == 0 && (tick + n <= stage.warm_from || tick >= stage.end) {
                 continue;
             }
-            if let Some(t) = &mut stage.track {
-                t.process(prior, offset, stage.end, buf)?;
+            let skip = stage.upstream.saturating_sub(tick).min(n);
+            let at = tick.saturating_sub(stage.upstream);
+            if stage.inputs.is_empty() {
+                // A keyed track inherits its detector's lag exactly.
+                if let Some(t) = &mut stage.track {
+                    t.process(prior, at, stage.end, &mut buf[skip..], skip)?;
+                }
             } else {
-                sum(&stage.inputs, prior, offset, buf)?;
+                for &(idx, gain) in &stage.inputs {
+                    let src = &prior[idx];
+                    let data = if delay == 0 {
+                        &src.signal[..n]
+                    } else {
+                        let begin = delay - stage.upstream;
+                        &src.window[begin..begin + n]
+                    };
+                    for (dst, value) in buf.iter_mut().flatten().zip(data.iter().flatten()) {
+                        *dst += value * gain;
+                        if !dst.is_finite() {
+                            return Err("sum overflow");
+                        }
+                    }
+                }
+                if let Some(t) = &mut stage.track {
+                    t.feed(at, &mut buf[skip..], None)?;
+                    let pad = stage.lag.saturating_sub(tick).min(n);
+                    buf[..pad].fill([0.; 2]);
+                }
             }
-            for frame in buf {
+            for frame in &mut buf[stage.lag.saturating_sub(tick).min(n)..] {
                 if stage.ramp != 0 {
                     stage.level += (stage.target - stage.level) / stage.ramp as f32;
                     stage.ramp -= 1;
@@ -307,12 +388,28 @@ impl Graph {
                     if !v.is_finite() {
                         return Err("gain overflow");
                     }
-                    if !WARM {
-                        stage.peak = stage.peak.max(v.abs());
-                    }
+                }
+            }
+            if delay > 0 {
+                let start = delay - stage.lag;
+                stage.window[start..start + n].copy_from_slice(buf);
+            }
+        }
+        for s in &mut self.stages {
+            if delay > 0 {
+                s.signal[..n].copy_from_slice(&s.window[..n]);
+                s.window.copy_within(n..n + delay - s.lag, 0);
+            }
+            if !WARM && tick >= delay {
+                for v in s.signal[..n].iter().flatten() {
+                    s.peak = s.peak.max(v.abs());
                 }
             }
         }
+        Ok(())
+    }
+    fn process<const WARM: bool>(&mut self, offset: usize, out: &mut [Frame]) -> ProcessResult {
+        self.tick::<WARM>(offset + self.delay, out.len())?;
         self.position = offset + out.len();
         if WARM {
             return Ok(());
@@ -369,6 +466,9 @@ impl Graph {
         for s in &mut self.stages {
             s.warm_from = to;
         }
+        if self.delay > 0 {
+            return 0;
+        }
         let mut first = to;
         for i in (0..self.stages.len()).rev() {
             let (prior, rest) = self.stages.split_at_mut(i);
@@ -386,7 +486,8 @@ impl Graph {
                 if let Some(k) = t.key {
                     prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
                 }
-            } else {
+            }
+            {
                 for &(k, _) in &s.inputs {
                     prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
                 }
@@ -397,15 +498,19 @@ impl Graph {
     }
     fn reset(&mut self) -> ProcessResult {
         for s in &mut self.stages {
+            s.window.fill([0.; 2]);
             s.level = s.target;
             s.ramp = 0;
             if let Some(track) = &mut s.track {
                 for unit in &mut track.units {
                     unit.stream.reset()?;
                 }
-                track.prime()?;
+                if s.inputs.is_empty() {
+                    track.prime()?;
+                }
             }
         }
+        self.prime_buses()?;
         self.edited = false;
         Ok(())
     }

@@ -26,6 +26,7 @@ pub struct Rack {
     top: usize,
     focus: usize,
     side: Vec<Option<String>>,
+    bus: Vec<bool>,
     choices: Vec<Insert>,
 }
 #[derive(Default, Clone)]
@@ -75,12 +76,7 @@ fn label(id: &str) -> &'static str {
 }
 impl Rack {
     pub fn new(m: &Mix) -> Self {
-        let tracks: Vec<_> = m
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, n)| matches!(n.source, Source::Track { .. }).then_some(i))
-            .collect();
+        let tracks: Vec<_> = (0..m.nodes.len()).collect();
         let selected = tracks
             .iter()
             .copied()
@@ -89,6 +85,11 @@ impl Rack {
         Self {
             slots: m.nodes.iter().map(|n| n.chain()).collect(),
             selected,
+            bus: m
+                .nodes
+                .iter()
+                .map(|n| matches!(n.source, Source::Bus))
+                .collect(),
             side: m.nodes.iter().map(|n| n.sidechain.clone()).collect(),
             tracks,
             ..Default::default()
@@ -132,7 +133,7 @@ impl Rack {
     }
 
     pub fn draw(&self, to: &mut Sheet, p: &Panel) {
-        to.text("TRACK", at(24., 113.), MARKS, SOFT, Side::Left);
+        to.text("TRACK / BUS", at(24., 113.), MARKS, SOFT, Side::Left);
         for (r, &i) in self.tracks.iter().skip(self.top).take(7).enumerate() {
             let y = 149. + r as f32 * 57.;
             if self.selected == i {
@@ -149,7 +150,13 @@ impl Rack {
                 .as_ref()
                 .map_or("Original", |s| label(&s.product));
             let count = self.slots[i].0.len();
-            let summary = if count == 1 {
+            let summary = if self.bus[i] {
+                if self.slots[i].0[0].is_none() {
+                    "Bus   /   Empty".into()
+                } else {
+                    format!("Bus   /   {count} FX")
+                }
+            } else if count == 1 {
                 kind.into()
             } else {
                 format!("{count} inserts")
@@ -169,6 +176,7 @@ impl Rack {
             let name = match item.as_ref().map(|v| v.product.as_str()) {
                 Some(COMP) => "Comp",
                 Some(id) => label(id),
+                None if self.bus[self.selected] => "Empty",
                 None => "Original",
             };
             to.text(
@@ -196,7 +204,11 @@ impl Rack {
             let x = 224. + n as f32 * 128.;
             let enabled = id.is_empty() || self.choices.iter().any(|v| v.product == *id);
             to.text(
-                label(id),
+                if id.is_empty() && self.bus[self.selected] {
+                    "Clear bus FX"
+                } else {
+                    label(id)
+                },
                 at(x, 116.),
                 NAME,
                 if *id == active {
@@ -254,7 +266,7 @@ impl Rack {
             }
         } else {
             to.text(
-                "Choose Compressor or EQ above to replace this track's insert.",
+                "Choose Compressor or EQ above to insert an effect.",
                 at(224., 240.),
                 NAME,
                 SOFT,
@@ -415,7 +427,11 @@ impl History {
                     let mut cells = next.0.len();
                     match x {
                         224..=351 => {
-                            next.0[0] = None;
+                            if r.bus[row] {
+                                next.0 = vec![None];
+                            } else {
+                                next.0[0] = None;
+                            }
                             slot = 0;
                         }
                         352..=687 => {
@@ -424,7 +440,7 @@ impl History {
                             } else {
                                 EQ
                             };
-                            if x >= 551 {
+                            if x >= 551 && !(r.bus[row] && next.0[0].is_none()) {
                                 anyhow::ensure!(cells < insert::MAX_SLOTS, "Chain full");
                                 slot = cells;
                                 next.0.push(None);

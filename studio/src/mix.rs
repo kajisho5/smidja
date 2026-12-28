@@ -170,20 +170,18 @@ impl Mix {
             .iter_mut()
             .find(|n| n.id == id)
             .context("unknown track")?;
-        let Source::Track {
+        if let Source::Track {
             project, revision, ..
         } = n.source
-        else {
-            anyhow::bail!("choose a track")
-        };
-        let dir = folder(source, id)?;
-        let song = track(&dir)?;
-        ensure!(
-            song.id() == project && revision <= song.head(),
-            "wrong track or revision"
-        );
+        {
+            let song = track(&folder(source, id)?)?;
+            ensure!(
+                song.id() == project && revision <= song.head(),
+                "wrong track or revision"
+            );
+        }
         let mut chain = n.chain();
-        chain.edit(args, n.sidechain.is_some())?;
+        chain.edit(args, n.sidechain.is_some(), matches!(n.source, Source::Bus))?;
         n.set_chain(&chain);
         self.save_copy(source, dest, &copy)
     }
@@ -201,8 +199,8 @@ impl Mix {
             ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
             if n.insert.is_some() || !n.after.is_empty() {
                 ensure!(
-                    matches!(n.source, Source::Track { .. }),
-                    "bus insert unsupported"
+                    !matches!(n.source, Source::Bus) || n.insert.is_some(),
+                    "bus has no original insert"
                 );
                 n.chain().validate(n.sidechain.is_some())?;
             }
@@ -264,7 +262,20 @@ impl Mix {
         let mut budget = 4 * (audio::MAX_FRAMES + audio::MAX_TAIL);
         for n in order {
             let mut signal = match n.source {
-                Source::Bus => sum(&inputs[n.id.as_str()], &stems)?,
+                Source::Bus => {
+                    let mut data = sum(&inputs[n.id.as_str()], &stems)?;
+                    for i in n.insert.iter().chain(&n.after) {
+                        let path = binaries
+                            .get(&i.sha256)
+                            .with_context(|| format!("supply matching CLAP for {}", n.id))?;
+                        i.open(path, false)?.process(&mut data, host::BLOCK)?;
+                    }
+                    ensure!(
+                        data.len() <= audio::MAX_FRAMES + audio::MAX_TAIL,
+                        "bus too long"
+                    );
+                    data
+                }
                 Source::Track {
                     project,
                     revision,
