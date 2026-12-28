@@ -2,7 +2,7 @@
 use crate::{
     audio::Frame,
     host::{BLOCK, RATE},
-    mix::{Mix, Render},
+    mix::{Mix, Render, graph::Graph},
 };
 use anyhow::{Error, Result, ensure};
 use sdl2::audio::{AudioCallback, AudioDevice, AudioSpecDesired};
@@ -28,13 +28,45 @@ impl Cursor {
         self.frame = pos.min(len);
     }
 }
+const FADE: usize = 128;
+pub struct Transition {
+    old: Graph,
+    done: usize,
+}
 pub struct Player {
+    pub transition: Option<Transition>,
     pub cursor: Cursor,
     pub graph: Option<crate::mix::graph::Graph>,
     pub fault: Option<&'static str>,
     pub signals: Vec<Vec<Frame>>,
 }
 impl Player {
+    pub fn install(&mut self, next: Graph, pos: usize) {
+        debug_assert!(self.transition.is_none());
+        let old = self.graph.replace(next).unwrap();
+        self.cursor.frame = pos;
+        self.transition = Some(Transition {
+            old,
+            done: if self.cursor.playing { 0 } else { FADE },
+        });
+    }
+    pub fn take_retired(&mut self, force: bool) -> Option<Graph> {
+        if self
+            .transition
+            .as_ref()
+            .is_some_and(|t| force || t.done == FADE || !self.cursor.playing)
+        {
+            self.transition.take().map(|t| t.old)
+        } else {
+            None
+        }
+    }
+    pub fn end_fade(&mut self) {
+        if let Some(t) = &mut self.transition {
+            t.done = FADE;
+        }
+    }
+
     pub fn new(mix: &Mix, mut result: Render) -> Self {
         let mut signals = vec![result.master];
         for n in &mix.nodes {
@@ -43,6 +75,7 @@ impl Player {
         Self {
             cursor: Cursor::default(),
             graph: None,
+            transition: None,
             fault: None,
             signals,
         }
@@ -91,6 +124,28 @@ impl AudioCallback for Player {
                     return;
                 }
                 graph.listen(c.solo, chunk);
+                if let Some(t) = &mut self.transition
+                    && t.done < FADE
+                {
+                    let offset = c.frame + i * BLOCK;
+                    let n = chunk
+                        .len()
+                        .min(FADE - t.done)
+                        .min(t.old.frames.saturating_sub(offset));
+                    let mut prev = [[0.; 2]; FADE];
+                    if n == 0 || t.old.run(offset, &mut prev[..n]).is_err() {
+                        t.done = FADE;
+                        continue;
+                    }
+                    t.old.listen(c.solo, &mut prev[..n]);
+                    for (dst, src) in chunk.iter_mut().zip(&prev[..n]) {
+                        t.done += 1;
+                        let a = t.done as f32 / FADE as f32;
+                        for ch in 0..2 {
+                            dst[ch] = src[ch] * (1. - a) + dst[ch] * a;
+                        }
+                    }
+                }
             }
             for v in output.iter_mut() {
                 *v = v.clamp(-1., 1.);
@@ -119,6 +174,7 @@ mod tests {
         let mut player = Player {
             cursor: Cursor::default(),
             graph: None,
+            transition: None,
             fault: None,
             signals: vec![vec![[0.2, -0.2], [2., -2.], [0.5, 0.7]], vec![[0.3, 0.3]]],
         };

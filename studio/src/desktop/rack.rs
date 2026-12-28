@@ -1,9 +1,9 @@
 //! FX page. Display order refers to the mix, never the graph's execution order.
 use super::{Panel, short};
 use crate::{
-    host::{COMP, EQ, Effect},
+    host::{COMP, EQ},
     insert::{self, Chain, Control, Insert},
-    mix::{Mix, Source, graph::Graph},
+    mix::{Mix, Source},
     playback::Player,
 };
 use anyhow::{Context, Result};
@@ -556,14 +556,14 @@ impl History {
 }
 
 // The current graph keeps playing during validation and file I/O. Install the
-// replacement only after its history has been rebuilt at the paused cursor.
+// replacement only after it catches up to the active cursor.
 pub fn sync(
     old: &Rack,
     p: &mut Panel,
     mix: &Mix,
     (path, plugins): (&Path, &[&str]),
     device: &mut AudioDevice<Player>,
-    effects: &mut Vec<Effect>,
+    engine: &mut super::engine::Engine,
 ) -> Result<()> {
     let row = p.rack.selected;
     let next = &p.rack.slots[row];
@@ -585,7 +585,7 @@ pub fn sync(
             if a.values[k.key] != b.values[k.key] {
                 let text = format!("{} {}", b.values[k.key], k.unit);
                 device.lock().graph.as_mut().unwrap().parameter(
-                    effects,
+                    &mut engine.active,
                     row,
                     slot,
                     i,
@@ -596,21 +596,6 @@ pub fn sync(
         return Ok(());
     }
     let copy = p.rack.apply(mix, &p.levels);
-    let (mut graph, owners) = Graph::prepare(&copy, path, plugins)?;
-    device.pause();
-    let pos = device.lock().cursor.frame.min(graph.frames);
-    if let Err(e) = graph.seek(pos) {
-        device.resume();
-        graph.finish(owners);
-        anyhow::bail!(e);
-    }
-    p.len = graph.frames;
-    let prior = {
-        let mut player = device.lock();
-        player.cursor.frame = pos;
-        player.graph.replace(graph).unwrap()
-    };
-    device.resume();
-    prior.finish(std::mem::replace(effects, owners));
+    p.len = engine.replace(&copy, path, plugins, device)?;
     Ok(())
 }

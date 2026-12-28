@@ -1,5 +1,6 @@
 //! Native views of the same mix. Edited levels are saved to a separate file.
 mod console;
+mod engine;
 mod rack;
 use crate::{
     audio::Frame,
@@ -408,7 +409,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
         creator.create_texture_streaming(PixelFormatEnum::ABGR8888, W as u32, H as u32)?;
     let mut pump = sdl.event_pump().map_err(Error::msg)?;
     let mut prev = None;
-    let mut effects = vec![];
+    let mut engine = engine::Engine::default();
     if let Some((path, plugins)) = session {
         panel.rack.discover(plugins)?;
         let (graph, instances) = crate::mix::graph::Graph::prepare(mix, path, plugins)?;
@@ -417,11 +418,12 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
             anyhow::bail!("live and preview lengths differ");
         }
         device.lock().graph = Some(graph);
-        effects = instances;
+        engine.active = instances;
     }
     device.resume();
     let result = (|| -> Result<()> {
         loop {
+            engine.collect(&mut device);
             for event in pump.poll_iter() {
                 if matches!(
                     event,
@@ -449,7 +451,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     let backup = history.clone();
                     let edit = history.handle(&event, &mut panel.rack).and_then(|handled| {
                         if handled {
-                            rack::sync(&before, &mut panel, mix, args, &mut device, &mut effects)?;
+                            rack::sync(&before, &mut panel, mix, args, &mut device, &mut engine)?;
                         }
                         Ok(handled)
                     });
@@ -530,6 +532,9 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     continue;
                 }
                 let pos = player.cursor.frame;
+                if old != pos {
+                    player.end_fade();
+                }
                 if old != pos
                     && let Some(g) = &mut player.graph
                 {
@@ -590,9 +595,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     })();
     device.pause();
     let mut player = device.close_and_get_callback();
-    if let Some(graph) = player.graph.take() {
-        graph.finish(effects);
-    }
+    engine.finish(&mut player);
     result
 }
 
@@ -616,6 +619,7 @@ mod tests {
         let player = Player {
             cursor: Cursor::default(),
             graph: None,
+            transition: None,
             fault: None,
             signals: vec![vec![[0.25, -0.25]; 48000], vec![[0.125, -0.125]; 48000]],
         };
