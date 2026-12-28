@@ -205,7 +205,9 @@ impl Effect {
         let result = audio
             .chunks_mut(block)
             .enumerate()
-            .try_for_each(|(i, chunk)| stream.run(chunk, i * block, side));
+            .try_for_each(|(i, chunk)| {
+                stream.run(chunk, i * block, side.and_then(|s| s.get(i * block..)))
+            });
         self.finish(stream);
         result.map_err(anyhow::Error::msg)?;
         audio.drain(..timing.latency_frames);
@@ -297,10 +299,7 @@ impl Stream {
         output.fill([0.; BLOCK]);
         if keyed {
             for i in 0..n {
-                let [l, r] = side
-                    .and_then(|x| x.get(offset + i))
-                    .copied()
-                    .unwrap_or_default();
+                let [l, r] = side.and_then(|x| x.get(i)).copied().unwrap_or_default();
                 key[0][i] = l;
                 key[1][i] = r;
             }
@@ -326,7 +325,7 @@ impl Stream {
                 &mut out,
                 &InputEvents::empty(),
                 &mut OutputEvents::void(),
-                Some((offset) as u64),
+                Some(offset as u64),
                 None,
             )
             .map_err(|_| "CLAP processing failed")?;

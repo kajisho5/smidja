@@ -23,6 +23,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja mix-new MIX.json TRACK [TRACK ...]
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
+  smidja live-mix MIX.json OUT.wav|- TRUSTED.clap [...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio MIX.json TRUSTED.clap [...]  (build with --features desktop)
   smidja snapshot MIX.json Timeline|Console|Wire OUT.png TRUSTED.clap [...]  (desktop)
@@ -59,6 +60,12 @@ fn main() -> Result<()> {
             Project::create(Path::new(dir), Path::new(plugin), &paths)?;
             println!("revision 0");
         }
+        #[cfg(feature = "desktop")]
+        ["live-mix", path, out, plugins @ ..] => live::play_mix(
+            Path::new(path),
+            plugins,
+            (*out != "-").then(|| Path::new(out)),
+        )?,
         #[cfg(feature = "desktop")]
         ["live", dir, plugin, options @ ..] if options.len() <= 2 => {
             let dir = Path::new(dir);

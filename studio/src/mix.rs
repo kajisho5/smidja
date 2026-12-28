@@ -1,4 +1,6 @@
 //! Each track pins a sibling project revision. Routing lives outside the editable songs.
+#[cfg(feature = "desktop")]
+pub mod graph;
 use crate::{
     audio::{self, Frame},
     host,

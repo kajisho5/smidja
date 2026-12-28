@@ -1,8 +1,9 @@
-//! A single project played through its CLAP on the SDL audio thread.
+//! Single tracks and routed mixes process CLAPs on the SDL audio thread.
 //! Input storage is reused in place for the optional pre-monitor comparison WAV.
 use crate::{
     audio::{self, Frame},
-    host::{BLOCK, Effect, RATE, Stream},
+    host::{BLOCK, Effect, RATE, Stream, Timing},
+    mix::{Mix, graph::Graph},
     project,
 };
 use anyhow::{Context, Error, Result, ensure};
@@ -17,9 +18,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+enum Processor {
+    Single(Box<Stream>),
+    Mix(Graph),
+}
+struct Session {
+    audio: Vec<Frame>,
+    processor: Processor,
+    effects: Vec<Effect>,
+    timing: Option<Timing>,
+}
 struct Playback {
     audio: Vec<Frame>,
-    stream: Option<Stream>,
+    stream: Option<Processor>,
     cursor: usize,
     drained: u8,
     done: Arc<AtomicBool>,
@@ -50,7 +61,11 @@ impl AudioCallback for Playback {
                 break;
             }
             let signal = &mut self.audio[self.cursor..self.cursor + frames];
-            if let Err(msg) = stream.run(signal, self.cursor, None) {
+            let result = match stream {
+                Processor::Single(s) => s.run(signal, self.cursor, None),
+                Processor::Mix(graph) => graph.run(self.cursor, signal),
+            };
+            if let Err(msg) = result {
                 self.error = Some(msg);
                 self.done.store(true, Ordering::Release);
                 return;
@@ -65,6 +80,34 @@ impl AudioCallback for Playback {
 }
 
 pub fn play(input: Vec<Frame>, mut effect: Effect, capture: Option<&Path>) -> Result<()> {
+    execute(capture, move || {
+        let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
+        let mut audio = input;
+        audio.resize(
+            audio.len() + timing.latency_frames + timing.tail_frames,
+            [0.; 2],
+        );
+        Ok(Session {
+            audio,
+            processor: Processor::Single(Box::new(stream)),
+            effects: vec![effect],
+            timing: Some(timing),
+        })
+    })
+}
+pub fn play_mix(path: &Path, plugins: &[&str], capture: Option<&Path>) -> Result<()> {
+    let m = Mix::read(path)?;
+    execute(capture, || {
+        let (graph, effects) = Graph::prepare(&m, path, plugins)?;
+        Ok(Session {
+            audio: vec![[0.; 2]; graph.frames],
+            processor: Processor::Mix(graph),
+            effects,
+            timing: None,
+        })
+    })
+}
+fn execute(capture: Option<&Path>, prepare: impl FnOnce() -> Result<Session>) -> Result<()> {
     if let Some(path) = capture {
         ensure!(!path.try_exists()?, "capture already exists");
     }
@@ -78,7 +121,7 @@ pub fn play(input: Vec<Frame>, mut effect: Effect, capture: Option<&Path>) -> Re
     };
     let mut device = audio
         .open_playback(None, &spec, |_| Playback {
-            audio: input,
+            audio: vec![],
             stream: None,
             cursor: 0,
             drained: 0,
@@ -91,14 +134,18 @@ pub fn play(input: Vec<Frame>, mut effect: Effect, capture: Option<&Path>) -> Re
         device.spec().freq == RATE as i32 && device.spec().channels == 2,
         "need 48 kHz stereo"
     );
-    let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
-    let total = {
+    let Session {
+        audio,
+        processor,
+        mut effects,
+        timing,
+    } = prepare()?;
+    let total = audio.len();
+    {
         let mut cb = device.lock();
-        let total = cb.audio.len() + timing.latency_frames + timing.tail_frames;
-        cb.audio.resize(total, [0.; 2]);
-        cb.stream = Some(stream);
-        total
-    };
+        cb.audio = audio;
+        cb.stream = Some(processor);
+    }
     let timeout = Duration::from_secs(5 + (total as u64 * 2 / RATE as u64));
     let start = Instant::now();
     device.resume();
@@ -107,7 +154,10 @@ pub fn play(input: Vec<Frame>, mut effect: Effect, capture: Option<&Path>) -> Re
     }
     device.pause();
     let mut cb = device.close_and_get_callback();
-    effect.finish(cb.stream.take().context("missing live processor")?);
+    match cb.stream.take().context("missing live processor")? {
+        Processor::Single(s) => effects[0].finish(*s),
+        Processor::Mix(graph) => graph.finish(effects),
+    }
     if let Some(msg) = cb.error {
         anyhow::bail!("{msg}");
     }
@@ -115,7 +165,7 @@ pub fn play(input: Vec<Frame>, mut effect: Effect, capture: Option<&Path>) -> Re
         cb.cursor == total && cb.drained >= 2,
         "playback stalled or device disconnected"
     );
-    let signal = &cb.audio[timing.latency_frames..];
+    let signal = &cb.audio[timing.as_ref().map_or(0, |t| t.latency_frames)..];
     if let Some(out) = capture {
         project::publish(out, false, |f| audio::encode(f, signal))?;
     }

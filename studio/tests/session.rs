@@ -523,3 +523,40 @@ fn realtime_clap_matches_offline_before_monitor_limit() {
         l.run(&["live", name, &plugin, rev, &live], false);
     }
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires desktop, dummy SDL audio, VOLUND and both fixtures"]
+fn live_graph_matches_offline_for_offset_bus_send_and_key() {
+    assert_eq!(env::var("SDL_AUDIODRIVER").as_deref(), Ok("dummy"));
+    let l = Lab::new();
+    let g = &gain();
+    let late = &fixture("late", "Late");
+    let duck = &fixture("duck", "Duck");
+    for (name, effect) in [("key", late), ("dry", g), ("lead", duck)] {
+        l.run(&["new", name, effect, "b.wav"], true);
+    }
+    l.run(&["mix-new", "mix.json", "lead", "dry", "key"], true);
+    let file = l.file("mix.json");
+    let mut mix: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    mix["nodes"][0]["sidechain"] = "aux".into();
+    mix["nodes"][1]["sends"] = serde_json::json!([{"to":"aux","level":0.25}]);
+    mix["nodes"][2]["output"] = "aux".into();
+    mix["nodes"][2]["source"]["track"]["start"] = 31.into();
+    mix["nodes"].as_array_mut().unwrap().push(serde_json::json!({"id":"aux","source":"bus","level":0.5,"output":"master","sends":[],"sidechain":null}));
+    for (offset, label) in [(31, "hit"), (32, "miss"), (1300, "after")] {
+        mix["nodes"][0]["source"]["track"]["start"] = offset.into();
+        fs::write(&file, mix.to_string()).unwrap();
+        let bounced = format!("{label}.wav");
+        let live = format!("{label}-live.wav");
+        l.run(&["mix", "mix.json", &bounced, g, duck, late], true);
+        let stats = l.json(&["live-mix", "mix.json", &live, late, g, duck], true);
+        assert_eq!(stats["frames"], 13056);
+        l.run(&["compare", &live, &bounced], true);
+        assert_eq!(fs::read(&file).unwrap(), mix.to_string().as_bytes());
+    }
+    mix["nodes"][2]["sidechain"] = "dry".into();
+    fs::write(&file, mix.to_string()).unwrap();
+    l.run(&["live-mix", "mix.json", "bad.wav", g, duck, late], false);
+    assert!(!l.file("bad.wav").exists());
+}
