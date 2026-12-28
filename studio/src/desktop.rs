@@ -446,7 +446,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 if panel.view == 3
                     && let Some(args) = session
                 {
-                    if history.idle_motion(&event) {
+                    if history.idle_motion(&event, &panel.rack) {
                         continue;
                     }
                     let before = panel.rack.clone();
@@ -472,6 +472,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                         }
                         Err(e) => {
                             panel.rack = before;
+                            panel.rack.cancel_drag();
                             history = backup;
                             eprintln!("FX: {e:#}");
                             panel.notice = e.to_string();
@@ -659,6 +660,69 @@ mod tests {
             x,
             y,
         }
+    }
+    fn release(x: i32, y: i32) -> Event {
+        Event::MouseButtonUp {
+            timestamp: 0,
+            window_id: 1,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x,
+            y,
+        }
+    }
+    fn motion(x: i32, y: i32) -> Event {
+        Event::MouseMotion {
+            timestamp: 0,
+            window_id: 1,
+            which: 0,
+            mousestate: sdl2::mouse::MouseState::from_sdl_state(1),
+            x,
+            y,
+            xrel: 0,
+            yrel: 0,
+        }
+    }
+
+    #[test]
+    fn drag_reorders_across_rows_but_commits_only_on_drop() -> Result<()> {
+        let (mut m, _) = session();
+        for i in 0..5 {
+            m.nodes[0].after.push(crate::insert::Insert {
+                product: crate::host::PRODUCT.into(),
+                sha256: "a".repeat(64),
+                values: [("gain".into(), i as f32)].into(),
+                bypassed: i == 0,
+            });
+        }
+        let mut r = rack::Rack::new(&m);
+        let mut history = rack::History::default();
+        let original = r.slots.clone();
+        for event in [
+            click(360, 165),
+            motion(249, 199),
+            release(100, 318),
+            click(360, 165),
+            motion(249, 199),
+            key(Keycode::Escape),
+            click(360, 165),
+            motion(249, 199),
+        ] {
+            history.handle(&event, &mut r)?;
+            assert!(r.slots == original);
+        }
+        history.handle(&release(249, 199), &mut r)?;
+        assert!(r.slots[0].bypassed(4));
+        assert_eq!(r.slots[0].cells[1].as_ref().unwrap().values["gain"], 1.);
+        history.handle(&key(Keycode::Z), &mut r)?;
+        assert!(r.slots == original);
+        history.handle(&key(Keycode::Y), &mut r)?;
+        assert!(r.slots[0].bypassed(4));
+        history.handle(&click(360, 165), &mut r)?;
+        assert!(history.handle(&release(250, 165), &mut r).is_err());
+        assert!(r.slots[0].cells[0].is_none());
+        Ok(())
     }
     fn session() -> (Mix, Player) {
         let mix:Mix=serde_json::from_str(r#"{"version":1,"nodes":[{"id":"dry","source":{"track":{"project":1,"revision":0,"start":0}},"level":1,"output":"master","sends":[],"sidechain":null}]}"#).unwrap();
@@ -995,7 +1059,9 @@ mod tests {
                 key(Keycode::S),
                 click(575, 115),
                 click(755, 200),
-                click(705, 112),
+                click(370, 184),
+                motion(250, 184),
+                release(250, 184),
                 key(Keycode::S),
                 click(791, 110),
                 key(Keycode::Z),

@@ -21,6 +21,8 @@ use volund::{
 pub struct Rack {
     pub slots: Vec<Chain>,
     slot: usize,
+    moving: bool,
+    destination: Option<usize>,
     tracks: Vec<usize>,
     selected: usize,
     top: usize,
@@ -75,6 +77,19 @@ fn label(id: &str) -> &'static str {
     }
 }
 impl Rack {
+    fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        if !(224..664).contains(&x) || !(146..216).contains(&y) {
+            return None;
+        }
+        let n = self.slots[self.selected].cells.len();
+        let i = ((x - 224) / 110) as usize + if n > 4 && y >= 182 { 4 } else { 0 };
+        (i < n).then_some(i)
+    }
+    pub fn cancel_drag(&mut self) {
+        self.moving = false;
+        self.destination = None;
+    }
+
     pub fn new(m: &Mix) -> Self {
         let tracks: Vec<_> = (0..m.nodes.len()).collect();
         let selected = tracks
@@ -187,6 +202,10 @@ impl Rack {
                 if i == self.slot { INK } else { SOFT },
                 Side::Left,
             );
+            if self.moving && self.destination == Some(i) && i != self.slot {
+                let line = if i < self.slot { x - 6. } else { x + 100. };
+                to.line(at(line, y - 15.), at(line, y + 10.), 3., INK);
+            }
             if i == self.slot {
                 to.line(at(x, y + 9.), at(x + 86., y + 9.), 2., INK);
             }
@@ -292,7 +311,7 @@ impl Rack {
             );
         }
         to.line(at(0., 572.), at(1024., 572.), 1., HINT);
-        to.text("Drag to adjust    Double-click to reset    Up / down select    Left / right adjust    Z / Y undo / redo    S save copy",at(24.,601.),UNIT,SOFT,Side::Left);
+        to.text("Drag slots to reorder    Double-click to reset    Arrows to adjust    Z / Y undo / redo    S save copy",at(24.,601.),UNIT,SOFT,Side::Left);
     }
 }
 
@@ -375,7 +394,10 @@ fn curve(to: &mut Sheet, s: &Insert) {
 }
 
 impl History {
-    pub fn idle_motion(&self, e: &Event) -> bool {
+    pub fn idle_motion(&self, e: &Event, r: &Rack) -> bool {
+        if r.moving {
+            return false;
+        }
         self.drag.is_none() && matches!(e, Event::MouseMotion { .. })
     }
 
@@ -389,6 +411,51 @@ impl History {
     }
     pub fn handle(&mut self, e: &Event, r: &mut Rack) -> Result<bool> {
         let row = r.selected;
+        if r.moving {
+            match *e {
+                Event::MouseMotion { x, y, .. } => {
+                    r.destination = r.hit(x, y);
+                    return Ok(true);
+                }
+                Event::MouseButtonUp {
+                    mouse_btn: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } => {
+                    r.cancel_drag();
+                    if let Some(to) = r.hit(x, y)
+                        && to != r.slot
+                    {
+                        let mut next = r.slots[row].clone();
+                        next.move_to(r.slot, to);
+                        next.validate(r.side[row].is_some())?;
+                        self.undo.push(Arc::new((
+                            row,
+                            r.slot,
+                            std::mem::replace(&mut r.slots[row], next),
+                        )));
+                        self.redo.clear();
+                        r.slot = to;
+                    }
+                    return Ok(true);
+                }
+                Event::KeyDown {
+                    keycode: Some(Keycode::Escape),
+                    ..
+                } => {
+                    r.cancel_drag();
+                    return Ok(true);
+                }
+                Event::Window {
+                    win_event: sdl2::event::WindowEvent::FocusLost,
+                    ..
+                }
+                | Event::MouseButtonDown { .. }
+                | Event::KeyDown { .. } => r.cancel_drag(),
+                _ => {}
+            }
+        }
         if matches!(
             e,
             Event::MouseButtonDown { .. }
@@ -430,17 +497,11 @@ impl History {
                         std::mem::replace(&mut r.slots[row], next),
                     )));
                     self.redo.clear();
-                } else if (224..664).contains(&x) && (146..216).contains(&y) {
-                    let i = ((x - 224) / 110) as usize
-                        + if r.slots[row].cells.len() > 4 && y >= 182 {
-                            4
-                        } else {
-                            0
-                        };
-                    if i < r.slots[row].cells.len() {
-                        r.slot = i;
-                        r.focus = 0;
-                    }
+                } else if let Some(i) = r.hit(x, y) {
+                    r.slot = i;
+                    r.focus = 0;
+                    r.moving = r.slots[row].cells.len() > 1;
+                    r.destination = Some(i);
                 } else if (224..857).contains(&x) && y <= 145 {
                     let mut next = r.slots[row].clone();
                     let mut slot = r.slot;
