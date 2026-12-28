@@ -5,6 +5,7 @@ mod console;
 mod engine;
 mod rack;
 mod seek;
+mod transport;
 use crate::{
     audio::Frame,
     host::RATE,
@@ -28,7 +29,7 @@ use volund::view::{
     sheet::{DARK, FAINT, HINT, INK, MARKS, NAME, SOFT, Sheet, Side, TITLE, UNIT},
 };
 const W: usize = 1024;
-const H: usize = 620;
+const H: usize = 680;
 const X: usize = 208;
 const WIDTH: usize = W - X - 24;
 const TOP: usize = 116;
@@ -44,9 +45,9 @@ struct Row {
 }
 
 fn row(id: &str, kind: String, route: String, signal: &[Frame], len: usize) -> Row {
-    let mut peaks = vec![0f32; WIDTH];
+    let mut peaks = vec![0f32; transport::BINS];
     for (i, [l, r]) in signal.iter().take(len).enumerate() {
-        let x = i * WIDTH / len;
+        let x = i * transport::BINS / len;
         peaks[x] = peaks[x].max(l.abs()).max(r.abs());
     }
     Row {
@@ -101,6 +102,7 @@ struct Panel {
     live: bool,
     rack: rack::Rack,
     timeline: arrange::Timeline,
+    bar: transport::Bar,
     recording: bool,
 }
 fn short(s: &str, n: usize) -> String {
@@ -205,6 +207,7 @@ impl Piece for Panel {
         );
         to.text("Stop", at(915., 43.), TITLE, SOFT, Side::Left);
         to.line(at(0., 78.), at(W as f32, 78.), 1., HINT);
+        self.bar.draw(to, self.view);
         if self.view == 3 {
             self.rack.draw(to, self);
             return;
@@ -232,6 +235,9 @@ impl Piece for Panel {
                 SOFT,
                 Side::Left,
             );
+        } else if self.view == 0 {
+            self.bar.scale(self.len).ruler(to);
+            to.text("Bar . Beat", at(190., 104.), UNIT, SOFT, Side::Right);
         } else {
             for i in 0..=8 {
                 let x = (X + i * WIDTH / 8) as f32;
@@ -242,9 +248,6 @@ impl Piece for Panel {
                     SOFT,
                     if i == 8 { Side::Right } else { Side::Left },
                 );
-                if self.view == 0 {
-                    to.line(at(x, 110.), at(x, (TOP + ROW * VISIBLE) as f32), 1., FAINT);
-                }
             }
         }
         for (i, r) in self.rows.iter().enumerate().skip(self.top).take(VISIBLE) {
@@ -264,10 +267,10 @@ impl Piece for Panel {
             let x = X as f32;
             match self.view {
                 0 => {
-                    self.timeline.draw(to, i, y, self.len);
+                    self.timeline.draw(to, i, y, self.bar.scale(self.len));
                     to.line(at(x, y + 38.), at(x + WIDTH as f32, y + 38.), 1., HINT);
-                    for (col, peak) in r.peaks.iter().enumerate() {
-                        if *peak > 0. {
+                    for (col, peak) in self.bar.peaks(&r.peaks).enumerate() {
+                        if peak > 0. {
                             let h = peak.sqrt().min(1.) * 30.;
                             let x = x + col as f32;
                             to.line(
@@ -322,7 +325,7 @@ impl Piece for Panel {
         }
         to.line(at(0., 572.), at(W as f32, 572.), 1., HINT);
         let help = if self.view == 0 {
-            "Drop audio    Drag clip / trim edges    X Split    D Duplicate    Del Remove    M Mute    [ ] Pan    Z / Y Undo / redo    Space Play"
+            "Drag / trim    X Split    D Copy    Del Remove    F Fade    J Crossfade    M Mute    [ ] Pan    Z / Y Undo / redo    Space Play"
         } else if self.view == 1 {
             "Drag gain    Double-click for 0 dB    Z Undo    Y Redo    S Save copy    Space Play / pause"
         } else {
@@ -389,7 +392,14 @@ impl Panel {
                     if (X..=X + WIDTH).contains(&x)
                         && (self.view == 0 || (y < TOP && self.view == 2))
                     {
-                        c.seek((x - X) * self.len / WIDTH, self.len);
+                        c.seek(
+                            if self.view == 0 {
+                                self.bar.scale(self.len).time(x)
+                            } else {
+                                (x - X) * self.len / WIDTH
+                            },
+                            self.len,
+                        );
                     } else if x < X && y >= TOP {
                         let i = self.top + (y - TOP) / ROW;
                         if i < self.rows.len() {
@@ -413,7 +423,10 @@ impl Panel {
 fn panel(mix: &Mix, player: &Player) -> Panel {
     let mut rack = rack::Rack::new(mix);
     rack.span = player.signals[0].len();
+    let mut bar = transport::Bar::default();
+    bar.grid = mix.grid;
     Panel {
+        bar,
         rows: Arc::new(rows(mix, &player.signals)),
         len: player.signals[0].len(),
         levels: mix.levels(),
@@ -464,6 +477,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     if let Some((path, _)) = session {
         panel.timeline = arrange::Timeline::load(mix, path)?;
     }
+    let mut saved_grid = mix.grid;
     let mut saved_layout = panel.timeline.layout.clone();
     panel.live = session.is_some();
     if panel.live {
@@ -497,6 +511,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
         creator.create_texture_streaming(PixelFormatEnum::ABGR8888, W as u32, H as u32)?;
     let mut pump = sdl.event_pump().map_err(Error::msg)?;
     let mut prev = None;
+    let mut last_frame = 0;
     let mut engine = engine::Engine::default();
     if let Some((path, plugins)) = session {
         panel.rack.discover(plugins)?;
@@ -515,7 +530,11 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
             engine.collect(&mut device);
             let full = if let Some(r) = &mut rec {
                 let frames = r.frames();
-                let notice = format!("Recording  {}s / R stop", frames / RATE as usize);
+                let notice = if device.lock().monitor.counting() {
+                    "Count in / R cancel".into()
+                } else {
+                    format!("Recording  {}s / R stop", frames / RATE as usize)
+                };
                 if panel.notice != notice {
                     panel.notice = notice;
                     prev = None;
@@ -548,6 +567,18 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 if let Some((path, plugins)) = session {
                     use arrange::{Edit, Response};
                     let action = (|| -> Result<Response> {
+                        if rec.is_none()
+                            && transport::handle(
+                                &event,
+                                &mut panel,
+                                &mut working,
+                                (path, plugins),
+                                &mut device,
+                                engine.seek.as_ref(),
+                            )?
+                        {
+                            return Ok(Response::Redraw);
+                        }
                         if capture::toggle(&event)
                             || rec.is_some()
                                 && (capture::quit(&event)
@@ -567,7 +598,15 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                         {
                             if let Some(r) = rec.take() {
                                 panel.recording = false;
-                                device.lock().cursor.playing = false;
+                                let mut player = device.lock();
+                                player.cursor.playing = false;
+                                player.monitor.finish_take();
+                                drop(player);
+                                let mut r = r;
+                                if r.frames() == 0 {
+                                    panel.notice = "Take cancelled".into();
+                                    return Ok(Response::Redraw);
+                                }
                                 let start = r.start;
                                 return Ok(Response::Apply(Edit::Take(start, r.finish()?)));
                             }
@@ -616,9 +655,12 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             if matches!(event, Event::MouseButtonDown { .. }) {
                                 prev = None;
                             }
-                            return Ok(panel
-                                .timeline
-                                .handle(&event, panel.top, panel.len, pos.frame));
+                            return Ok(panel.timeline.handle(
+                                &event,
+                                panel.top,
+                                panel.bar.scale(panel.len),
+                                pos.frame,
+                            ));
                         }
                         Ok(Response::Pass)
                     })()
@@ -648,6 +690,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             panel.notice = if panel.levels == saved
                                 && saved_slots == panel.rack.slots
                                 && panel.timeline.layout == saved_layout
+                                && saved_grid == working.grid
                             {
                                 "Saved"
                             } else {
@@ -700,6 +743,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             panel.notice = if panel.levels == saved
                                 && saved_slots == panel.rack.slots
                                 && panel.timeline.layout == saved_layout
+                                && saved_grid == working.grid
                             {
                                 "Saved"
                             } else {
@@ -735,6 +779,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                         panel.notice = if panel.levels == saved
                             && saved_slots == panel.rack.slots
                             && panel.timeline.layout == saved_layout
+                            && saved_grid == working.grid
                         {
                             "Saved levels"
                         } else {
@@ -751,6 +796,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                                 &panel.rack.apply(&working, &panel.levels),
                             ) {
                                 Ok(dest) => {
+                                    saved_grid = working.grid;
                                     saved_layout.clone_from(&panel.timeline.layout);
                                     saved.clone_from(&panel.levels);
                                     saved_slots.clone_from(&panel.rack.slots);
@@ -777,7 +823,8 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     if warned
                         || (saved == panel.levels
                             && saved_slots == panel.rack.slots
-                            && panel.timeline.layout == saved_layout)
+                            && panel.timeline.layout == saved_layout
+                            && saved_grid == working.grid)
                     {
                         return Ok(());
                     }
@@ -843,10 +890,19 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 if let Some(g) = &mut player.graph {
                     g.peaks(&mut peaks);
                 }
-                player.cursor
+                let mut cursor = player.cursor;
+                if let Some(a) = &player.monitor.audition {
+                    cursor.frame = a.start + a.offset;
+                    cursor.playing = a.playing;
+                }
+                cursor
             };
             let requested = engine.seek.as_ref().and_then(|s| s.target());
             let c = engine.seek.as_ref().map_or(c, |s| s.cursor(c));
+            if panel.view == 0 && c.playing && panel.bar.follow(last_frame, c.frame, panel.len) {
+                prev = None;
+            }
+            last_frame = c.frame;
             panel.solo = c.solo;
             panel.playing = c.playing;
             let state = (
@@ -854,6 +910,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 panel.top,
                 panel.solo,
                 panel.playing,
+                panel.bar.looping,
                 requested.is_some(),
             );
             if prev != Some(state) {
@@ -885,16 +942,15 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     }
                 }
             }
-            let x = X + (WIDTH * c.frame / panel.len);
-            if matches!(panel.view, 0 | 2) {
+            let x = if panel.view == 0 {
+                panel.bar.scale(panel.len).pixel(c.frame)
+            } else {
+                (X + WIDTH * c.frame / panel.len) as i32
+            };
+            if matches!(panel.view, 0 | 2) && (X as i32..=(X + WIDTH) as i32).contains(&x) {
                 canvas.set_draw_color(Color::RGB(255, 160, 91));
                 canvas
-                    .fill_rect(Rect::new(
-                        x as i32,
-                        79,
-                        2,
-                        if panel.view == 0 { 493 } else { 34 },
-                    ))
+                    .fill_rect(Rect::new(x, 79, 2, if panel.view == 0 { 493 } else { 34 }))
                     .map_err(Error::msg)?;
             }
             if panel.view == 3
@@ -1032,6 +1088,7 @@ mod tests {
     fn session() -> (Mix, Player) {
         let mix:Mix=serde_json::from_str(r#"{"version":1,"nodes":[{"id":"dry","source":{"track":{"project":1,"revision":0,"start":0}},"level":1,"output":"master","sends":[],"sidechain":null}]}"#).unwrap();
         let player = Player {
+            monitor: Default::default(),
             cursor: Cursor::default(),
             graph: None,
             transition: None,
@@ -1054,28 +1111,56 @@ mod tests {
             (500, 524, vec!["move", "1", "240"]),
         ] {
             assert!(matches!(
-                timeline.handle(&click(x, 234), 0, 7920, 0),
+                timeline.handle(&click(x, 234), 0, transport::Bar::default().scale(7920), 0),
                 Response::Pass
             ));
             assert!(matches!(
-                timeline.handle(&motion(drop, 234), 0, 7920, 0),
+                timeline.handle(
+                    &motion(drop, 234),
+                    0,
+                    transport::Bar::default().scale(7920),
+                    0
+                ),
                 Response::Redraw
             ));
-            let Response::Apply(Edit::Command(0, actual)) =
-                timeline.handle(&release(drop, 234), 0, 7920, 0)
-            else {
+            let Response::Apply(Edit::Command(0, actual)) = timeline.handle(
+                &release(drop, 234),
+                0,
+                transport::Bar::default().scale(7920),
+                0,
+            ) else {
                 panic!("missing drag")
             };
             assert_eq!(actual, args);
             assert!(matches!(
-                timeline.handle(&release(drop, 234), 0, 7920, 0),
+                timeline.handle(
+                    &release(drop, 234),
+                    0,
+                    transport::Bar::default().scale(7920),
+                    0
+                ),
                 Response::Pass
             ));
         }
-        timeline.handle(&click(340, 234), 0, 7920, 0);
-        timeline.handle(&key(Keycode::Escape), 0, 7920, 0);
+        timeline.handle(
+            &click(340, 234),
+            0,
+            transport::Bar::default().scale(7920),
+            0,
+        );
+        timeline.handle(
+            &key(Keycode::Escape),
+            0,
+            transport::Bar::default().scale(7920),
+            0,
+        );
         assert!(matches!(
-            timeline.handle(&release(600, 234), 0, 7920, 0),
+            timeline.handle(
+                &release(600, 234),
+                0,
+                transport::Bar::default().scale(7920),
+                0
+            ),
             Response::Pass
         ));
         Ok(())
@@ -1471,8 +1556,18 @@ mod tests {
         let sender = sdl.event().unwrap().event_sender();
         let controller = std::thread::spawn(move || {
             for e in [
+                key(Keycode::G),
+                key(Keycode::K),
+                key(Keycode::T),
                 click(604, 230),
                 release(604, 230),
+                key(Keycode::L),
+                key(Keycode::Space),
+                key(Keycode::L),
+                key(Keycode::C),
+                key(Keycode::R),
+                key(Keycode::R),
+                key(Keycode::C),
                 key(Keycode::X),
                 key(Keycode::D),
                 key(Keycode::Z),
@@ -1496,6 +1591,8 @@ mod tests {
         controller.join().unwrap();
         let copy = Mix::read(&dir.join("raw-001.json")).unwrap();
         assert_eq!(copy.nodes.len(), 2);
+        assert_eq!(copy.grid.snap, 1);
+        assert_eq!(copy.grid.beats, 3);
         assert_eq!(copy.nodes[0].clips(&path).unwrap().len(), 3);
         assert_eq!(copy.nodes[0].arrangement.pan, 0.1);
         assert!(!copy.nodes[0].arrangement.mute);

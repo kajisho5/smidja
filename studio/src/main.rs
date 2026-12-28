@@ -9,6 +9,8 @@ mod live;
 mod media;
 mod mix;
 #[cfg(feature = "desktop")]
+mod monitor;
+#[cfg(feature = "desktop")]
 mod playback;
 mod project;
 mod record;
@@ -29,6 +31,8 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja session NEW.json INPUT.wav [MORE.wav ...]
   smidja mix-edit MIX.json COPY.json NODE split|move CLIP FRAME | trim CLIP START END
   smidja mix-edit MIX.json COPY.json NODE duplicate|delete CLIP | reset | mute on|off | pan -1..1
+  smidja mix-edit MIX.json COPY.json NODE fade CLIP IN_FRAMES OUT_FRAMES | crossfade CLIP FRAMES
+  smidja mix-grid MIX.json COPY.json BPM BEATS/UNIT SNAP(0|1|2|4)
   smidja mix-new MIX.json TRACK [TRACK ...]
   smidja mix-chain MIX.json COPY.json NODE add TRUSTED.clap [CONTROL VALUE ...]
   smidja mix-chain MIX.json COPY.json NODE set SLOT TRUSTED.clap [CONTROL VALUE ...]
@@ -160,6 +164,21 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("unknown node"))?
                 .edit(path, args)?;
             m.save_copy(path, Path::new(dest), &copy)?;
+        }
+        ["mix-grid", source, dest, bpm, meter, snap] => {
+            let path = Path::new(source);
+            let base = mix::Mix::read(path)?;
+            let mut next = base.clone();
+            let (beats, unit) = meter
+                .split_once('/')
+                .ok_or_else(|| anyhow::anyhow!("expected time signature, e.g. 4/4"))?;
+            next.grid = mix::grid::Grid {
+                bpm: bpm.parse()?,
+                beats: beats.parse()?,
+                unit: unit.parse()?,
+                snap: snap.parse()?,
+            };
+            base.save_copy(path, Path::new(dest), &next)?;
         }
         ["mix-new", path, names @ ..] => mix::Mix::create(Path::new(path), names)?,
         ["mix", path, out, plugins @ ..] => {

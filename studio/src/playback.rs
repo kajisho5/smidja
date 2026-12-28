@@ -34,6 +34,7 @@ pub struct Transition {
     done: usize,
 }
 pub struct Player {
+    pub monitor: crate::monitor::Monitor,
     pub transition: Option<Transition>,
     pub cursor: Cursor,
     pub graph: Option<crate::mix::graph::Graph>,
@@ -73,6 +74,10 @@ impl Player {
             signals.push(result.stems.remove(&n.id).unwrap());
         }
         Self {
+            monitor: crate::monitor::Monitor {
+                grid: mix.grid,
+                ..Default::default()
+            },
             cursor: Cursor::default(),
             graph: None,
             transition: None,
@@ -101,8 +106,17 @@ impl AudioCallback for Player {
     type Channel = f32;
     fn callback(&mut self, output: &mut [f32]) {
         output.fill(0.);
+        if self.monitor.audition(output) {
+            return;
+        }
+        let lead = self.monitor.lead(output);
+        let output = &mut output[2 * lead..];
+        if output.is_empty() {
+            return;
+        }
         let c = &mut self.cursor;
         if !c.playing {
+            self.monitor.overlay(c.frame, 0, output);
             return;
         }
         let len = self
@@ -159,6 +173,7 @@ impl AudioCallback for Player {
                 }
             }
         }
+        self.monitor.overlay(c.frame, frames, output);
         c.frame += frames;
         if c.frame == len {
             c.playing = false;
@@ -172,6 +187,7 @@ mod tests {
     #[test]
     fn transport_boundaries_and_solo() {
         let mut player = Player {
+            monitor: Default::default(),
             cursor: Cursor::default(),
             graph: None,
             transition: None,
@@ -200,5 +216,50 @@ mod tests {
         player.cursor.stop();
         assert_eq!(player.cursor.frame, 0);
         assert!(!player.cursor.playing);
+    }
+    #[test]
+    fn monitor_loop_wraps_multiple_times_and_count_starts_mid_block() {
+        let mut p = Player {
+            cursor: Cursor::default(),
+            monitor: Default::default(),
+            graph: None,
+            transition: None,
+            fault: None,
+            signals: vec![vec![[0.25, -0.25]; 20]],
+        };
+        p.cursor.frame = 7;
+        p.monitor.audition = Some(crate::monitor::Audition {
+            audio: vec![[0.1; 2], [0.2; 2], [0.3; 2]],
+            start: 3,
+            offset: 0,
+            playing: true,
+        });
+        let mut block = [0.; 16];
+        p.callback(&mut block);
+        assert_eq!(
+            block,
+            [
+                0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.1, 0.1, 0.2, 0.2
+            ]
+        );
+        assert_eq!(p.cursor.frame, 7);
+        p.monitor.audition = None;
+        p.monitor.count_in = true;
+        assert_eq!(p.monitor.begin_take(7), 96000);
+        p.cursor.playing = true;
+        let mut lead = vec![0.; 95997 * 2];
+        p.callback(&mut lead);
+        assert_eq!(lead[0], 0.27);
+        assert_eq!(p.cursor.frame, 7);
+        p.callback(&mut block);
+        assert_eq!(&block[..6], &[0.; 6]);
+        assert_eq!(&block[6..], &[0.25, -0.25].repeat(5));
+        assert_eq!(p.cursor.frame, 12);
+        p.monitor.finish_take();
+        p.monitor.click = true;
+        p.cursor.frame = 0;
+        p.callback(&mut block);
+        assert_eq!(block[0], 0.25 + 0.27);
+        assert_eq!(p.signals[0][0], [0.25, -0.25]);
     }
 }

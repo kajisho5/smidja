@@ -42,24 +42,42 @@ pub enum Response {
     Redraw,
     Apply(Edit),
 }
-fn pixel(frame: usize, len: usize) -> i32 {
-    (X + frame * WIDTH / len) as i32
-}
+use super::transport::Scale;
 impl Drag {
-    fn bounds(self, c: Clip, len: usize) -> (usize, usize) {
-        let delta = ((self.now as i64 - self.x as i64) * len as i64 / WIDTH as i64) as isize;
+    fn bounds(self, c: Clip, scale: Scale) -> (usize, usize) {
         let (a, b) = (c.start, c.end());
+        if self.now == self.x {
+            return (a, b);
+        }
+        let delta = ((self.now as i64 - self.x as i64) * scale.span as i64 / WIDTH as i64) as isize;
+        let snap = |t: usize| {
+            scale.grid.quantize(
+                t.saturating_add_signed(delta)
+                    .min(crate::audio::MAX_FRAMES + 1),
+            )
+        };
         match self.handle {
-            Handle::Left => (a.saturating_add_signed(delta).clamp(a, b - 1), b),
-            Handle::Right => (a, b.saturating_add_signed(delta).clamp(a + 1, b)),
+            Handle::Left => {
+                let l = snap(a);
+                (if l >= b { a } else { l.max(a) }, b)
+            }
+            Handle::Right => {
+                let r = snap(b);
+                (a, if r <= a { b } else { r.min(b) })
+            }
             Handle::Body => {
-                let start = a.saturating_add_signed(delta);
+                let start = snap(a);
                 (start, start + c.frames)
             }
         }
     }
 }
 impl Timeline {
+    pub fn range(&self) -> Option<(usize, usize)> {
+        let (i, j) = self.selected?;
+        let c = self.clips[i].get(j)?;
+        Some((c.start, c.end()))
+    }
     pub fn load(m: &Mix, path: &Path) -> Result<Self> {
         Ok(Self {
             clips: m
@@ -71,7 +89,7 @@ impl Timeline {
             ..Default::default()
         })
     }
-    pub fn draw(&self, to: &mut Sheet, row: usize, y: f32, len: usize) {
+    pub fn draw(&self, to: &mut Sheet, row: usize, y: f32, scale: Scale) {
         let Some(i) = row.checked_sub(1) else { return };
         let Some(a) = self.layout.get(i) else { return };
         let focus = self.selected.is_some_and(|(r, _)| r == i);
@@ -98,12 +116,15 @@ impl Timeline {
         for (j, c) in self.clips[i].iter().enumerate() {
             let sel = self.selected == Some((i, j));
             let (start, end) = if sel && let Some(d) = self.drag {
-                d.bounds(*c, len)
+                d.bounds(*c, scale)
             } else {
                 (c.start, c.end())
             };
-            let l = pixel(start, len) as f32;
-            let r = (pixel(end, len).min((X + WIDTH) as i32) as f32 - 1.).max(l);
+            if end <= scale.start || start >= scale.start + scale.span {
+                continue;
+            }
+            let l = scale.pixel(start).max(X as i32) as f32;
+            let r = (scale.pixel(end).min((X + WIDTH) as i32) as f32 - 1.).max(l);
             if l > (X + WIDTH) as f32 {
                 continue;
             }
@@ -120,6 +141,20 @@ impl Timeline {
                 1.,
                 if sel { INK } else { HINT },
             );
+            let right = c
+                .fade_out
+                .max(self.clips[i].get(j + 1).map_or(0, |v| v.cross_in));
+            let left = c.fade_in.max(c.cross_in);
+            if left > 0 && start >= scale.start {
+                let edge = (scale.pixel(start + left) as f32).max(l + 4.).min(r);
+                to.line(at(l, y + 38.), at(edge, y + 6.), 2., INK);
+            }
+            if right > 0 && end <= scale.start + scale.span {
+                let edge = (scale.pixel(end.saturating_sub(right)) as f32)
+                    .min(r - 4.)
+                    .max(l);
+                to.line(at(edge, y + 6.), at(r, y + 38.), 2., INK);
+            }
             for x in [l, r] {
                 to.line(at(x, y + 6.), at(x, y + 70.), 1., color);
                 if sel {
@@ -128,7 +163,7 @@ impl Timeline {
             }
         }
     }
-    pub fn handle(&mut self, event: &Event, top: usize, len: usize, frame: usize) -> Response {
+    pub fn handle(&mut self, event: &Event, top: usize, scale: Scale, frame: usize) -> Response {
         use Response::*;
         match *event {
             Event::Window {
@@ -151,13 +186,14 @@ impl Timeline {
                 self.drag = None;
                 let row = top + (y as usize - TOP) / ROW;
                 if row == 0 || row > self.layout.len() {
+                    self.selected = None;
                     return Pass;
                 }
                 let i = row - 1;
                 let clips = &self.clips[i];
                 let j = clips
                     .iter()
-                    .position(|c| pixel(c.start, len) <= x && x < pixel(c.end(), len))
+                    .position(|c| scale.pixel(c.start) <= x && x < scale.pixel(c.end()))
                     .or_else(|| {
                         clips
                             .iter()
@@ -169,8 +205,8 @@ impl Timeline {
                     return self.command(Keycode::M, frame);
                 }
                 if let Some(c) = clips.get(j) {
-                    let (l, r) = (pixel(c.start, len), pixel(c.end(), len));
-                    if (l..=r).contains(&x) {
+                    let (l, r) = (scale.pixel(c.start), scale.pixel(c.end()));
+                    if x >= X as i32 && (l..=r).contains(&x) {
                         let grab = 5.min((r - l) / 3);
                         let handle = if x - l < grab {
                             Handle::Left
@@ -197,7 +233,7 @@ impl Timeline {
                 d.now = x;
                 let (i, j) = self.selected.unwrap();
                 let c = self.clips[i][j];
-                let (a, b) = d.bounds(c, len);
+                let (a, b) = d.bounds(c, scale);
                 if (a, b) == (c.start, c.end()) {
                     return Redraw;
                 }
@@ -214,7 +250,7 @@ impl Timeline {
                 ..
             } => {
                 self.drag = None;
-                self.command(k, frame)
+                self.command(k, scale.grid.quantize(frame))
             }
             _ => Pass,
         }
@@ -238,6 +274,25 @@ impl Timeline {
                     .position(|c| c.start < frame && frame < c.end())
                     .unwrap_or(j);
                 vec!["split".into(), (index + 1).to_string(), frame.to_string()]
+            }
+            Keycode::F => {
+                let Some(c) = self.clips[i].get(j) else {
+                    return Pass;
+                };
+                let n = if c.fade_in != 0 || c.fade_out != 0 {
+                    0
+                } else {
+                    240.min(c.frames / 2)
+                };
+                vec!["fade".into(), num, n.to_string(), n.to_string()]
+            }
+            Keycode::J => {
+                let n = if self.clips[i].get(j + 1).is_some_and(|c| c.cross_in > 0) {
+                    0
+                } else {
+                    480
+                };
+                vec!["crossfade".into(), num, n.to_string()]
             }
             Keycode::D => vec!["duplicate".into(), num],
             Keycode::Backspace | Keycode::Delete => vec!["delete".into(), num],

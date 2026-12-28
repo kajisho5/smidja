@@ -13,12 +13,25 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
     pub start: usize,
     pub offset: usize,
     pub frames: usize,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub fade_in: usize,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub fade_out: usize,
+    /// Number of shared frames with the previous clip, explicitly joined.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub cross_in: usize,
+}
+fn zero(n: &usize) -> bool {
+    *n == 0
+}
+fn outgoing(clips: &[Clip], i: usize) -> usize {
+    clips.get(i + 1).map_or(0, |c| c.cross_in)
 }
 impl Clip {
     pub fn end(self) -> usize {
@@ -48,10 +61,29 @@ impl Arrangement {
         if let Some(clips) = &self.clips {
             ensure!(!bus && clips.len() <= 1024, "bad clip list");
             let mut end = 0;
-            for c in clips {
+            for (i, c) in clips.iter().enumerate() {
+                let cross_out = outgoing(clips, i);
+                ensure!(
+                    c.cross_in != 1
+                        && c.fade_in != 1
+                        && c.fade_out != 1
+                        && c.cross_in < c.frames
+                        && cross_out < c.frames
+                        && (c.cross_in == 0 || c.fade_in == 0)
+                        && (cross_out == 0 || c.fade_out == 0)
+                        && c.fade_in
+                            .max(c.cross_in)
+                            .saturating_add(c.fade_out.max(cross_out))
+                            <= c.frames,
+                    "Reduce fade or undo join"
+                );
                 ensure!(
                     c.frames > 0
-                        && c.start >= end
+                        && (if c.cross_in == 0 {
+                            c.start >= end
+                        } else {
+                            c.start.checked_add(c.cross_in) == Some(end)
+                        })
                         && c.start.saturating_add(c.frames) <= MAX_FRAMES
                         && c.offset.saturating_add(c.frames) <= MAX_FRAMES,
                     "clip overlap or invalid bounds"
@@ -70,11 +102,26 @@ impl Arrangement {
             return Ok((vec![[0.; 2]], 0));
         };
         let mut result = vec![[0.; 2]; clips.last().unwrap().end() - first.start];
-        for c in clips {
+        for (i, c) in clips.iter().enumerate() {
             let src = data
                 .get(c.offset..c.offset + c.frames)
                 .context("clip extends beyond audio")?;
-            result[c.start - first.start..c.end() - first.start].copy_from_slice(src);
+            let dst = &mut result[c.start - first.start..c.end() - first.start];
+            let up = c.cross_in.max(c.fade_in);
+            let down = outgoing(clips, i).max(c.fade_out);
+            dst[up..].copy_from_slice(&src[up..]);
+            for k in 0..up {
+                let gain = k as f32 / (up - 1) as f32;
+                for channel in 0..2 {
+                    dst[k][channel] += src[k][channel] * gain;
+                }
+            }
+            for k in 0..down {
+                let gain = 1. - k as f32 / (down - 1) as f32;
+                for sample in &mut dst[c.frames - down + k] {
+                    *sample *= gain;
+                }
+            }
         }
         Ok((result, first.start))
     }
@@ -91,6 +138,7 @@ impl Node {
                 start: 0,
                 offset: 0,
                 frames,
+                ..Default::default()
             }],
             Source::Track {
                 revision, start, ..
@@ -103,6 +151,7 @@ impl Node {
                         start: start + c.start as usize,
                         offset: c.start as usize,
                         frames: c.frames as usize,
+                        ..Default::default()
                     })
                     .collect()
             }
@@ -177,7 +226,29 @@ impl Node {
                     .context("clips start at 1")?;
                 let c = *clips.get(i).context("missing clip")?;
                 match (*op, rest) {
+                    ("fade", [up, down]) => {
+                        clips[i].fade_in = up.parse()?;
+                        clips[i].fade_out = down.parse()?;
+                    }
+                    ("crossfade", [value]) => {
+                        let n = value.parse::<usize>()?;
+                        let next = clips.get(i + 1).context("Select left clip of pair")?;
+                        let old = next.cross_in;
+                        ensure!(c.end() == next.start + old, "Clips must touch");
+                        ensure!(
+                            n < c.frames && n < next.frames && n != 1,
+                            "Invalid crossfade length"
+                        );
+                        clips[i + 1].cross_in = n;
+                        for tail in &mut clips[i + 1..] {
+                            tail.start = tail.start + old - n;
+                        }
+                    }
                     ("move", [v]) => {
+                        ensure!(
+                            c.cross_in == 0 && outgoing(&clips, i) == 0,
+                            "Undo join before moving"
+                        );
                         clips[i].start = v.parse()?;
                         clips.sort_by_key(|c| c.start);
                     }
@@ -185,12 +256,15 @@ impl Node {
                         let frame = v.parse::<usize>()?;
                         ensure!(c.start < frame && frame < c.end(), "split inside clip");
                         clips[i].frames = frame - c.start;
+                        clips[i].fade_out = 0;
                         clips.insert(
                             i + 1,
                             Clip {
                                 start: frame,
                                 offset: c.offset + frame - c.start,
                                 frames: c.end() - frame,
+                                fade_out: c.fade_out,
+                                ..Default::default()
                             },
                         );
                     }
@@ -201,6 +275,7 @@ impl Node {
                             start: a,
                             offset: c.offset + a - c.start,
                             frames: b - a,
+                            ..c
                         };
                     }
                     ("duplicate", []) => {
@@ -211,12 +286,16 @@ impl Node {
                             i + 1,
                             Clip {
                                 start: c.end(),
+                                cross_in: 0,
                                 ..c
                             },
                         );
                     }
                     ("delete", []) => {
                         clips.remove(i);
+                        if let Some(next) = clips.get_mut(i) {
+                            next.cross_in = 0;
+                        }
                     }
                     _ => bail!("unknown clip edit"),
                 }
@@ -232,6 +311,7 @@ impl Mix {
     pub fn empty() -> Self {
         Self {
             version: 1,
+            grid: Default::default(),
             nodes: vec![],
         }
     }
@@ -291,6 +371,7 @@ impl Mix {
                 start: at,
                 offset: 0,
                 frames,
+                ..Default::default()
             }])
         };
         self.nodes.push(Node {

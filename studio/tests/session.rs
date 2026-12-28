@@ -1140,6 +1140,7 @@ fn local_audio_round_trip_and_non_destructive_edits() {
     assert!(!l.file("bad.wav").exists());
 }
 #[test]
+#[ignore = "requires VOLUND Plain Gain"]
 fn pinned_project_clip_edits_preserve_original_and_routing() {
     let l = Lab::new();
     let gain = &gain();
@@ -1177,4 +1178,147 @@ fn pinned_project_clip_edits_preserve_original_and_routing() {
         fs::read(l.file("restored.json")).unwrap()
     );
     assert_eq!(fs::read(l.file("dry/song.json")).unwrap(), before);
+}
+
+#[test]
+fn tempo_metadata_leaves_pcm_and_prior_session_untouched() {
+    let l = Lab::new();
+    l.run(&["session", "song.json", "b.wav"], true);
+    let original = fs::read(l.file("song.json")).unwrap();
+    l.run(
+        &["mix-grid", "song.json", "new.json", "137", "7/8", "4"],
+        true,
+    );
+    let data: Value = serde_json::from_slice(&fs::read(l.file("new.json")).unwrap()).unwrap();
+    assert_eq!(
+        data["grid"],
+        serde_json::json!({"bpm":137,"beats":7,"unit":8,"snap":4})
+    );
+    l.run(&["mix", "new.json", "new.wav"], true);
+    l.run(&["mix", "song.json", "prior.wav"], true);
+    l.run(&["compare", "new.wav", "prior.wav"], true);
+    for (bpm, meter, snap) in [
+        ("0", "3/4", "1"),
+        ("401", "2/4", "0"),
+        ("90", "7/3", "2"),
+        ("80", "0/4", "1"),
+        ("64", "4/4", "3"),
+    ] {
+        l.run(
+            &["mix-grid", "song.json", "bad.json", bpm, meter, snap],
+            false,
+        );
+    }
+    assert!(!l.file("bad.json").exists());
+    l.run(
+        &["mix-grid", "new.json", "reset.json", "120", "4/4", "0"],
+        true,
+    );
+    assert_eq!(original, fs::read(l.file("reset.json")).unwrap());
+    assert_eq!(original, fs::read(l.file("song.json")).unwrap());
+}
+#[test]
+fn fades_and_ripple_crossfade_are_reversible() {
+    let l = Lab::new();
+    let mut f = WavWriter::create(
+        l.file("tone.wav"),
+        WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for v in [1., 1., 1., 1., 1., -1., -1., -1., -1., -1., 0.5, 0.5] {
+        f.write_sample(v as f32).unwrap();
+    }
+    f.finalize().unwrap();
+    let read = |name: &str| {
+        hound::WavReader::open(l.file(name))
+            .unwrap()
+            .samples::<f32>()
+            .step_by(2)
+            .map(Result::unwrap)
+            .collect::<Vec<_>>()
+    };
+    l.run(&["session", "raw.json", "tone.wav"], true);
+    l.run(
+        &[
+            "mix-edit",
+            "raw.json",
+            "fade.json",
+            "tone",
+            "fade",
+            "1",
+            "3",
+            "3",
+        ],
+        true,
+    );
+    l.run(&["mix", "fade.json", "fade.wav"], true);
+    let f = read("fade.wav");
+    assert_eq!(&f[..3], &[0., 0.5, 1.]);
+    assert_eq!(&f[9..], &[-1., 0.25, 0.]);
+    l.run(
+        &["mix-edit", "raw.json", "a.json", "tone", "split", "1", "5"],
+        true,
+    );
+    l.run(
+        &["mix-edit", "a.json", "b.json", "tone", "split", "2", "10"],
+        true,
+    );
+    l.run(
+        &[
+            "mix-edit",
+            "b.json",
+            "x.json",
+            "tone",
+            "crossfade",
+            "1",
+            "3",
+        ],
+        true,
+    );
+    l.run(&["mix", "x.json", "x.wav"], true);
+    assert_eq!(read("x.wav"), [1., 1., 1., 0., -1., -1., -1., 0.5, 0.5]);
+    l.run(
+        &[
+            "mix-edit", "x.json", "bad.json", "tone", "fade", "1", "0", "3",
+        ],
+        false,
+    );
+    l.run(
+        &["mix-edit", "x.json", "bad.json", "tone", "move", "2", "4"],
+        false,
+    );
+    l.run(
+        &[
+            "mix-edit",
+            "x.json",
+            "bad.json",
+            "tone",
+            "crossfade",
+            "1",
+            "5",
+        ],
+        false,
+    );
+    assert!(!l.file("bad.json").exists());
+    l.run(
+        &[
+            "mix-edit",
+            "x.json",
+            "back.json",
+            "tone",
+            "crossfade",
+            "1",
+            "0",
+        ],
+        true,
+    );
+    assert_eq!(
+        fs::read(l.file("b.json")).unwrap(),
+        fs::read(l.file("back.json")).unwrap()
+    );
 }

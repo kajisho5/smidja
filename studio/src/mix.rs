@@ -2,6 +2,7 @@
 pub mod arrange;
 #[cfg(feature = "desktop")]
 pub mod graph;
+pub mod grid;
 use crate::{
     audio::{self, Frame},
     host,
@@ -19,6 +20,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Mix {
     version: u8,
+    #[serde(default, skip_serializing_if = "grid::Grid::unchanged")]
+    pub grid: grid::Grid,
     pub nodes: Vec<Node>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -145,6 +148,7 @@ impl Mix {
     pub fn create(path: &Path, names: &[&str]) -> Result<()> {
         let mut mix = Self {
             version: 1,
+            grid: Default::default(),
             nodes: vec![],
         };
         for &name in names {
@@ -171,10 +175,9 @@ impl Mix {
         project::publish(path, false, |f| Ok(serde_json::to_writer_pretty(f, &mix)?))
     }
     pub fn read(path: &Path) -> Result<Self> {
-        Ok(serde_json::from_slice(&project::read_file(
-            path,
-            256 * 1024,
-        )?)?)
+        let mix: Self = serde_json::from_slice(&project::read_file(path, 256 * 1024)?)?;
+        mix.grid.validate()?;
+        Ok(mix)
     }
     pub fn levels(&self) -> Vec<f32> {
         self.nodes.iter().map(|n| n.level).collect()
@@ -239,6 +242,7 @@ impl Mix {
             self.version == 1 && (1..=64).contains(&self.nodes.len()),
             "invalid mix version or size"
         );
+        self.grid.validate()?;
         let mut pending = BTreeMap::new();
         let mut inputs = Inputs::from([("master", vec![])]);
         for n in &self.nodes {
@@ -401,6 +405,7 @@ mod tests {
         let path = Path::new("mix.json");
         let mut m = Mix {
             version: 1,
+            grid: Default::default(),
             nodes: vec![
                 Node {
                     id: "voice".into(),

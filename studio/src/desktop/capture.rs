@@ -8,10 +8,14 @@ use std::path::PathBuf;
 struct Capture {
     samples: Vec<f32>,
     limit: usize,
+    skip: usize,
 }
 impl AudioCallback for Capture {
     type Channel = f32;
     fn callback(&mut self, input: &mut [f32]) {
+        let skip = self.skip.min(input.len());
+        self.skip -= skip;
+        let input = &input[skip..];
         let count = (self.limit - self.samples.len()).min(input.len());
         self.samples.extend_from_slice(&input[..count]);
     }
@@ -33,6 +37,7 @@ impl Recording {
             .map_err(Error::msg)?
             .open_capture(None, &spec, move |_| Capture {
                 samples: Vec::with_capacity(limit),
+                skip: 0,
                 limit,
             })
             .map_err(Error::msg)?;
@@ -46,6 +51,7 @@ impl Recording {
         ensure!(start < MAX_FRAMES, "Record before 5:00");
         device.lock().limit = MAX_FRAMES - start;
         if let Some(p) = player.as_mut() {
+            device.lock().skip = p.monitor.begin_take(start);
             p.cursor.playing = p.graph.as_ref().is_some_and(|g| start < g.frames);
         }
         device.resume();
@@ -212,5 +218,22 @@ fn welcome() -> Result<Option<PathBuf>> {
                 prev = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn count_in_is_excluded_even_across_input_boundaries() {
+        let mut c = Capture {
+            samples: Vec::with_capacity(4),
+            limit: 4,
+            skip: 5,
+        };
+        c.callback(&mut [1.; 3]);
+        c.callback(&mut [1., 1., 0.2, 0.3, 0.4]);
+        c.callback(&mut [0.5, 0.6, 0.7]);
+        assert_eq!(c.samples, [0.2, 0.3, 0.4, 0.5]);
     }
 }
