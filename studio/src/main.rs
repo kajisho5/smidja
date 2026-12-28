@@ -1,15 +1,21 @@
 mod audio;
+#[cfg(feature = "desktop")]
+mod desktop;
 mod host;
 mod mix;
+#[cfg(feature = "desktop")]
+mod playback;
 mod project;
 use anyhow::{Result, bail, ensure};
 use project::Project;
 use std::{env, fs::File, path::Path};
 
-const HELP: &str = "SMIDJA • offline / Plain Gain + First Blade • 48 kHz
+const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja mix-new MIX.json TRACK [TRACK ...]
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
+  smidja studio MIX.json TRUSTED.clap [...]  (build with --features desktop)
+  smidja snapshot MIX.json Timeline|Console|Wire OUT.png TRUSTED.clap [...]  (desktop)
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
@@ -27,6 +33,20 @@ fn main() -> Result<()> {
             let paths: Vec<_> = files.iter().map(Path::new).collect();
             Project::create(Path::new(dir), Path::new(plugin), &paths)?;
             println!("revision 0");
+        }
+        #[cfg(feature = "desktop")]
+        ["snapshot", path, view, out, plugins @ ..] => {
+            let path = Path::new(path);
+            let m = mix::Mix::read(path)?;
+            let player = playback::Player::new(&m, m.render(path, plugins)?);
+            desktop::snapshot(&m, &player, view, Path::new(out))?;
+        }
+        #[cfg(feature = "desktop")]
+        ["studio", path, plugins @ ..] => {
+            let path = Path::new(path);
+            let m = mix::Mix::read(path)?;
+            let result = m.render(path, plugins)?;
+            desktop::run(&m, playback::Player::new(&m, result))?;
         }
         ["mix-new", path, names @ ..] => mix::Mix::create(Path::new(path), names)?,
         ["mix", path, out, plugins @ ..] => {

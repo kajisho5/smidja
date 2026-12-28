@@ -387,3 +387,28 @@ fn compensated_sidechain_respects_track_offsets_and_never_leaks() {
         assert!((frames[frames.len() - 2] - want).abs() < 1e-7);
     }
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires VOLUND, desktop build"]
+fn native_screens_leave_real_mix_unchanged() {
+    let l = Lab::new();
+    let g = &gain();
+    l.run(&["new", "dry", g, "b.wav"], true);
+    l.run(&["mix-new", "mix.json", "dry"], true);
+    let saved = fs::read(l.file("mix.json")).unwrap();
+    l.run(&["mix", "mix.json", "a-out.wav", g], true);
+    let mut screens = std::collections::HashSet::new();
+    for view in ["Timeline", "Console", "Wire"] {
+        let png = format!("{view}.png");
+        let args = ["snapshot", "mix.json", view, &png, g];
+        l.run(&args, true);
+        l.run(&args, false);
+        let data = fs::read(l.file(&png)).unwrap();
+        assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(screens.insert(data));
+    }
+    assert_eq!(saved, fs::read(l.file("mix.json")).unwrap());
+    l.run(&["mix", "mix.json", "b-out.wav", g], true);
+    l.run(&["compare", "a-out.wav", "b-out.wav"], true);
+}
