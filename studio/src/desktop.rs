@@ -2,6 +2,7 @@
 mod console;
 mod engine;
 mod rack;
+mod seek;
 use crate::{
     audio::Frame,
     host::RATE,
@@ -412,13 +413,14 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     let mut engine = engine::Engine::default();
     if let Some((path, plugins)) = session {
         panel.rack.discover(plugins)?;
-        let (graph, instances) = crate::mix::graph::Graph::prepare(mix, path, plugins)?;
+        let (graph, instances, spare) = engine::Engine::prepare(mix, path, plugins)?;
         if graph.frames != panel.len {
             graph.finish(instances);
             anyhow::bail!("live and preview lengths differ");
         }
         device.lock().graph = Some(graph);
         engine.active = instances;
+        engine.seek = Some(spare);
     }
     device.resume();
     let result = (|| -> Result<()> {
@@ -486,6 +488,9 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             g.set_level(i, panel.levels[i], playing);
                         }
                         drop(player);
+                        if let Some(seek) = &mut engine.seek {
+                            seek.level(i, panel.levels[i]);
+                        }
                         panel.notice =
                             if panel.levels == saved && saved_slots == panel.rack.slots {
                                 "Saved levels"
@@ -519,26 +524,49 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     Action::None => {}
                 }
                 let mut player = device.lock();
-                let old = player.cursor.frame;
-                if !panel.handle(event, &mut player.cursor) {
+                let mut proposed = engine
+                    .seek
+                    .as_ref()
+                    .map_or(player.cursor, |s| s.cursor(player.cursor));
+                let old = proposed.frame;
+                if !panel.handle(event, &mut proposed) {
                     if warned || (saved == panel.levels && saved_slots == panel.rack.slots) {
                         return Ok(());
                     }
                     player.cursor.playing = false;
+                    if let Some(s) = &mut engine.seek
+                        && let Some((pos, _)) = s.target()
+                    {
+                        s.request(pos, false);
+                    }
                     drop(player);
                     warned = true;
                     panel.notice = "S save / Esc discard".into();
                     prev = None;
                     continue;
                 }
-                let pos = player.cursor.frame;
-                if old != pos {
-                    player.end_fade();
-                }
-                if old != pos
-                    && let Some(g) = &mut player.graph
+                if let Some(s) = &mut engine.seek
+                    && (old != proposed.frame || s.target().is_some())
                 {
-                    g.seek(pos).map_err(Error::msg)?;
+                    // Keep the playing graph and its actual clock together.
+                    // While waiting, pause acts immediately. Play from a
+                    // stopped cursor starts only once the target is ready.
+                    player.cursor.solo = proposed.solo;
+                    player.cursor.playing &= proposed.playing;
+                    s.request(proposed.frame, proposed.playing);
+                } else {
+                    player.cursor = proposed;
+                }
+            }
+            if let Some(s) = &mut engine.seek {
+                match s.poll() {
+                    Ok(true) => s.commit(&mut device.lock(), &mut engine.active),
+                    Ok(false) => {}
+                    Err(err) => {
+                        panel.notice = err.to_string();
+                        prev = None;
+                        eprintln!("Seek: {err}");
+                    }
                 }
             }
             let c = {
@@ -551,11 +579,25 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 }
                 player.cursor
             };
+            let requested = engine.seek.as_ref().and_then(|s| s.target());
+            let c = engine.seek.as_ref().map_or(c, |s| s.cursor(c));
             panel.solo = c.solo;
             panel.playing = c.playing;
-            let state = (panel.view, panel.top, panel.solo, panel.playing);
+            let state = (
+                panel.view,
+                panel.top,
+                panel.solo,
+                panel.playing,
+                requested.is_some(),
+            );
             if prev != Some(state) {
-                texture.update(None, &panel.pixels(), W * 4)?;
+                if requested.is_some() {
+                    let mut busy = panel.clone();
+                    busy.notice = "Seeking...".into();
+                    texture.update(None, &busy.pixels(), W * 4)?;
+                } else {
+                    texture.update(None, &panel.pixels(), W * 4)?;
+                }
                 prev = Some(state);
             }
             canvas.copy(&texture, None, None).map_err(Error::msg)?;
@@ -590,7 +632,11 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     .map_err(Error::msg)?;
             }
             canvas.present();
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::sleep(Duration::from_millis(if requested.is_some() {
+                2
+            } else {
+                16
+            }));
         }
     })();
     device.pause();
@@ -864,7 +910,7 @@ mod tests {
             .join("examples/plain-gain/build/Plain Gain.clap");
         crate::audio::encode(
             std::fs::File::create(&wav).unwrap(),
-            &vec![[0.25, -0.25]; 48000],
+            &vec![[0.25, -0.25]; 384000],
         )
         .unwrap();
         crate::project::Project::create(&dir.join("dry"), &plugin, &[&wav]).unwrap();
@@ -882,6 +928,50 @@ mod tests {
             ),
         ];
         let player = Player::new(&m, m.render(&path, plugins).unwrap());
+        // A rejected chain must not remove a pending destination. A valid
+        // swap must carry it across without pausing the device.
+        {
+            let mut live = Player::new(&m, m.render(&path, plugins).unwrap());
+            let (graph, owners, seek) = engine::Engine::prepare(&m, &path, plugins).unwrap();
+            let mut host = engine::Engine::default();
+            host.active = owners;
+            host.seek = Some(seek);
+            live.graph = Some(graph);
+            live.cursor.playing = true;
+            let mut audio = live.open(&sdl).unwrap();
+            audio.resume();
+            let mut next = m.clone();
+            next.nodes[0]
+                .after
+                .push(crate::insert::Insert::from_path(Path::new(plugins[1])).unwrap());
+            let seek = host.seek.as_mut().unwrap();
+            seek.request(300001, true);
+            assert!(!seek.poll().unwrap());
+            let old = audio.lock().cursor.frame;
+            assert!(
+                host.replace(&next, &path, &plugins[..1], &mut audio)
+                    .is_err()
+            );
+            assert!(audio.lock().cursor.playing);
+            host.replace(&next, &path, plugins, &mut audio).unwrap();
+            assert_eq!(audio.status(), sdl2::audio::AudioStatus::Playing);
+            assert!(audio.lock().cursor.frame >= old);
+            let seek = host.seek.as_mut().unwrap();
+            assert_eq!(seek.target(), Some((300001, true)));
+            let limit = std::time::Instant::now() + Duration::from_secs(5);
+            while !seek.poll().unwrap() {
+                assert!(std::time::Instant::now() < limit);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            {
+                let mut p = audio.lock();
+                seek.commit(&mut p, &mut host.active);
+                assert_eq!(p.cursor.frame, 300001);
+                assert!(p.cursor.playing && p.fault.is_none());
+            }
+            audio.pause();
+            host.finish(&mut audio.close_and_get_callback());
+        }
         let sender = sdl.event().unwrap().event_sender();
         let controller = std::thread::spawn(move || {
             for e in [
@@ -893,6 +983,7 @@ mod tests {
                 click(600, 40),
                 key(Keycode::Z),
                 key(Keycode::S),
+                key(Keycode::Space),
                 click(510, 40),
                 click(380, 112),
                 click(740, 205),

@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use clack_extensions::render::RenderMode;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 type Block = [Frame; BLOCK];
 type Edges = Vec<(usize, f32)>;
@@ -24,7 +24,7 @@ struct Track {
     owner: usize,
     history: Option<usize>,
     units: Vec<Unit>,
-    input: Vec<Frame>,
+    input: Arc<Vec<Frame>>,
     start: usize,
     latency: usize,
     key: Option<usize>,
@@ -190,7 +190,7 @@ impl Graph {
                             owner: effects.len(),
                             history: Some(0),
                             units: vec![],
-                            input,
+                            input: Arc::new(input),
                             start,
                             latency: 0,
                             key,
@@ -223,7 +223,8 @@ impl Graph {
                             });
                             effects.push(effect);
                         }
-                        t.input.resize(current.end - start + t.latency, [0.; 2]);
+                        Arc::make_mut(&mut t.input)
+                            .resize(current.end - start + t.latency, [0.; 2]);
                         stage = graph.stages.pop().unwrap();
                     }
                 }
@@ -258,6 +259,23 @@ impl Graph {
             return Err(e);
         }
         Ok((graph, effects))
+    }
+    // Independent DSP state, shared immutable media. Verify that opening the
+    // same mix a second time did not race an edit on disk.
+    pub fn standby(&self, mix: &Mix, path: &Path, plugins: &[&str]) -> Result<(Self, Vec<Effect>)> {
+        let (mut other, owners) = Self::prepare(mix, path, plugins)?;
+        let mut matches = self.frames == other.frames;
+        for (a, b) in self.stages.iter().zip(&mut other.stages) {
+            if let (Some(src), Some(dst)) = (&a.track, &mut b.track) {
+                matches &= src.input == dst.input && a.end == b.end;
+                dst.input = Arc::clone(&src.input);
+            }
+        }
+        if !matches {
+            other.finish(owners);
+            anyhow::bail!("input changed preparing standby")
+        }
+        Ok((other, owners))
     }
     pub fn run(&mut self, offset: usize, out: &mut [Frame]) -> ProcessResult {
         self.process::<false>(offset, out)
@@ -394,6 +412,9 @@ impl Graph {
     // Run with the device callback excluded. Reuse an uninterrupted prefix
     // only when all controls and levels are still the ones that produced it.
     pub fn seek(&mut self, to: usize) -> ProcessResult {
+        self.seek_until(to, || false)
+    }
+    pub fn seek_until(&mut self, to: usize, cancel: impl Fn() -> bool) -> ProcessResult {
         if to > self.frames {
             return Err("seek past end");
         }
@@ -406,6 +427,11 @@ impl Graph {
         };
         let mut block = [[0.; 2]; BLOCK];
         for offset in (from..to).step_by(BLOCK) {
+            if cancel() {
+                // A partially warmed graph is never a reusable prefix.
+                self.edited = true;
+                return Err("seek cancelled");
+            }
             self.process::<true>(offset, &mut block[..BLOCK.min(to - offset)])?;
         }
         self.position = to;

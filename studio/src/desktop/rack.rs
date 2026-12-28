@@ -591,6 +591,9 @@ pub fn sync(
                     i,
                     text.trim_end(),
                 )?;
+                if let Some(seek) = &mut engine.seek {
+                    seek.parameter(row, slot, i, text.trim_end());
+                }
             }
         }
         return Ok(());

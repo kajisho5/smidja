@@ -1,5 +1,6 @@
 //! Main-thread CLAP owners are paired with their processors until the SDL
 //! callback has stopped using them. No plugin lifecycle calls in the callback.
+use super::seek::Seek;
 use crate::{
     host::Effect,
     mix::{Mix, graph::Graph},
@@ -13,9 +14,21 @@ use std::{path::Path, time::Duration};
 pub struct Engine {
     pub active: Vec<Effect>,
     retiring: Vec<Effect>,
+    pub seek: Option<Seek>,
 }
 
 impl Engine {
+    pub fn prepare(mix: &Mix, path: &Path, plugins: &[&str]) -> Result<(Graph, Vec<Effect>, Seek)> {
+        let (graph, owners) = Graph::prepare(mix, path, plugins)?;
+        match graph.standby(mix, path, plugins) {
+            Ok(pair) => Ok((graph, owners, Seek::new(pair))),
+            Err(err) => {
+                graph.finish(owners);
+                Err(err)
+            }
+        }
+    }
+
     pub fn collect(&mut self, device: &mut AudioDevice<Player>) {
         if self.retiring.is_empty() {
             return;
@@ -32,7 +45,10 @@ impl Engine {
         plugins: &[&str],
         device: &mut AudioDevice<Player>,
     ) -> Result<usize> {
-        let (mut next, owners) = Graph::prepare(mix, path, plugins)?;
+        let (mut next, owners, mut seek) = Self::prepare(mix, path, plugins)?;
+        if let Some((pos, playing)) = self.seek.as_ref().and_then(Seek::target) {
+            seek.request(pos.min(next.frames), playing);
+        }
         let len = next.frames;
         // Catch up outside the device lock, then commit only on an exact
         // callback boundary. Never rewind playback to the sampled position.
@@ -58,6 +74,7 @@ impl Engine {
             }
             p.install(next, pos);
             drop(p);
+            self.seek = Some(seek);
             self.retiring = std::mem::replace(&mut self.active, owners);
             self.collect(device);
             return Ok(len);
@@ -131,6 +148,98 @@ mod tests {
         }
         p.take_retired(false).unwrap().finish(first);
         p.graph.take().unwrap().finish(owners);
+        Ok(())
+    }
+
+    fn wait_ready(seek: &mut Seek) -> Result<()> {
+        let limit = std::time::Instant::now() + Duration::from_secs(3);
+        while !seek.poll()? {
+            assert!(std::time::Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires forged EQ"]
+    fn seek_supersedes_old_work_and_follows_live_edits_without_moving_active_graph() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (mut m, eq) = setup(tmp.path())?;
+        let path = tmp.path().join("mix.json");
+        m.nodes[0]
+            .after
+            .push(crate::insert::Insert::from_path(Path::new(eq))?);
+        let mut p = Player::new(&m, m.render(&path, &[eq])?);
+        let (g, mut owners, mut s) = Engine::prepare(&m, &path, &[eq])?;
+        p.graph = Some(g);
+        p.cursor.playing = true;
+        p.cursor.solo = 1;
+        s.request(94117, true);
+        assert!(!s.poll()?);
+        let mut out = [0.; 1024];
+        p.callback(&mut out);
+        assert_eq!(p.cursor.frame, 512);
+        assert!(out[0] > 0.);
+        for to in [50001, 9001, 77777, 2152, 40971] {
+            s.request(to, true);
+        }
+        assert_eq!(s.cursor(p.cursor).frame, 40971);
+        assert!(!s.poll()?);
+        let g = p.graph.as_mut().unwrap();
+        g.parameter(&mut owners, 0, 1, 0, "-5 dB")?;
+        g.set_level(0, 0.25, true);
+        s.parameter(0, 1, 0, "-5 dB");
+        s.level(0, 0.25);
+        m.nodes[0].after[0].values.insert("low".into(), -5.);
+        m.nodes[0].level = 0.25;
+        let reference = m.render(&path, &[eq])?;
+        wait_ready(&mut s)?;
+        assert_eq!(p.cursor.frame, 512);
+        s.commit(&mut p, &mut owners);
+        assert_eq!(p.cursor.frame, 40971);
+        assert_eq!(p.cursor.solo, 1);
+        for pos in [40971, 713, 61512, 0] {
+            if pos != 40971 {
+                s.request(pos, false);
+                wait_ready(&mut s)?;
+                s.commit(&mut p, &mut owners);
+                assert!(!p.cursor.playing);
+                p.cursor.playing = true;
+            }
+            p.callback(&mut out);
+            assert_eq!(p.cursor.frame, pos + 512);
+            assert!(out.as_chunks::<2>().0 == &reference.master[pos..pos + 512]);
+        }
+        s.request(80000, true);
+        assert!(!s.poll()?);
+        drop(s);
+        p.graph.take().unwrap().finish(owners);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires forged EQ"]
+    fn cancelled_partial_prewarm_never_publishes_its_history() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (mut m, eq) = setup(tmp.path())?;
+        let path = tmp.path().join("mix.json");
+        let mut insert = crate::insert::Insert::from_path(Path::new(eq))?;
+        insert.values.insert("low".into(), 9.);
+        m.nodes[0].insert = Some(insert);
+        let reference = m.render(&path, &[eq])?;
+        let (mut graph, owners) = Graph::prepare(&m, &path, &[eq])?;
+        let count = std::cell::Cell::new(0);
+        assert_eq!(
+            graph.seek_until(90000, || {
+                count.set(count.get() + 1);
+                count.get() == 4
+            }),
+            Err("seek cancelled")
+        );
+        assert_eq!(count.get(), 4);
+        graph.seek(5913).map_err(anyhow::Error::msg)?;
+        let mut out = [[0.; 2]; 512];
+        graph.run(5913, &mut out).map_err(anyhow::Error::msg)?;
+        graph.finish(owners);
+        assert_eq!(out, reference.master[5913..6425]);
         Ok(())
     }
 }
