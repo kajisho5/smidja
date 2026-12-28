@@ -242,4 +242,73 @@ mod tests {
         assert_eq!(out, reference.master[5913..6425]);
         Ok(())
     }
+
+    #[test]
+    #[ignore = "requires forged EQ"]
+    fn automated_insert_and_bus_trim_survive_repeated_backward_seeks() -> Result<()> {
+        use crate::automation::Point;
+        let tmp = tempfile::tempdir()?;
+        let (mut m, eq) = setup(tmp.path())?;
+        let path = tmp.path().join("mix.json");
+        let mut fx = crate::insert::Insert::from_path(Path::new(eq))?;
+        fx.automation.insert(
+            "low".into(),
+            vec![
+                Point {
+                    frame: 777,
+                    value: 6.,
+                },
+                Point {
+                    frame: 17113,
+                    value: -9.,
+                },
+                Point {
+                    frame: 44991,
+                    value: 12.,
+                },
+            ],
+        );
+        let mut bus = m.nodes[0].clone();
+        bus.id = "fx".into();
+        bus.source = crate::mix::Source::Bus;
+        bus.trim = vec![
+            Point {
+                frame: 0,
+                value: 0.,
+            },
+            Point {
+                frame: 10001,
+                value: 1.,
+            },
+            Point {
+                frame: 90000,
+                value: 0.5,
+            },
+        ];
+        bus.insert = Some(fx);
+        m.nodes[0].output = Some("fx".into());
+        m.nodes.push(bus);
+        let reference = m.render(&path, &[eq])?;
+        assert_eq!(reference.master[0], [0.; 2]);
+        assert!(reference.master[10240][0] > 0.45 && reference.master[24000][0] < 0.11);
+        let (mut graph, owners) = Graph::prepare(&m, &path, &[eq])?;
+        for pos in [65003, 3, 17112, 1, 44988, 70000, 854, 0] {
+            graph.seek(pos).map_err(anyhow::Error::msg)?;
+            let mut block = [[0.; 2]; 512];
+            graph.run(pos, &mut block).map_err(anyhow::Error::msg)?;
+            if let Some(i) = block
+                .iter()
+                .zip(&reference.master[pos..])
+                .position(|(a, b)| a != b)
+            {
+                panic!(
+                    "seek {pos} differs at {i} {:?} {:?}",
+                    block[i],
+                    reference.master[pos + i]
+                );
+            }
+        }
+        graph.finish(owners);
+        Ok(())
+    }
 }

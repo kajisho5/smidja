@@ -1,4 +1,5 @@
 mod audio;
+mod automation;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod host;
@@ -30,13 +31,14 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja mix-chain MIX.json COPY.json NODE set SLOT TRUSTED.clap [CONTROL VALUE ...]
   smidja mix-chain MIX.json COPY.json NODE move FROM TO | bypass SLOT on|off | remove SLOT | clear
   smidja mix-insert MIX.json COPY.json NODE TRUSTED.clap|original [CONTROL VALUE ...]
+  smidja mix-auto MIX.json COPY.json NODE trim|SLOT.control set FRAME VALUE | remove FRAME | clear
   smidja mix-level MIX.json COPY.json NODE AMPLITUDE
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
   smidja seek-check MIX.json FRAME TRUSTED.clap [...]  (desktop)
   smidja live-mix MIX.json OUT.wav|- TRUSTED.clap [...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio MIX.json TRUSTED.clap [...]  (build with --features desktop)
-  smidja snapshot MIX.json Timeline|Console|Wire|FX[:TRACK[:SLOT]] OUT.png TRUSTED.clap [...]  (desktop)
+  smidja snapshot MIX.json Timeline|Console|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png TRUSTED.clap [...]  (desktop)
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
@@ -112,6 +114,12 @@ fn main() -> Result<()> {
             let m = mix::Mix::read(path)?;
             let result = m.render(path, plugins)?;
             desktop::run(&m, playback::Player::new(&m, result), Some((path, plugins)))?;
+        }
+        ["mix-auto", source, dest, id, target, args @ ..] => {
+            let path = Path::new(source);
+            let mut op = vec!["auto", *target];
+            op.extend_from_slice(args);
+            mix::Mix::read(path)?.edit_chain(path, Path::new(dest), id, &op)?;
         }
         ["mix-chain", source, dest, id, args @ ..] => {
             let path = Path::new(source);

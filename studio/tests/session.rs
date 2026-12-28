@@ -980,3 +980,46 @@ fn bypass_skips_plugin_latency_and_keeps_slot_settings() {
         assert_eq!(samples(l.file("noeq.wav")), samples(l.file("live.wav")));
     }
 }
+
+#[test]
+#[ignore = "requires VOLUND and EQ"]
+fn automation_follows_slot_and_rejects_invalid_edits() {
+    let l = Lab::new();
+    let eq = &instrument("eq", "EQ");
+    l.run(&["new", "dry", eq, "b.wav"], true);
+    l.run(&["mix-new", "m.json", "dry"], true);
+    l.run(&["mix-chain", "m.json", "a.json", "dry", "add", eq], true);
+    let edit = |src: &str, dst: &str, op: &[&str], ok| {
+        let mut cmd = vec!["mix-auto", src, dst, "dry"];
+        cmd.extend_from_slice(op);
+        l.run(&cmd, ok);
+    };
+    for op in [
+        &["trim", "set", "10", "nan"][..],
+        &["2.low", "set", "15", "20"],
+        &["2.low", "remove", "117"],
+        &["1.low", "set", "7", "1"],
+        &["3.low", "set", "14", "3"],
+        &["trim", "set", "99999999", "1"],
+    ] {
+        edit("a.json", "bad.json", op, false);
+    }
+    assert!(!l.file("bad.json").exists());
+    edit("a.json", "b.json", &["2.low", "set", "111", "-6"], true);
+    edit("b.json", "c.json", &["2.low", "set", "111", "6"], true);
+    l.run(&["mix-chain", "c.json", "d.json", "dry", "add", eq], true);
+    l.run(
+        &["mix-chain", "d.json", "e.json", "dry", "move", "2", "3"],
+        true,
+    );
+    let m: Value = serde_json::from_slice(&fs::read(l.file("e.json")).unwrap()).unwrap();
+    assert_eq!(
+        m["nodes"][0]["after"][1]["automation"]["low"],
+        serde_json::json!([{"frame":111,"value":6.0}])
+    );
+    edit("c.json", "f.json", &["2.low", "remove", "111"], true);
+    assert_eq!(
+        fs::read(l.file("a.json")).unwrap(),
+        fs::read(l.file("f.json")).unwrap()
+    );
+}

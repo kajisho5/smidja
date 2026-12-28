@@ -14,6 +14,8 @@ pub struct Insert {
     pub sha256: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bypassed: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub automation: BTreeMap<String, crate::automation::Lane>,
     pub values: BTreeMap<String, f32>,
 }
 
@@ -78,10 +80,19 @@ impl Insert {
             sha256,
             values,
             bypassed: false,
+            automation: BTreeMap::new(),
         })
     }
     pub fn validate(&self, keyed: bool) -> Result<()> {
         let knobs = controls(&self.product)?;
+        for (key, points) in &self.automation {
+            let control = knobs
+                .iter()
+                .find(|k| k.key == key)
+                .context("unknown automated control")?;
+            ensure!(!points.is_empty(), "empty control lane");
+            crate::automation::validate(points, control.min, control.max)?;
+        }
         ensure!(
             !keyed || host::accepts_key(&self.product),
             "replacement needs a sidechain input"
@@ -96,6 +107,11 @@ impl Insert {
             ensure!((k.min..=k.max).contains(value), "{} out of range", k.key);
         }
         Ok(())
+    }
+    pub fn at(&self, path: &Path, start: usize) -> Result<Effect> {
+        let mut effect = self.open(path, false)?;
+        effect.automate(self, start)?;
+        Ok(effect)
     }
     pub fn open(&self, path: &Path, keyed: bool) -> Result<Effect> {
         self.validate(keyed)?;
@@ -121,6 +137,7 @@ pub const MAX_SLOTS: usize = 8;
 pub struct Chain {
     pub cells: Vec<Option<Insert>>,
     pub bypass_original: bool,
+    pub trim: crate::automation::Lane,
 }
 impl Chain {
     #[cfg(feature = "desktop")]
@@ -177,6 +194,7 @@ impl Chain {
             Ok(n - 1)
         };
         match args {
+            ["auto", target, op @ ..] => self.edit_lane(target, op)?,
             ["bypass", slot, mode @ ("on" | "off")] => {
                 self.bypass(index(slot)?, *mode == "on", bus)?
             }
@@ -230,6 +248,7 @@ impl Chain {
         if self.cells[0].is_some() {
             self.bypass_original = false;
         }
+        crate::automation::validate(&self.trim, 0., 4.)?;
         self.validate(keyed)
     }
 }

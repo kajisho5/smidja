@@ -1,4 +1,5 @@
 //! FX page. Display order refers to the mix, never the graph's execution order.
+mod lane;
 use super::{Panel, short};
 use crate::{
     host::{COMP, EQ},
@@ -22,6 +23,9 @@ pub struct Rack {
     pub slots: Vec<Chain>,
     slot: usize,
     moving: bool,
+    pub span: usize,
+    lane: Option<&'static str>,
+    drawing: Option<(Option<usize>, crate::automation::Point)>,
     destination: Option<usize>,
     tracks: Vec<usize>,
     selected: usize,
@@ -86,6 +90,7 @@ impl Rack {
         (i < n).then_some(i)
     }
     pub fn cancel_drag(&mut self) {
+        self.drawing = None;
         self.moving = false;
         self.destination = None;
     }
@@ -121,6 +126,9 @@ impl Rack {
     }
     pub fn select(&mut self, panel: &[super::Row], name: &str) -> Result<()> {
         let (name, slot) = name.split_once(':').unwrap_or((name, "1"));
+        let (slot, target) = slot
+            .split_once(':')
+            .map_or((slot, None), |(v, k)| (v, Some(k)));
         let pos = self
             .tracks
             .iter()
@@ -136,6 +144,9 @@ impl Rack {
             "invalid slot"
         );
         self.top = pos.saturating_sub(6);
+        if let Some(k) = target {
+            self.choose_lane(k)?;
+        }
         Ok(())
     }
     pub fn apply(&self, m: &Mix, levels: &[f32]) -> Mix {
@@ -257,7 +268,9 @@ impl Rack {
             Side::Right,
         );
         to.line(at(222., 145.), at(982., 145.), 1., HINT);
-        if let Some(ins) = insert {
+        if self.lane.is_some() {
+            self.draw_lane(to);
+        } else if let Some(ins) = insert {
             let controls = insert::controls(&ins.product).unwrap();
 
             for (i, k) in controls.iter().enumerate() {
@@ -269,6 +282,9 @@ impl Rack {
                     k => k,
                 };
                 to.text(title, at(LEFT, y - 4.), NAME, color, Side::Left);
+                if ins.automation.contains_key(k.key) {
+                    to.text("AUTO", at(805., y - 4.), MARKS, INK, Side::Left);
+                }
                 let readout = match k.key {
                     "ratio" => format!("{v:.1} : 1"),
                     "q" => format!("{v:.2}"),
@@ -309,6 +325,11 @@ impl Rack {
                 if off { INK } else { SOFT },
                 Side::Left,
             );
+        }
+        self.lane_buttons(to);
+        if self.lane.is_some() {
+            to.text("Click to add    Drag to move    Right-click to delete    Up / down select FX parameter    Z / Y undo / redo    S save",at(24.,601.),UNIT,SOFT,Side::Left);
+            return;
         }
         to.line(at(0., 572.), at(1024., 572.), 1., HINT);
         to.text("Drag slots to reorder    Double-click to reset    Arrows to adjust    Z / Y undo / redo    S save copy",at(24.,601.),UNIT,SOFT,Side::Left);
@@ -395,7 +416,7 @@ fn curve(to: &mut Sheet, s: &Insert) {
 
 impl History {
     pub fn idle_motion(&self, e: &Event, r: &Rack) -> bool {
-        if r.moving {
+        if r.moving || r.drawing.is_some() {
             return false;
         }
         self.drag.is_none() && matches!(e, Event::MouseMotion { .. })
@@ -468,6 +489,22 @@ impl History {
         ) {
             self.finish(r);
         }
+        match e {
+            Event::KeyDown {
+                keycode: Some(Keycode::Escape),
+                ..
+            } => {}
+            Event::MouseButtonDown { .. }
+            | Event::KeyDown { .. }
+            | Event::Window {
+                win_event: sdl2::event::WindowEvent::FocusLost,
+                ..
+            } => r.drawing = None,
+            _ => {}
+        }
+        if self.lane_event(r, e)? {
+            return Ok(true);
+        }
         match *e {
             Event::MouseWheel { y, .. } => {
                 r.top = r
@@ -487,6 +524,7 @@ impl History {
                         r.selected = i;
                         r.slot = 0;
                         r.focus = 0;
+                        r.lane = None;
                     }
                 } else if (215..346).contains(&x) && (525..571).contains(&y) {
                     let mut next = r.slots[row].clone();
@@ -500,6 +538,7 @@ impl History {
                 } else if let Some(i) = r.hit(x, y) {
                     r.slot = i;
                     r.focus = 0;
+                    r.lane = None;
                     r.moving = r.slots[row].cells.len() > 1;
                     r.destination = Some(i);
                 } else if (224..857).contains(&x) && y <= 145 {
@@ -569,6 +608,7 @@ impl History {
                     }
                     r.slot = slot;
                     r.focus = 0;
+                    r.lane = None;
                 } else if (LEFT - 10. ..=RIGHT + 10.).contains(&(x as f32))
                     && y >= Y - 21
                     && let Some(s) = &r.slots[row].cells[r.slot]
@@ -612,9 +652,14 @@ impl History {
                         r.slot.min(r.slots[i].cells.len() - 1),
                         std::mem::replace(&mut r.slots[i], old),
                     )));
+                    let current = r.lane.filter(|_| r.selected == i && r.slot == slot);
                     r.selected = i;
                     r.slot = slot;
                     r.focus = 0;
+                    r.lane = None;
+                    if let Some(key) = current {
+                        let _ = r.choose_lane(key);
+                    }
                     let pos = r.tracks.iter().position(|&row| row == i).unwrap();
                     r.top = r.top.clamp(pos.saturating_sub(6), pos);
                 }
@@ -676,13 +721,16 @@ pub fn sync(
     }
     let prior = &old.slots[row].cells;
     let slot = p.rack.slot;
-    if prior.len() == next.cells.len()
+    if old.slots[row].trim == next.trim
+        && prior.len() == next.cells.len()
         && prior
             .iter()
             .zip(&next.cells)
             .enumerate()
             .all(|(i, (a, b))| i == slot || a == b)
         && let (Some(a), Some(b)) = (&prior[slot], &next.cells[slot])
+        && a.automation == b.automation
+        && a.automation.is_empty()
         && a.sha256 == b.sha256
         && a.bypassed == b.bypassed
     {
@@ -708,5 +756,6 @@ pub fn sync(
     }
     let copy = p.rack.apply(mix, &p.levels);
     p.len = engine.replace(&copy, path, plugins, device)?;
+    p.rack.span = p.len;
     Ok(())
 }

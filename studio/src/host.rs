@@ -59,7 +59,12 @@ impl HostHandlers for Host {
     type AudioProcessor<'a> = ();
 }
 
-pub struct Effect(PluginInstance<Host>, pub &'static str);
+#[derive(Default, Clone)]
+struct Schedule {
+    initial: [Option<f64>; 6],
+    changes: Vec<(usize, usize, f64)>,
+}
+pub struct Effect(PluginInstance<Host>, pub &'static str, Schedule);
 
 impl Effect {
     /// The caller supplies the trusted local binary explicitly on each invocation.
@@ -118,9 +123,36 @@ impl Effect {
                 },
             "unexpected parameter count"
         );
-        Ok(Self(plugin, id))
+        Ok(Self(plugin, id, Schedule::default()))
     }
 
+    #[cfg(feature = "desktop")]
+    pub fn has_automation(&self) -> bool {
+        !self.2.changes.is_empty()
+    }
+    // Parse units and normalize on the main thread before activation.
+    pub fn automate(&mut self, i: &crate::insert::Insert, start: usize) -> Result<()> {
+        let mut plan = Schedule::default();
+        for (k, c) in crate::insert::controls(&i.product)?.iter().enumerate() {
+            let Some(points) = i.automation.get(c.key) else {
+                continue;
+            };
+            let id = k as u32 + 2;
+            let split = points.partition_point(|p| p.frame <= start);
+            let base = points[..split].last().map_or(i.values[c.key], |p| p.value);
+            let text = format!("{} {}", base, c.unit);
+            self.set(id, text.trim_end())?;
+            plan.initial[k] = Some(self.normalized(id, text.trim_end())?);
+            for p in &points[split..] {
+                let text = format!("{} {}", p.value, c.unit);
+                plan.changes
+                    .push((p.frame - start, k, self.normalized(id, text.trim_end())?));
+            }
+        }
+        plan.changes.sort_by_key(|e| (e.0, e.1));
+        self.2 = plan;
+        Ok(())
+    }
     pub fn normalized(&mut self, id: u32, value: &str) -> Result<f64> {
         let h = self.0.plugin_handle();
         h.get_extension::<PluginParams>()
@@ -267,6 +299,7 @@ impl Effect {
                 keyed: accepts_key(self.1),
                 use_main: self.1 == COMP,
                 pending: [None; 6],
+                schedule: self.2.clone(),
                 ports_in: AudioPorts::with_capacity(4, 2),
                 ports_out: AudioPorts::with_capacity(2, 1),
                 input: [[0.; BLOCK]; 2],
@@ -287,6 +320,7 @@ pub struct Stream {
     keyed: bool,
     use_main: bool,
     pending: [Option<f64>; 6],
+    schedule: Schedule,
     ports_in: AudioPorts,
     ports_out: AudioPorts,
     input: [[f32; BLOCK]; 2],
@@ -302,13 +336,50 @@ impl Stream {
     #[cfg(feature = "desktop")]
     pub fn reset(&mut self) -> std::result::Result<(), &'static str> {
         // Settle edits queued while paused before resetting the DSP's history.
+        for (v, base) in self.pending.iter_mut().zip(self.schedule.initial) {
+            if base.is_some() {
+                *v = base;
+            }
+        }
         if self.pending.iter().any(Option::is_some) {
-            self.run(&mut [[0.; 2]; 32], 0, None)?;
+            self.part(&mut [[0.; 2]; 32], 0, None)?;
         }
         self.processor.reset();
         Ok(())
     }
     pub fn run(
+        &mut self,
+        chunk: &mut [crate::audio::Frame],
+        offset: usize,
+        side: Option<&[crate::audio::Frame]>,
+    ) -> std::result::Result<(), &'static str> {
+        if self.schedule.changes.is_empty() {
+            return self.part(chunk, offset, side);
+        }
+        let mut k = self.schedule.changes.partition_point(|e| e.0 < offset);
+        let mut pos = 0;
+        while pos < chunk.len() {
+            while let Some(&(at, index, value)) = self.schedule.changes.get(k)
+                && at == offset + pos
+            {
+                self.pending[index] = Some(value);
+                k += 1;
+            }
+            let end = self
+                .schedule
+                .changes
+                .get(k)
+                .map_or(chunk.len(), |e| (e.0 - offset).min(chunk.len()));
+            self.part(
+                &mut chunk[pos..end],
+                offset + pos,
+                side.map(|s| s.get(pos..).unwrap_or_default()),
+            )?;
+            pos = end;
+        }
+        Ok(())
+    }
+    fn part(
         &mut self,
         chunk: &mut [crate::audio::Frame],
         offset: usize,

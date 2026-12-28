@@ -348,11 +348,13 @@ impl Panel {
 }
 
 fn panel(mix: &Mix, player: &Player) -> Panel {
+    let mut rack = rack::Rack::new(mix);
+    rack.span = player.signals[0].len();
     Panel {
         rows: Arc::new(rows(mix, &player.signals)),
         len: player.signals[0].len(),
         levels: mix.levels(),
-        rack: rack::Rack::new(mix),
+        rack,
         ..Panel::default()
     }
 }
@@ -632,6 +634,14 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     ))
                     .map_err(Error::msg)?;
             }
+            if panel.view == 3
+                && let Some((x, y, h)) = panel.rack.marker(c.frame)
+            {
+                canvas.set_draw_color(Color::RGB(255, 160, 91));
+                canvas
+                    .fill_rect(Rect::new(x, y, 2, h))
+                    .map_err(Error::msg)?;
+            }
             canvas.present();
             std::thread::sleep(Duration::from_millis(if requested.is_some() {
                 2
@@ -694,6 +704,7 @@ mod tests {
                 sha256: "a".repeat(64),
                 values: [("gain".into(), i as f32)].into(),
                 bypassed: i == 0,
+                automation: Default::default(),
             });
         }
         let mut r = rack::Rack::new(&m);
@@ -722,6 +733,37 @@ mod tests {
         history.handle(&click(360, 165), &mut r)?;
         assert!(history.handle(&release(250, 165), &mut r).is_err());
         assert!(r.slots[0].cells[0].is_none());
+        Ok(())
+    }
+    #[test]
+    fn lane_gestures_preview_then_commit_or_cancel() -> Result<()> {
+        let (m, p) = session();
+        let mut r = panel(&m, &p).rack;
+        let mut h = rack::History::default();
+        for e in [click(400, 550), click(628, 373), release(628, 373)] {
+            h.handle(&e, &mut r)?;
+        }
+        let before = r.slots[0].trim.clone();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].value, 2.);
+        for e in [click(628, 373), motion(799, 421), key(Keycode::Escape)] {
+            h.handle(&e, &mut r)?;
+        }
+        assert_eq!(before, r.slots[0].trim);
+        for e in [click(628, 373), motion(799, 421), release(799, 421)] {
+            h.handle(&e, &mut r)?;
+        }
+        assert_eq!(r.slots[0].trim.len(), 1);
+        assert_ne!(r.slots[0].trim, before);
+        let mut right = click(799, 421);
+        if let Event::MouseButtonDown { mouse_btn, .. } = &mut right {
+            *mouse_btn = MouseButton::Right;
+        }
+        h.handle(&right, &mut r)?;
+        assert!(r.slots[0].trim.is_empty());
+        h.handle(&key(Keycode::Z), &mut r)?;
+        h.handle(&key(Keycode::Z), &mut r)?;
+        assert_eq!(before, r.slots[0].trim);
         Ok(())
     }
     fn session() -> (Mix, Player) {
@@ -1066,6 +1108,13 @@ mod tests {
                 click(791, 110),
                 key(Keycode::Z),
                 key(Keycode::S),
+                click(395, 550),
+                click(628, 373),
+                release(628, 373),
+                click(503, 550),
+                click(700, 341),
+                release(700, 341),
+                key(Keycode::S),
                 click(460, 40),
                 click(924, 43),
                 Event::Quit { timestamp: 0 },
@@ -1100,6 +1149,13 @@ mod tests {
             );
             assert_eq!(copy.nodes[0].after[0].product, crate::host::EQ);
         }
+        let saved = Mix::read(&dir.join("mix-007.json")).unwrap();
+        assert_eq!(saved.nodes[0].trim[0].value, 2.);
+        assert_eq!(
+            saved.nodes[0].insert.as_ref().unwrap().automation["threshold"].len(),
+            1
+        );
+        saved.render(&path, plugins).unwrap();
         for file in ["mix.json", "mix-002.json"] {
             assert_eq!(Mix::read(&dir.join(file)).unwrap().levels(), [1.]);
         }

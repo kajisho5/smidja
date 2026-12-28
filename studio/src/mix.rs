@@ -26,6 +26,8 @@ pub struct Node {
     pub id: String,
     pub source: Source,
     pub level: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim: crate::automation::Lane,
     pub output: Option<String>,
     pub sends: Vec<Send>,
     pub sidechain: Option<String>,
@@ -58,18 +60,24 @@ impl Node {
                     .map_or(p.binary_digest(), |i| i.sha256.as_str()),
             )
             .with_context(|| format!("supply matching CLAP for {}", self.id))?;
-        let (data, effect) = p.live_input(
+        let (data, mut effect) = p.live_input(
             dir,
             plugin,
             revision,
             self.insert.as_ref(),
             self.sidechain.is_some(),
         )?;
+        if let Some(i) = &self.insert
+            && let Source::Track { start, .. } = self.source
+        {
+            effect.automate(i, start)?;
+        }
         Ok((data, Some(effect)))
     }
     pub fn chain(&self) -> Chain {
         Chain {
             bypass_original: self.bypass_original,
+            trim: self.trim.clone(),
             cells: std::iter::once(self.insert.clone())
                 .chain(self.after.iter().cloned().map(Some))
                 .collect(),
@@ -77,6 +85,7 @@ impl Node {
     }
     pub fn set_chain(&mut self, c: &Chain) {
         self.bypass_original = c.bypass_original;
+        self.trim.clone_from(&c.trim);
         self.insert = c.cells[0].clone();
         self.after = c.cells[1..]
             .iter()
@@ -151,6 +160,7 @@ impl Mix {
                 sidechain: None,
                 insert: None,
                 bypass_original: false,
+                trim: vec![],
                 after: vec![],
             });
         }
@@ -231,6 +241,7 @@ impl Mix {
         for n in &self.nodes {
             folder(path, &n.id)?;
             level(n.level)?;
+            crate::automation::validate(&n.trim, 0., 4.)?;
             ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
             ensure!(
                 !n.bypass_original
@@ -308,7 +319,7 @@ impl Mix {
                         let path = binaries
                             .get(&i.sha256)
                             .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                        i.open(path, false)?.process(&mut data, host::BLOCK)?;
+                        i.at(path, 0)?.process(&mut data, host::BLOCK)?;
                     }
                     ensure!(
                         data.len() <= audio::MAX_FRAMES + audio::MAX_TAIL,
@@ -336,7 +347,7 @@ impl Mix {
                         let bin = binaries
                             .get(&insert.sha256)
                             .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                        insert.open(bin, false)?.process(&mut data, host::BLOCK)?;
+                        insert.at(bin, start)?.process(&mut data, host::BLOCK)?;
                     }
                     ensure!(
                         start + data.len() <= audio::MAX_FRAMES + audio::MAX_TAIL,
@@ -352,9 +363,12 @@ impl Mix {
             budget = budget
                 .checked_sub(signal.len())
                 .context("mix exceeds buffer budget")?;
-            for v in signal.iter_mut().flatten() {
-                *v *= n.level;
-                ensure!(v.is_finite(), "gain overflow");
+            for (frame, pair) in signal.iter_mut().enumerate() {
+                let gain = n.level * crate::automation::gain(&n.trim, frame);
+                for v in pair {
+                    *v *= gain;
+                    ensure!(v.is_finite(), "gain overflow");
+                }
             }
             stems.insert(n.id.clone(), signal);
         }
@@ -404,6 +418,7 @@ mod tests {
                     sidechain: None,
                     insert: None,
                     bypass_original: false,
+                    trim: vec![],
                     after: vec![],
                 },
                 Node {
@@ -415,6 +430,7 @@ mod tests {
                     sidechain: None,
                     insert: None,
                     bypass_original: false,
+                    trim: vec![],
                     after: vec![],
                 },
             ],

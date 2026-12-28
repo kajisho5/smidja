@@ -35,6 +35,7 @@ struct Stage {
     inputs: Edges,
     end: usize,
     warm_from: usize,
+    trim: crate::automation::Lane,
     level: f32,
     target: f32,
     ramp: usize,
@@ -151,6 +152,7 @@ impl Graph {
                     end: 0,
                     warm_from: 0,
                     level: n.level,
+                    trim: n.trim.clone(),
                     target: n.level,
                     ramp: 0,
                     peak: 0.,
@@ -177,7 +179,7 @@ impl Graph {
                             let bin = binaries
                                 .get(&i.sha256)
                                 .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                            chain.push((0, i.open(bin, false)?));
+                            chain.push((0, i.at(bin, origin)?));
                         }
                     }
                     Source::Track {
@@ -205,7 +207,7 @@ impl Graph {
                     let bin = binaries
                         .get(&i.sha256)
                         .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                    chain.push((j + 1, i.open(bin, false)?));
+                    chain.push((j + 1, i.at(bin, origin)?));
                 }
                 stage.lag = stage.upstream;
                 if !chain.is_empty() || !input.is_empty() {
@@ -226,6 +228,7 @@ impl Graph {
                     for (slot, mut effect) in chain {
                         let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
                         let history = match effect.1 {
+                            _ if effect.has_automation() => None,
                             host::PRODUCT | host::DUCK if timing.latency_frames == 0 => Some(0),
                             host::LATE
                                 if timing.latency_frames == 137 && timing.tail_frames == 12000 =>
@@ -368,7 +371,10 @@ impl Graph {
                     buf[..pad].fill([0.; 2]);
                 }
             }
-            for frame in &mut buf[stage.lag.saturating_sub(tick).min(n)..] {
+            for (j, frame) in buf[stage.lag.saturating_sub(tick).min(n)..]
+                .iter_mut()
+                .enumerate()
+            {
                 if stage.ramp != 0 {
                     stage.level += (stage.target - stage.level) / stage.ramp as f32;
                     stage.ramp -= 1;
@@ -376,8 +382,10 @@ impl Graph {
                         stage.level = stage.target;
                     }
                 }
+                let gain = stage.level
+                    * crate::automation::gain(&stage.trim, tick.saturating_sub(stage.lag) + j);
                 for v in frame {
-                    *v *= stage.level;
+                    *v *= gain;
                     if !v.is_finite() {
                         return Err("gain overflow");
                     }
@@ -485,10 +493,8 @@ impl Graph {
                     prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
                 }
             }
-            {
-                for &(k, _) in &s.inputs {
-                    prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
-                }
+            for &(k, _) in &s.inputs {
+                prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
             }
             first = first.min(s.warm_from);
         }
