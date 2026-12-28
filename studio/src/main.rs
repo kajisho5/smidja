@@ -2,6 +2,8 @@ mod audio;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod host;
+#[cfg(feature = "desktop")]
+mod live;
 mod media;
 mod mix;
 #[cfg(feature = "desktop")]
@@ -21,6 +23,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja mix-new MIX.json TRACK [TRACK ...]
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
+  smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio MIX.json TRUSTED.clap [...]  (build with --features desktop)
   smidja snapshot MIX.json Timeline|Console|Wire OUT.png TRUSTED.clap [...]  (desktop)
   smidja info DIR
@@ -55,6 +58,18 @@ fn main() -> Result<()> {
             let paths: Vec<_> = files.iter().map(Path::new).collect();
             Project::create(Path::new(dir), Path::new(plugin), &paths)?;
             println!("revision 0");
+        }
+        #[cfg(feature = "desktop")]
+        ["live", dir, plugin, options @ ..] if options.len() <= 2 => {
+            let dir = Path::new(dir);
+            let p = Project::read(dir)?;
+            let rev = options
+                .first()
+                .map(|r| r.parse())
+                .transpose()?
+                .unwrap_or(p.head());
+            let (input, effect) = p.live_input(dir, Path::new(plugin), rev)?;
+            live::play(input, effect, options.get(1).map(Path::new))?;
         }
         #[cfg(feature = "desktop")]
         ["snapshot", path, view, out, plugins @ ..] => {

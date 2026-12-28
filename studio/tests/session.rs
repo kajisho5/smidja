@@ -491,3 +491,35 @@ fn swap_media_engine_then_adopt_and_restore_take() {
     assert_eq!(original, fs::read(l.file("b.wav")).unwrap());
     assert_eq!(routes, fs::read(l.file("mix.json")).unwrap());
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires VOLUND, forged fixtures and dummy SDL audio"]
+fn realtime_clap_matches_offline_before_monitor_limit() {
+    assert_eq!(env::var("SDL_AUDIODRIVER").as_deref(), Ok("dummy"));
+    let l = Lab::new();
+    for (name, plugin) in [
+        ("gain", gain()),
+        ("blade", blade()),
+        ("late", fixture("late", "Late")),
+    ] {
+        l.run(&["new", name, &plugin, "b.wav"], true);
+        let rev = if name == "gain" {
+            l.run(&["gain", name, "0", &plugin, "-6"], true);
+            "1"
+        } else {
+            "0"
+        };
+        let live = format!("{name}-live.wav");
+        let bounced = format!("{name}-bounce.wav");
+        let report = l.json(&["live", name, &plugin, rev, &live], true);
+        assert!(report["blocks"].as_u64().unwrap() > 2);
+        if name == "late" {
+            assert_eq!(report["timing"]["latency_frames"], 137);
+            assert_eq!(report["frames"], 13025);
+        }
+        l.run(&["render", name, &plugin, &bounced, rev], true);
+        l.run(&["compare", &live, &bounced], true);
+        l.run(&["live", name, &plugin, rev, &live], false);
+    }
+}

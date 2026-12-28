@@ -427,6 +427,16 @@ impl Project {
     pub fn binary_digest(&self) -> &str {
         &self.plugin_sha256
     }
+    #[cfg(feature = "desktop")]
+    pub fn live_input(
+        &self,
+        dir: &Path,
+        plugin: &Path,
+        rev: usize,
+    ) -> Result<(Vec<audio::Frame>, Effect)> {
+        let input = self.timeline(dir, &self.state(rev)?)?;
+        Ok((input, self.open_effect(plugin, rev)?))
+    }
     pub fn bounce(
         &self,
         dir: &Path,

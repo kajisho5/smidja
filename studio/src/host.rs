@@ -1,4 +1,4 @@
-//! Offline host for the VOLUND examples and SMIDJA test fixtures. Never load a path from a project.
+//! CLAP host for the VOLUND examples and SMIDJA test fixtures. Never load a path from a project.
 use anyhow::{Context, Result, ensure};
 use clack_extensions::{
     audio_ports::{AudioPortInfoBuffer, PluginAudioPorts},
@@ -42,19 +42,19 @@ pub const RATE: u32 = 48000;
 pub const BLOCK: usize = 512;
 const GAIN: ClapId = ClapId::new(2);
 
-struct Offline;
-impl SharedHandler<'_> for Offline {
+struct Host;
+impl SharedHandler<'_> for Host {
     fn request_restart(&self) {}
     fn request_process(&self) {}
     fn request_callback(&self) {}
 }
-impl HostHandlers for Offline {
-    type Shared<'a> = Offline;
+impl HostHandlers for Host {
+    type Shared<'a> = Host;
     type MainThread<'a> = ();
     type AudioProcessor<'a> = ();
 }
 
-pub struct Effect(PluginInstance<Offline>, pub &'static str);
+pub struct Effect(PluginInstance<Host>, pub &'static str);
 
 impl Effect {
     /// The caller supplies the trusted local binary explicitly on each invocation.
@@ -79,8 +79,7 @@ impl Effect {
             })
             .context("expected Plain Gain, First Blade or the SMIDJA test fixture")?;
         let plugin_id = std::ffi::CString::new(id)?;
-        let mut plugin =
-            PluginInstance::<Offline>::new(|_| Offline, |_| (), &entry, &plugin_id, &info)?;
+        let mut plugin = PluginInstance::<Host>::new(|_| Host, |_| (), &entry, &plugin_id, &info)?;
         let handle = plugin.plugin_handle();
         let ports = handle
             .get_extension::<PluginAudioPorts>()
@@ -193,12 +192,30 @@ impl Effect {
         block: usize,
         side: Option<&[crate::audio::Frame]>,
     ) -> Result<Timing> {
-        let keyed = self.1 == DUCK;
-        ensure!(side.is_none() || keyed, "no sidechain input on {}", self.1);
+        ensure!(
+            side.is_none() || self.1 == DUCK,
+            "no sidechain input on {}",
+            self.1
+        );
+        let (mut stream, timing) = self.start(RenderMode::Offline, block)?;
+        audio.resize(
+            audio.len() + timing.latency_frames + timing.tail_frames,
+            [0.; 2],
+        );
+        let result = audio
+            .chunks_mut(block)
+            .enumerate()
+            .try_for_each(|(i, chunk)| stream.run(chunk, i * block, side));
+        self.finish(stream);
+        result.map_err(anyhow::Error::msg)?;
+        audio.drain(..timing.latency_frames);
+        Ok(timing)
+    }
+    pub fn start(&mut self, mode: RenderMode, block: usize) -> Result<(Stream, Timing)> {
         ensure!((1..=BLOCK).contains(&block), "block must be 1..512 frames");
         let h = self.0.plugin_handle();
         if let Some(render) = h.get_extension::<PluginRender>() {
-            render.set(&h, RenderMode::Offline)?;
+            render.set(&h, mode)?;
         }
         let stopped = self.0.activate(
             |_, _| (),
@@ -215,77 +232,112 @@ impl Effect {
         let mut processor = stopped
             .start_processing()
             .map_err(|_| anyhow::anyhow!("start processing failed"))?;
-        let mut ports_in = AudioPorts::with_capacity(4, 2);
-        let mut key = [[0f32; BLOCK]; 2];
-        let mut ports_out = AudioPorts::with_capacity(2, 1);
-        let mut input = [[0f32; BLOCK]; 2];
-        let mut output = [[0f32; BLOCK]; 2];
-        let result: Result<Timing> = (|| {
-            let h = processor.plugin_handle();
-            let tail = h
-                .get_extension::<PluginTail>()
-                .map_or(TailLength::Finite(0), |ext| ext.get(&h));
-            let timing = Timing::new(latency, tail)?;
-            let total = audio
-                .len()
-                .checked_add(timing.tail_frames + timing.latency_frames)
-                .context("render too long")?;
-            audio.resize(total, [0.; 2]);
-            for (index, chunk) in audio.chunks_mut(block).enumerate() {
-                let n = chunk.len();
-                for (i, frame) in chunk.iter().enumerate() {
-                    input[0][i] = frame[0];
-                    input[1][i] = frame[1];
-                }
-                output.fill([0.; BLOCK]);
-                if keyed {
-                    for i in 0..n {
-                        let [l, r] = side
-                            .and_then(|x| x.get(index * block + i))
-                            .copied()
-                            .unwrap_or_default();
-                        key[0][i] = l;
-                        key[1][i] = r;
-                    }
-                }
-                let buffers = ports_in.with_input_buffers(
-                    [&mut input, &mut key]
-                        .into_iter()
-                        .take(if keyed { 2 } else { 1 })
-                        .map(|port| AudioPortBuffer {
-                            latency: 0,
-                            channels: AudioPortBufferType::f32_input_only(
-                                port.iter_mut().map(|x| InputChannel::variable(&mut x[..n])),
-                            ),
-                        }),
-                );
-                let mut out = ports_out.with_output_buffers([AudioPortBuffer {
-                    latency: 0,
-                    channels: AudioPortBufferType::f32_output_only(
-                        output.iter_mut().map(|x| &mut x[..n]),
-                    ),
-                }]);
-                processor.process(
-                    &buffers,
-                    &mut out,
-                    &InputEvents::empty(),
-                    &mut OutputEvents::void(),
-                    Some((index * block) as u64),
-                    None,
-                )?;
-                for (i, frame) in chunk.iter_mut().enumerate() {
-                    *frame = [output[0][i], output[1][i]];
-                    ensure!(
-                        frame.iter().all(|v| v.is_finite()),
-                        "nonfinite plugin output"
-                    );
-                }
+
+        let h = processor.plugin_handle();
+        let tail = h
+            .get_extension::<PluginTail>()
+            .map_or(TailLength::Finite(0), |ext| ext.get(&h));
+        let timing = match Timing::new(latency, tail) {
+            Ok(t) => t,
+            Err(e) => {
+                self.0.deactivate(processor.stop_processing());
+                return Err(e);
             }
-            audio.drain(..timing.latency_frames);
-            Ok(timing)
-        })();
-        self.0.deactivate(processor.stop_processing());
-        result
+        };
+        Ok((
+            Stream {
+                processor,
+                keyed: self.1 == DUCK,
+                ports_in: AudioPorts::with_capacity(4, 2),
+                ports_out: AudioPorts::with_capacity(2, 1),
+                input: [[0.; BLOCK]; 2],
+                key: [[0.; BLOCK]; 2],
+                output: [[0.; BLOCK]; 2],
+            },
+            timing,
+        ))
+    }
+    pub fn finish(&mut self, stream: Stream) {
+        self.0.deactivate(stream.processor.stop_processing());
+    }
+}
+
+// All buffers and channel descriptors are allocated before the first audio block.
+pub struct Stream {
+    processor: StartedPluginAudioProcessor<Host>,
+    keyed: bool,
+    ports_in: AudioPorts,
+    ports_out: AudioPorts,
+    input: [[f32; BLOCK]; 2],
+    key: [[f32; BLOCK]; 2],
+    output: [[f32; BLOCK]; 2],
+}
+impl Stream {
+    pub fn run(
+        &mut self,
+        chunk: &mut [crate::audio::Frame],
+        offset: usize,
+        side: Option<&[crate::audio::Frame]>,
+    ) -> std::result::Result<(), &'static str> {
+        let Self {
+            processor,
+            ports_in,
+            ports_out,
+            input,
+            key,
+            output,
+            ..
+        } = self;
+        let keyed = self.keyed;
+        let n = chunk.len();
+        for (i, frame) in chunk.iter().enumerate() {
+            input[0][i] = frame[0];
+            input[1][i] = frame[1];
+        }
+        output.fill([0.; BLOCK]);
+        if keyed {
+            for i in 0..n {
+                let [l, r] = side
+                    .and_then(|x| x.get(offset + i))
+                    .copied()
+                    .unwrap_or_default();
+                key[0][i] = l;
+                key[1][i] = r;
+            }
+        }
+        let buffers = ports_in.with_input_buffers(
+            [input, key]
+                .into_iter()
+                .take(if keyed { 2 } else { 1 })
+                .map(|port| AudioPortBuffer {
+                    latency: 0,
+                    channels: AudioPortBufferType::f32_input_only(
+                        port.iter_mut().map(|x| InputChannel::variable(&mut x[..n])),
+                    ),
+                }),
+        );
+        let mut out = ports_out.with_output_buffers([AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_output_only(output.iter_mut().map(|x| &mut x[..n])),
+        }]);
+        processor
+            .process(
+                &buffers,
+                &mut out,
+                &InputEvents::empty(),
+                &mut OutputEvents::void(),
+                Some((offset) as u64),
+                None,
+            )
+            .map_err(|_| "CLAP processing failed")?;
+        for (i, frame) in chunk.iter_mut().enumerate() {
+            *frame = [output[0][i], output[1][i]];
+            if !frame.iter().all(|v| v.is_finite()) {
+                return Err("nonfinite plugin output");
+            }
+        }
+
+        Ok(())
     }
 }
 
