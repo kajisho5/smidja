@@ -7,12 +7,14 @@ mod mix;
 #[cfg(feature = "desktop")]
 mod playback;
 mod project;
+mod record;
 mod take;
 use anyhow::{Result, bail, ensure};
 use project::Project;
 use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
+  smidja record PIPEWIRE_TARGET TAKE_DIR FRAMES
   smidja media-engines
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
@@ -34,6 +36,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] | ["--help"] | ["help"] => println!("{HELP}"),
+        ["record", target, dir, frames] => record::record(target, Path::new(dir), frames.parse()?)?,
         ["media-engines"] => media::list()?,
         ["media-gain", engine, input, out, start, end, gain] => media::edit(
             engine,
