@@ -13,13 +13,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mix {
     version: u8,
     pub nodes: Vec<Node>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: String,
@@ -29,7 +29,7 @@ pub struct Node {
     pub sends: Vec<Send>,
     pub sidechain: Option<String>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Source {
     Track {
@@ -39,7 +39,7 @@ pub enum Source {
     },
     Bus,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
     pub to: String,
@@ -104,6 +104,34 @@ impl Mix {
             path,
             256 * 1024,
         )?)?)
+    }
+    pub fn levels(&self) -> Vec<f32> {
+        self.nodes.iter().map(|n| n.level).collect()
+    }
+    pub fn save_levels(&self, source: &Path, dest: &Path, levels: &[f32]) -> Result<()> {
+        fn parent(path: &Path) -> Result<PathBuf> {
+            Ok(path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .canonicalize()?)
+        }
+        ensure!(
+            parent(source)? == parent(dest)?,
+            "keep mix beside the same projects"
+        );
+        ensure!(
+            serde_json::to_vec(&Self::read(source)?)? == serde_json::to_vec(self)?,
+            "source mix changed"
+        );
+        ensure!(self.nodes.len() == levels.len(), "wrong level count");
+        let mut copy = self.clone();
+        for (node, &gain) in copy.nodes.iter_mut().zip(levels) {
+            level(gain)?;
+            node.level = gain;
+        }
+        copy.plan(dest)?;
+        project::publish(dest, false, |f| Ok(serde_json::to_writer_pretty(f, &copy)?))
     }
     // A fixed summation order makes display reordering inaudible.
     fn plan(&self, path: &Path) -> Result<(Vec<&Node>, Inputs<'_>)> {
@@ -281,4 +309,18 @@ mod tests {
         m.nodes[0].output = Some("missing".into());
         assert!(m.plan(path).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn saving_levels_detects_changed_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mix.json");
+    let out = dir.path().join("alt.json");
+    let original = r#"{"version":1,"nodes":[{"id":"tap","source":{"track":{"project":1,"revision":0,"start":0}},"level":1,"output":"master","sends":[],"sidechain":null}]}"#;
+    std::fs::write(&file, original).unwrap();
+    let mix = Mix::read(&file).unwrap();
+    std::fs::write(&file, original.replace("tap", "other")).unwrap();
+    assert!(mix.save_levels(&file, &out, &[0.5]).is_err());
+    assert!(!out.exists());
 }

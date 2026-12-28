@@ -1,4 +1,5 @@
-//! Native read-only views of one revision. Only audition state changes here.
+//! Native views of the same mix. Edited levels are saved to a separate file.
+mod console;
 use crate::{
     audio::Frame,
     host::RATE,
@@ -6,6 +7,7 @@ use crate::{
     playback::{Cursor, Player},
 };
 use anyhow::{Error, Result};
+use console::{Action, Editor};
 use sdl2::{
     event::Event,
     keyboard::Keycode,
@@ -13,6 +15,7 @@ use sdl2::{
     pixels::{Color, PixelFormatEnum},
     rect::Rect,
 };
+use std::path::Path;
 use std::{sync::Arc, time::Duration};
 use volund::view::{
     at,
@@ -32,11 +35,10 @@ struct Row {
     id: String,
     kind: String,
     route: String,
-    level: f32,
     peaks: Vec<f32>,
 }
 
-fn row(id: &str, kind: String, route: String, level: f32, signal: &[Frame], len: usize) -> Row {
+fn row(id: &str, kind: String, route: String, signal: &[Frame], len: usize) -> Row {
     let mut peaks = vec![0f32; WIDTH];
     for (i, [l, r]) in signal.iter().take(len).enumerate() {
         let x = i * WIDTH / len;
@@ -46,7 +48,6 @@ fn row(id: &str, kind: String, route: String, level: f32, signal: &[Frame], len:
         id: id.to_owned(),
         kind,
         route,
-        level,
         peaks,
     }
 }
@@ -56,7 +57,6 @@ fn rows(mix: &Mix, signals: &[Vec<Frame>]) -> Vec<Row> {
         "Master",
         "Stereo".into(),
         "Monitor".into(),
-        1.,
         &signals[0],
         len,
     )];
@@ -76,7 +76,6 @@ fn rows(mix: &Mix, signals: &[Vec<Frame>]) -> Vec<Row> {
             &n.id,
             kind,
             routes.join("       /       "),
-            n.level,
             signal,
             len,
         ));
@@ -91,6 +90,9 @@ struct Panel {
     top: usize,
     solo: usize,
     playing: bool,
+    levels: Vec<f32>,
+    notice: String,
+    live: bool,
 }
 fn short(s: &str, n: usize) -> String {
     if s.chars().count() > n {
@@ -119,6 +121,14 @@ impl Piece for Panel {
                 to.line(at(x, 58.), at(x + 72., 58.), 2., INK);
             }
         }
+        to.text("Save copy   S", at(570., 38.), NAME, INK, Side::Left);
+        to.text(
+            &short(&self.notice, 27),
+            at(570., 60.),
+            UNIT,
+            SOFT,
+            Side::Left,
+        );
         to.text(
             if self.playing { "Pause" } else { "Play" },
             at(802., 43.),
@@ -129,17 +139,41 @@ impl Piece for Panel {
         to.text("Stop", at(915., 43.), TITLE, SOFT, Side::Left);
         to.line(at(0., 78.), at(W as f32, 78.), 1., HINT);
         to.text("Listen", at(24., 104.), UNIT, SOFT, Side::Left);
-        for i in 0..=8 {
-            let x = (X + i * WIDTH / 8) as f32;
+        if self.view == 1 {
+            to.text("Gain", at(X as f32, 104.), UNIT, SOFT, Side::Left);
+            for (x, label) in [
+                (340., "Mute"),
+                (440., "-12"),
+                (540., "0 dB"),
+                (640., "+7"),
+                (740., "+12"),
+            ] {
+                to.text(label, at(x, 104.), MARKS, SOFT, Side::Left);
+            }
             to.text(
-                &format!("{:.2}s", self.len as f64 / RATE as f64 * i as f64 / 8.),
-                at(x, 104.),
-                MARKS,
+                if self.live {
+                    "Live peak"
+                } else {
+                    "Peak at open"
+                },
+                at(800., 104.),
+                UNIT,
                 SOFT,
-                if i == 8 { Side::Right } else { Side::Left },
+                Side::Left,
             );
-            if self.view == 0 {
-                to.line(at(x, 110.), at(x, (TOP + ROW * VISIBLE) as f32), 1., FAINT);
+        } else {
+            for i in 0..=8 {
+                let x = (X + i * WIDTH / 8) as f32;
+                to.text(
+                    &format!("{:.2}s", self.len as f64 / RATE as f64 * i as f64 / 8.),
+                    at(x, 104.),
+                    MARKS,
+                    SOFT,
+                    if i == 8 { Side::Right } else { Side::Left },
+                );
+                if self.view == 0 {
+                    to.line(at(x, 110.), at(x, (TOP + ROW * VISIBLE) as f32), 1., FAINT);
+                }
             }
         }
         for (i, r) in self.rows.iter().enumerate().skip(self.top).take(VISIBLE) {
@@ -168,34 +202,53 @@ impl Piece for Panel {
                     }
                 }
                 1 => {
-                    let peak = r.peaks.iter().copied().fold(0f32, f32::max);
-                    to.text(
-                        &format!("Level   x {:.3}", r.level),
-                        at(x, y + 42.),
-                        NAME,
-                        INK,
-                        Side::Left,
-                    );
-                    to.line(at(388., y + 38.), at(795., y + 38.), 5., HINT);
-                    to.line(
-                        at(388., y + 38.),
-                        at(388. + 407. * peak.min(1.), y + 38.),
-                        5.,
-                        INK,
-                    );
-                    to.text(
-                        &format!("Peak   {:.1} dBFS", 20. * peak.log10()),
-                        at(824., y + 42.),
-                        NAME,
-                        INK,
-                        Side::Left,
-                    );
+                    if i == 0 {
+                        to.text("Master output", at(x, y + 42.), NAME, SOFT, Side::Left);
+                    } else {
+                        let level = self.levels[i - 1];
+                        let label = if level == 0. {
+                            "Mute".into()
+                        } else {
+                            format!("{:+.1} dB", 20. * level.log10())
+                        };
+                        to.text(&label, at(x, y + 43.), NAME, INK, Side::Left);
+                        let thumb = console::position(level);
+                        let line = y + 38.;
+                        to.line(at(340., line), at(740., line), 3., HINT);
+                        to.line(at(340., line), at(thumb, line), 3., SOFT);
+                        for tick in 0..=16 {
+                            let xx = 340. + 25. * tick as f32;
+                            to.line(
+                                at(xx, line + 9.),
+                                at(xx, line + if tick % 4 == 0 { 16. } else { 12. }),
+                                1.,
+                                if tick == 8 { INK } else { HINT },
+                            );
+                        }
+                        to.line(at(thumb, line - 11.), at(thumb, line + 11.), 9., INK);
+                        to.line(at(thumb, line - 6.), at(thumb, line + 6.), 1., FAINT);
+                    }
+                    to.line(at(800., y + 38.), at(984., y + 38.), 5., HINT);
+                    if !self.live {
+                        let peak = r.peaks.iter().copied().fold(0f32, f32::max);
+                        to.line(
+                            at(800., y + 38.),
+                            at(800. + 184. * peak.sqrt().min(1.), y + 38.),
+                            5.,
+                            INK,
+                        );
+                    }
                 }
                 _ => to.text(&short(&r.route, 85), at(x, y + 43.), NAME, INK, Side::Left),
             }
         }
         to.line(at(0., 572.), at(W as f32, 572.), 1., HINT);
-        to.text("Space   Play / pause       Home   Stop       Arrows   Seek       Tab   View       Click a name to listen",at(24.,601.),UNIT,SOFT,Side::Left);
+        let help = if self.view == 1 {
+            "Drag gain    Double-click for 0 dB    Z Undo    Y Redo    S Save copy    Space Play / pause"
+        } else {
+            "Space Play / pause    Home Stop    Arrows Seek    Tab View    Click name to listen    Waveforms at open"
+        };
+        to.text(help, at(24., 601.), UNIT, SOFT, Side::Left);
         to.text(
             &format!(
                 "{} - {}  /  {}",
@@ -252,7 +305,9 @@ impl Panel {
                         _ => {}
                     }
                 } else if y < TOP + ROW * VISIBLE {
-                    if (X..=X + WIDTH).contains(&x) && (self.view == 0 || y < TOP) {
+                    if (X..=X + WIDTH).contains(&x)
+                        && (self.view == 0 || (y < TOP && self.view == 2))
+                    {
                         c.seek((x - X) * self.len / WIDTH, self.len);
                     } else if x < X && y >= TOP {
                         let i = self.top + (y - TOP) / ROW;
@@ -278,6 +333,7 @@ fn panel(mix: &Mix, player: &Player) -> Panel {
     Panel {
         rows: Arc::new(rows(mix, &player.signals)),
         len: player.signals[0].len(),
+        levels: mix.levels(),
         ..Panel::default()
     }
 }
@@ -303,10 +359,17 @@ pub fn snapshot(mix: &Mix, player: &Player, view: &str, out: &std::path::Path) -
         Ok(())
     })
 }
-pub fn run(mix: &Mix, player: Player) -> Result<()> {
-    display(panel(mix, &player), player)
-}
-fn display(mut panel: Panel, player: Player) -> Result<()> {
+pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> Result<()> {
+    let mut panel = panel(mix, &player);
+    panel.live = session.is_some();
+    if panel.live {
+        player.signals.clear();
+    }
+    let mut editor = Editor::default();
+    let mut saved = panel.levels.clone();
+    let mut warned = false;
+    let mut meters = vec![0f32; panel.rows.len()];
+    let mut peaks = meters.clone();
     let sdl = sdl2::init().map_err(Error::msg)?;
     let mut device = player.open(&sdl)?;
     let video = sdl.video().map_err(Error::msg)?;
@@ -320,35 +383,148 @@ fn display(mut panel: Panel, player: Player) -> Result<()> {
         creator.create_texture_streaming(PixelFormatEnum::ABGR8888, W as u32, H as u32)?;
     let mut pump = sdl.event_pump().map_err(Error::msg)?;
     let mut prev = None;
-    device.resume();
-    loop {
-        for event in pump.poll_iter() {
-            if !panel.handle(event, &mut device.lock().cursor) {
-                return Ok(());
-            }
+    let mut effects = vec![];
+    if let Some((path, plugins)) = session {
+        let (graph, instances) = crate::mix::graph::Graph::prepare(mix, path, plugins)?;
+        if graph.frames != panel.len {
+            graph.finish(instances);
+            anyhow::bail!("live and preview lengths differ");
         }
-        let c = device.lock().cursor;
-        panel.solo = c.solo;
-        panel.playing = c.playing;
-        let state = (panel.view, panel.top, panel.solo, panel.playing);
-        if prev != Some(state) {
-            texture.update(None, &panel.pixels(), W * 4)?;
-            prev = Some(state);
-        }
-        canvas.copy(&texture, None, None).map_err(Error::msg)?;
-        let x = X + (WIDTH * c.frame / panel.len);
-        canvas.set_draw_color(Color::RGB(255, 160, 91));
-        canvas
-            .fill_rect(Rect::new(
-                x as i32,
-                79,
-                2,
-                if panel.view == 0 { 493 } else { 34 },
-            ))
-            .map_err(Error::msg)?;
-        canvas.present();
-        std::thread::sleep(Duration::from_millis(16));
+        device.lock().graph = Some(graph);
+        effects = instances;
     }
+    device.resume();
+    let result = (|| -> Result<()> {
+        loop {
+            for event in pump.poll_iter() {
+                if matches!(
+                    event,
+                    Event::MouseButtonDown { .. }
+                        | Event::KeyDown {
+                            keycode: Some(_),
+                            ..
+                        }
+                ) && !matches!(
+                    event,
+                    Event::KeyDown {
+                        keycode: Some(Keycode::Escape),
+                        ..
+                    }
+                ) {
+                    warned = false;
+                }
+                match editor.handle(&event, &mut panel) {
+                    Action::Level(i) => {
+                        let mut player = device.lock();
+                        let playing = player.cursor.playing;
+                        if let Some(g) = &mut player.graph {
+                            g.set_level(i, panel.levels[i], playing);
+                        }
+                        drop(player);
+                        panel.notice = if panel.levels == saved {
+                            "Saved levels"
+                        } else {
+                            "Unsaved"
+                        }
+                        .into();
+                        prev = None;
+                    }
+                    Action::Save => {
+                        if let Some((path, _)) = session {
+                            panel.notice = match console::save(mix, path, &panel.levels) {
+                                Ok(dest) => {
+                                    saved.clone_from(&panel.levels);
+                                    println!("saved {}", dest.display());
+                                    format!("Saved {}", dest.file_name().unwrap().to_string_lossy())
+                                }
+                                Err(e) => {
+                                    eprintln!("save failed: {e}");
+                                    "Save failed".into()
+                                }
+                            };
+                            prev = None;
+                        }
+                    }
+                    Action::None => {}
+                }
+                let mut player = device.lock();
+                let old = player.cursor.frame;
+                if !panel.handle(event, &mut player.cursor) {
+                    if warned || saved == panel.levels {
+                        return Ok(());
+                    }
+                    player.cursor.playing = false;
+                    drop(player);
+                    warned = true;
+                    panel.notice = "S save / Esc discard".into();
+                    prev = None;
+                    continue;
+                }
+                let pos = player.cursor.frame;
+                if old != pos
+                    && let Some(g) = &mut player.graph
+                {
+                    g.seek(pos).map_err(Error::msg)?;
+                }
+            }
+            let c = {
+                let mut player = device.lock();
+                if let Some(e) = player.fault {
+                    anyhow::bail!("{e}");
+                }
+                if let Some(g) = &mut player.graph {
+                    g.peaks(&mut peaks);
+                }
+                player.cursor
+            };
+            panel.solo = c.solo;
+            panel.playing = c.playing;
+            let state = (panel.view, panel.top, panel.solo, panel.playing);
+            if prev != Some(state) {
+                texture.update(None, &panel.pixels(), W * 4)?;
+                prev = Some(state);
+            }
+            canvas.copy(&texture, None, None).map_err(Error::msg)?;
+            for (m, &peak) in meters.iter_mut().zip(&peaks) {
+                *m = peak.max(*m * 0.91);
+            }
+            if panel.view == 1 && panel.live {
+                for (i, &v) in meters.iter().skip(panel.top).take(VISIBLE).enumerate() {
+                    let width = (v.sqrt().min(1.) * 184.) as u32;
+                    if width > 0 {
+                        canvas.set_draw_color(if v > 1. {
+                            Color::RGB(240, 98, 68)
+                        } else {
+                            Color::RGB(152, 223, 194)
+                        });
+                        canvas
+                            .fill_rect(Rect::new(800, (TOP + ROW * i + 36) as i32, width, 5))
+                            .map_err(Error::msg)?;
+                    }
+                }
+            }
+            let x = X + (WIDTH * c.frame / panel.len);
+            if panel.view != 1 {
+                canvas.set_draw_color(Color::RGB(255, 160, 91));
+                canvas
+                    .fill_rect(Rect::new(
+                        x as i32,
+                        79,
+                        2,
+                        if panel.view == 0 { 493 } else { 34 },
+                    ))
+                    .map_err(Error::msg)?;
+            }
+            canvas.present();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    })();
+    device.pause();
+    let mut player = device.close_and_get_callback();
+    if let Some(graph) = player.graph.take() {
+        graph.finish(effects);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -370,6 +546,8 @@ mod tests {
         let mix:Mix=serde_json::from_str(r#"{"version":1,"nodes":[{"id":"dry","source":{"track":{"project":1,"revision":0,"start":0}},"level":1,"output":"master","sends":[],"sidechain":null}]}"#).unwrap();
         let player = Player {
             cursor: Cursor::default(),
+            graph: None,
+            fault: None,
             signals: vec![vec![[0.25, -0.25]; 48000], vec![[0.125, -0.125]; 48000]],
         };
         (mix, player)
@@ -399,12 +577,86 @@ mod tests {
         assert_eq!(p.cursor.frame, 0);
         assert_eq!(serde_json::to_vec(&m).unwrap(), saved);
     }
+    fn key(k: Keycode) -> Event {
+        Event::KeyDown {
+            timestamp: 0,
+            window_id: 1,
+            keycode: Some(k),
+            scancode: None,
+            keymod: sdl2::keyboard::Mod::NOMOD,
+            repeat: false,
+        }
+    }
+    #[test]
+    fn one_drag_one_undo_and_redo() {
+        let (m, p) = session();
+        let mut gui = panel(&m, &p);
+        gui.view = 1;
+        let mut editor = Editor::default();
+        editor.handle(&click(440, 230), &mut gui);
+        assert_eq!(gui.levels, [0.25]);
+        editor.handle(
+            &Event::MouseMotion {
+                timestamp: 0,
+                window_id: 1,
+                which: 0,
+                mousestate: sdl2::mouse::MouseState::from_sdl_state(1),
+                x: 340,
+                y: 231,
+                xrel: -100,
+                yrel: 1,
+            },
+            &mut gui,
+        );
+        assert_eq!(gui.levels, [0.]);
+        editor.handle(&key(Keycode::Z), &mut gui);
+        assert_eq!(gui.levels, [1.]);
+        editor.handle(&key(Keycode::Y), &mut gui);
+        assert_eq!(gui.levels, [0.]);
+        editor.handle(&click(740, 230), &mut gui);
+        assert_eq!(gui.levels, [4.]);
+        editor.handle(&key(Keycode::Z), &mut gui);
+        editor.handle(&click(540, 230), &mut gui);
+        editor.handle(&key(Keycode::Y), &mut gui);
+        assert_eq!(gui.levels, [1.]);
+    }
+
+    #[test]
+    #[ignore = "requires VOLUND and forged fixtures/late"]
+    fn seeking_restores_echo_history_and_fader_is_smooth() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let plugin =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/late/build/SMIDJA Late.clap");
+        let wav = dir.join("in.wav");
+        crate::audio::encode(std::fs::File::create(&wav)?, &vec![[0.25, -0.25]; 1025])?;
+        crate::project::Project::create(&dir.join("echo"), &plugin, &[&wav])?;
+        let path = dir.join("mix.json");
+        Mix::create(&path, &["echo"])?;
+        let mix = Mix::read(&path)?;
+        let plugs = &[plugin.to_str().unwrap()];
+        let reference = mix.render(&path, plugs)?;
+        let (mut graph, owners) = crate::mix::graph::Graph::prepare(&mix, &path, plugs)?;
+        let mut samples = [[0.; 2]; 256];
+        graph.set_level(0, 0., true);
+        graph.run(0, &mut samples).map_err(Error::msg)?;
+        assert_eq!(samples[0][0], 0.25 * 127. / 128.);
+        assert_eq!(samples[127], [0.; 2]);
+        graph.set_level(0, 1., false);
+        for offset in [11937, 137, 0, 12000] {
+            graph.seek(offset).map_err(Error::msg)?;
+            graph.run(offset, &mut samples).map_err(Error::msg)?;
+            assert_eq!(samples, reference.master[offset..offset + 256]);
+        }
+        graph.finish(owners);
+        Ok(())
+    }
     #[test]
     #[ignore = "requires SDL_AUDIODRIVER=dummy and SDL_VIDEODRIVER=dummy"]
     fn virtual_audio_device_advances_and_window_accepts_events() {
         assert_eq!(std::env::var("SDL_AUDIODRIVER").as_deref(), Ok("dummy"));
         assert_eq!(std::env::var("SDL_VIDEODRIVER").as_deref(), Ok("dummy"));
-        let (m, p) = session();
+        let (_, p) = session();
         let sdl = sdl2::init().unwrap();
         let mut device = p.open(&sdl).unwrap();
         device.lock().cursor.toggle(48000);
@@ -415,12 +667,34 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         device.pause();
-        let player = device.close_and_get_callback();
+        drop(device.close_and_get_callback());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("mix.json");
+        let wav = dir.join("in.wav");
+        let plugin = Path::new(&std::env::var("VOLUND_ROOT").unwrap())
+            .join("examples/plain-gain/build/Plain Gain.clap");
+        crate::audio::encode(
+            std::fs::File::create(&wav).unwrap(),
+            &vec![[0.25, -0.25]; 48000],
+        )
+        .unwrap();
+        crate::project::Project::create(&dir.join("dry"), &plugin, &[&wav]).unwrap();
+        Mix::create(&path, &["dry"]).unwrap();
+        let m = Mix::read(&path).unwrap();
+        let plugins = &[plugin.to_str().unwrap()];
+        let player = Player::new(&m, m.render(&path, plugins).unwrap());
         let sender = sdl.event().unwrap().event_sender();
         let controller = std::thread::spawn(move || {
             for e in [
+                click(802, 43),
                 click(604, 150),
                 click(340, 40),
+                click(440, 230),
+                key(Keycode::Escape),
+                click(600, 40),
+                key(Keycode::Z),
+                key(Keycode::S),
                 click(460, 40),
                 click(924, 43),
                 Event::Quit { timestamp: 0 },
@@ -429,7 +703,16 @@ mod tests {
                 sender.push_event(e).unwrap();
             }
         });
-        run(&m, player).unwrap();
+        run(&m, player, Some((&path, plugins))).unwrap();
         controller.join().unwrap();
+        let edited = Mix::read(&dir.join("mix-001.json")).unwrap();
+        assert_eq!(edited.levels(), [0.25]);
+        assert_eq!(
+            edited.render(&path, plugins).unwrap().master[512],
+            [0.0625, -0.0625]
+        );
+        for file in ["mix.json", "mix-002.json"] {
+            assert_eq!(Mix::read(&dir.join(file)).unwrap().levels(), [1.]);
+        }
     }
 }

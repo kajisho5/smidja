@@ -1,4 +1,4 @@
-//! The callback only reads prepared PCM. No plug-in, disk, allocation or UI work here.
+//! Playback of prepared signals or a live graph. No disk or UI calls in the callback.
 use crate::{
     audio::Frame,
     host::{BLOCK, RATE},
@@ -30,6 +30,8 @@ impl Cursor {
 }
 pub struct Player {
     pub cursor: Cursor,
+    pub graph: Option<crate::mix::graph::Graph>,
+    pub fault: Option<&'static str>,
     pub signals: Vec<Vec<Frame>>,
 }
 impl Player {
@@ -40,6 +42,8 @@ impl Player {
         }
         Self {
             cursor: Cursor::default(),
+            graph: None,
+            fault: None,
             signals,
         }
     }
@@ -68,13 +72,36 @@ impl AudioCallback for Player {
         if !c.playing {
             return;
         }
-        let len = self.signals[0].len();
+        let len = self
+            .graph
+            .as_ref()
+            .map_or_else(|| self.signals[0].len(), |g| g.frames);
         let frames = (output.len() / 2).min(len - c.frame);
-        let source = &self.signals[c.solo];
-        if c.frame < source.len() {
-            let end = (c.frame + frames).min(source.len());
-            for (out, &v) in output.iter_mut().zip(source[c.frame..end].iter().flatten()) {
-                *out = v.clamp(-1., 1.);
+        if let Some(graph) = &mut self.graph {
+            for (i, chunk) in output[..2 * frames]
+                .as_chunks_mut::<2>()
+                .0
+                .chunks_mut(BLOCK)
+                .enumerate()
+            {
+                if let Err(err) = graph.run(c.frame + i * BLOCK, chunk) {
+                    self.fault = Some(err);
+                    c.playing = false;
+                    output.fill(0.);
+                    return;
+                }
+                graph.listen(c.solo, chunk);
+            }
+            for v in output.iter_mut() {
+                *v = v.clamp(-1., 1.);
+            }
+        } else {
+            let source = &self.signals[c.solo];
+            if c.frame < source.len() {
+                let end = (c.frame + frames).min(source.len());
+                for (out, &v) in output.iter_mut().zip(source[c.frame..end].iter().flatten()) {
+                    *out = v.clamp(-1., 1.);
+                }
             }
         }
         c.frame += frames;
@@ -91,6 +118,8 @@ mod tests {
     fn transport_boundaries_and_solo() {
         let mut player = Player {
             cursor: Cursor::default(),
+            graph: None,
+            fault: None,
             signals: vec![vec![[0.2, -0.2], [2., -2.], [0.5, 0.7]], vec![[0.3, 0.3]]],
         };
         let mut out = [1.; 4];

@@ -613,3 +613,34 @@ fn calibration_pulse_is_unique_and_low_level() {
     assert_eq!(pulse[24_000..24_002], [0.125; 2]);
     assert_eq!(pulse.iter().filter(|&&v| v != 0.).count(), 2);
 }
+
+#[test]
+fn level_copy_preserves_routes_and_source_and_never_overwrites() {
+    let l = Lab::new();
+    let m = serde_json::json!({"version":1,"nodes":[
+        {"id":"wet","source":{"track":{"project":42,"revision":3,"start":737}},"level":1.0,"output":"master","sends":[{"to":"bus","level":0.5}],"sidechain":null},
+        {"id":"bus","source":"bus","level":1.0,"output":"master","sends":[],"sidechain":null}]});
+    fs::write(l.file("mix.json"), m.to_string()).unwrap();
+    let args = ["mix-level", "mix.json", "changed.json", "bus", "0.25"];
+    l.run(&args, true);
+    l.run(&args, false);
+    assert_eq!(
+        fs::read(l.file("mix.json")).unwrap(),
+        m.to_string().as_bytes()
+    );
+    let mut want = m;
+    want["nodes"][1]["level"] = 0.25.into();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(l.file("changed.json")).unwrap()).unwrap(),
+        want
+    );
+    for (id, level) in [
+        ("wet", "-1"),
+        ("bus", "4.1"),
+        ("other", "0"),
+        ("wet", "nan"),
+    ] {
+        l.run(&["mix-level", "mix.json", "bad.json", id, level], false);
+    }
+    assert!(!l.file("bad.json").exists());
+}

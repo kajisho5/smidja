@@ -25,6 +25,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja mix-new MIX.json TRACK [TRACK ...]
+  smidja mix-level MIX.json COPY.json NODE AMPLITUDE
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
   smidja live-mix MIX.json OUT.wav|- TRUSTED.clap [...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
@@ -100,7 +101,19 @@ fn main() -> Result<()> {
             let path = Path::new(path);
             let m = mix::Mix::read(path)?;
             let result = m.render(path, plugins)?;
-            desktop::run(&m, playback::Player::new(&m, result))?;
+            desktop::run(&m, playback::Player::new(&m, result), Some((path, plugins)))?;
+        }
+        ["mix-level", path, dest, node, value] => {
+            let path = Path::new(path);
+            let m = mix::Mix::read(path)?;
+            let mut levels = m.levels();
+            let i = m
+                .nodes
+                .iter()
+                .position(|n| n.id == *node)
+                .ok_or_else(|| anyhow::anyhow!("unknown node"))?;
+            levels[i] = value.parse()?;
+            m.save_levels(path, Path::new(dest), &levels)?;
         }
         ["mix-new", path, names @ ..] => mix::Mix::create(Path::new(path), names)?,
         ["mix", path, out, plugins @ ..] => {

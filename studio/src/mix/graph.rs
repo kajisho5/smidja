@@ -25,11 +25,17 @@ struct Stage {
     inputs: Edges,
     end: usize,
     level: f32,
+    target: f32,
+    ramp: usize,
+    peak: f32,
     signal: Block,
 }
 pub struct Graph {
     stages: Vec<Stage>,
     master: Edges,
+    // Display order and processing order are independent.
+    display: Vec<usize>,
+    master_peak: f32,
     pub frames: usize,
 }
 
@@ -96,6 +102,8 @@ impl Graph {
         let mut graph = Self {
             stages: Vec::with_capacity(order.len()),
             master: vec![],
+            display: vec![],
+            master_peak: 0.,
             frames: 0,
         };
         let build = (|| -> Result<()> {
@@ -107,6 +115,9 @@ impl Graph {
                     inputs: vec![],
                     end: 0,
                     level: n.level,
+                    target: n.level,
+                    ramp: 0,
+                    peak: 0.,
                     signal: [[0.; 2]; BLOCK],
                 };
                 match n.source {
@@ -167,6 +178,7 @@ impl Graph {
                     track.prime().map_err(anyhow::Error::msg)?;
                 }
             }
+            graph.display = mix.nodes.iter().map(|n| ids[n.id.as_str()]).collect();
             for &(name, gain) in &inputs["master"] {
                 let idx = ids[name];
                 graph.master.push((idx, gain));
@@ -191,15 +203,69 @@ impl Graph {
             } else {
                 sum(&stage.inputs, prior, offset, buf)?;
             }
-            for v in buf.iter_mut().flatten() {
-                *v *= stage.level;
-                if !v.is_finite() {
-                    return Err("gain overflow");
+            for frame in buf {
+                if stage.ramp != 0 {
+                    stage.level += (stage.target - stage.level) / stage.ramp as f32;
+                    stage.ramp -= 1;
+                    if stage.ramp == 0 {
+                        stage.level = stage.target;
+                    }
+                }
+                for v in frame {
+                    *v *= stage.level;
+                    if !v.is_finite() {
+                        return Err("gain overflow");
+                    }
+                    stage.peak = stage.peak.max(v.abs());
                 }
             }
         }
         out.fill([0.; 2]);
-        sum(&self.master, &self.stages, offset, out)
+        sum(&self.master, &self.stages, offset, out)?;
+        for v in out.iter().flatten() {
+            self.master_peak = self.master_peak.max(v.abs());
+        }
+        Ok(())
+    }
+    pub fn listen(&self, row: usize, buf: &mut [Frame]) {
+        if row != 0 {
+            buf.copy_from_slice(&self.stages[self.display[row - 1]].signal[..buf.len()]);
+        }
+    }
+    pub fn peaks(&mut self, out: &mut [f32]) {
+        out[0] = std::mem::take(&mut self.master_peak);
+        for (dst, &i) in out[1..].iter_mut().zip(&self.display) {
+            *dst = std::mem::take(&mut self.stages[i].peak);
+        }
+    }
+    pub fn set_level(&mut self, index: usize, gain: f32, playing: bool) {
+        let s = &mut self.stages[self.display[index]];
+        s.target = gain;
+        s.ramp = if playing { 128 } else { 0 };
+        if !playing {
+            s.level = gain;
+        }
+    }
+    // Run only while the device callback is excluded. Rebuild effect history
+    // from the start, including delay lines, instead of jumping the DSP clock.
+    pub fn seek(&mut self, to: usize) -> ProcessResult {
+        for s in &mut self.stages {
+            s.level = s.target;
+            s.ramp = 0;
+            if let Some(track) = &mut s.track {
+                track.stream.reset();
+                track.prime()?;
+            }
+        }
+        let mut block = [[0.; 2]; BLOCK];
+        for offset in (0..to).step_by(BLOCK) {
+            self.run(offset, &mut block[..BLOCK.min(to - offset)])?;
+        }
+        self.master_peak = 0.;
+        for s in &mut self.stages {
+            s.peak = 0.;
+        }
+        Ok(())
     }
     pub fn finish(self, effects: Vec<Effect>) {
         for (t, mut effect) in self.stages.into_iter().filter_map(|s| s.track).zip(effects) {

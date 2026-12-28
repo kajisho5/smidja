@@ -275,6 +275,10 @@ pub struct Stream {
     output: [[f32; BLOCK]; 2],
 }
 impl Stream {
+    #[cfg(feature = "desktop")]
+    pub fn reset(&mut self) {
+        self.processor.reset();
+    }
     pub fn run(
         &mut self,
         chunk: &mut [crate::audio::Frame],
