@@ -31,20 +31,54 @@ pub struct Node {
     pub sidechain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insert: Option<Insert>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass_original: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<Insert>,
 }
 impl Node {
+    fn source_audio(
+        &self,
+        dir: &Path,
+        p: &Project,
+        revision: usize,
+        binaries: &BTreeMap<String, &Path>,
+    ) -> Result<(Vec<Frame>, Option<host::Effect>)> {
+        if self
+            .insert
+            .as_ref()
+            .map_or(self.bypass_original, |i| i.bypassed)
+        {
+            return Ok((p.dry_input(dir, revision)?, None));
+        }
+        let plugin = binaries
+            .get(
+                self.insert
+                    .as_ref()
+                    .map_or(p.binary_digest(), |i| i.sha256.as_str()),
+            )
+            .with_context(|| format!("supply matching CLAP for {}", self.id))?;
+        let (data, effect) = p.live_input(
+            dir,
+            plugin,
+            revision,
+            self.insert.as_ref(),
+            self.sidechain.is_some(),
+        )?;
+        Ok((data, Some(effect)))
+    }
     pub fn chain(&self) -> Chain {
-        Chain(
-            std::iter::once(self.insert.clone())
+        Chain {
+            bypass_original: self.bypass_original,
+            cells: std::iter::once(self.insert.clone())
                 .chain(self.after.iter().cloned().map(Some))
                 .collect(),
-        )
+        }
     }
     pub fn set_chain(&mut self, c: &Chain) {
-        self.insert = c.0[0].clone();
-        self.after = c.0[1..]
+        self.bypass_original = c.bypass_original;
+        self.insert = c.cells[0].clone();
+        self.after = c.cells[1..]
             .iter()
             .map(|v| v.clone().expect("validated insert"))
             .collect();
@@ -116,6 +150,7 @@ impl Mix {
                 sends: vec![],
                 sidechain: None,
                 insert: None,
+                bypass_original: false,
                 after: vec![],
             });
         }
@@ -197,6 +232,11 @@ impl Mix {
             folder(path, &n.id)?;
             level(n.level)?;
             ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
+            ensure!(
+                !n.bypass_original
+                    || (n.insert.is_none() && matches!(n.source, Source::Track { .. })),
+                "unexpected Original bypass"
+            );
             if n.insert.is_some() || !n.after.is_empty() {
                 ensure!(
                     !matches!(n.source, Source::Bus) || n.insert.is_some(),
@@ -264,7 +304,7 @@ impl Mix {
             let mut signal = match n.source {
                 Source::Bus => {
                     let mut data = sum(&inputs[n.id.as_str()], &stems)?;
-                    for i in n.insert.iter().chain(&n.after) {
+                    for i in n.insert.iter().chain(&n.after).filter(|i| !i.bypassed) {
                         let path = binaries
                             .get(&i.sha256)
                             .with_context(|| format!("supply matching CLAP for {}", n.id))?;
@@ -284,21 +324,15 @@ impl Mix {
                     let dir = folder(path, &n.id)?;
                     let p = track(&dir)?;
                     ensure!(p.id() == project, "project changed: {}", n.id);
-                    let plugin = binaries
-                        .get(
-                            n.insert
-                                .as_ref()
-                                .map_or(p.binary_digest(), |i| i.sha256.as_str()),
-                        )
-                        .with_context(|| format!("supply matching CLAP for {}", n.id))?;
+                    let (mut data, first) = n.source_audio(&dir, &p, revision, &binaries)?;
                     let side = n
                         .sidechain
                         .as_ref()
                         .map(|k| stems[k].get(start..).unwrap_or_default());
-                    let (mut data, mut effect) =
-                        p.live_input(&dir, plugin, revision, n.insert.as_ref(), side.is_some())?;
-                    effect.process_keyed(&mut data, host::BLOCK, side)?;
-                    for insert in &n.after {
+                    if let Some(mut effect) = first {
+                        effect.process_keyed(&mut data, host::BLOCK, side)?;
+                    }
+                    for insert in n.after.iter().filter(|i| !i.bypassed) {
                         let bin = binaries
                             .get(&insert.sha256)
                             .with_context(|| format!("supply matching CLAP for {}", n.id))?;
@@ -369,6 +403,7 @@ mod tests {
                     }],
                     sidechain: None,
                     insert: None,
+                    bypass_original: false,
                     after: vec![],
                 },
                 Node {
@@ -379,6 +414,7 @@ mod tests {
                     sends: vec![],
                     sidechain: None,
                     insert: None,
+                    bypass_original: false,
                     after: vec![],
                 },
             ],

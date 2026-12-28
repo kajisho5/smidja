@@ -28,7 +28,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja mix-new MIX.json TRACK [TRACK ...]
   smidja mix-chain MIX.json COPY.json NODE add TRUSTED.clap [CONTROL VALUE ...]
   smidja mix-chain MIX.json COPY.json NODE set SLOT TRUSTED.clap [CONTROL VALUE ...]
-  smidja mix-chain MIX.json COPY.json NODE move FROM TO | remove SLOT | clear
+  smidja mix-chain MIX.json COPY.json NODE move FROM TO | bypass SLOT on|off | remove SLOT | clear
   smidja mix-insert MIX.json COPY.json NODE TRUSTED.clap|original [CONTROL VALUE ...]
   smidja mix-level MIX.json COPY.json NODE AMPLITUDE
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]

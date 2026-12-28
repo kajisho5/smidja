@@ -12,6 +12,8 @@ use std::{collections::BTreeMap, path::Path};
 pub struct Insert {
     pub product: String,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypassed: bool,
     pub values: BTreeMap<String, f32>,
 }
 
@@ -75,6 +77,7 @@ impl Insert {
             product: product.into(),
             sha256,
             values,
+            bypassed: false,
         })
     }
     pub fn validate(&self, keyed: bool) -> Result<()> {
@@ -115,14 +118,32 @@ impl Insert {
 // explicit inserts, so old mixes still have exactly one processing stage.
 pub const MAX_SLOTS: usize = 8;
 #[derive(Clone, PartialEq)]
-pub struct Chain(pub Vec<Option<Insert>>);
+pub struct Chain {
+    pub cells: Vec<Option<Insert>>,
+    pub bypass_original: bool,
+}
 impl Chain {
+    #[cfg(feature = "desktop")]
+    pub fn bypassed(&self, i: usize) -> bool {
+        self.cells[i]
+            .as_ref()
+            .map_or(self.bypass_original, |v| v.bypassed)
+    }
+    pub fn bypass(&mut self, i: usize, enabled: bool, bus: bool) -> Result<()> {
+        if let Some(insert) = &mut self.cells[i] {
+            insert.bypassed = enabled;
+        } else {
+            ensure!(!bus, "empty bus slot");
+            self.bypass_original = enabled;
+        }
+        Ok(())
+    }
     pub fn validate(&self, keyed: bool) -> Result<()> {
         ensure!(
-            (1..=MAX_SLOTS).contains(&self.0.len()),
+            (1..=MAX_SLOTS).contains(&self.cells.len()),
             "expected 1 to 8 inserts"
         );
-        for (slot, item) in self.0.iter().enumerate() {
+        for (slot, item) in self.cells.iter().enumerate() {
             if let Some(i) = item {
                 i.validate(slot == 0 && keyed)?;
                 ensure!(
@@ -136,35 +157,47 @@ impl Chain {
         Ok(())
     }
     pub fn remove(&mut self, i: usize) {
-        if self.0.len() == 1 {
-            self.0[0] = None;
+        if i == 0 {
+            self.bypass_original = false;
+        }
+        if self.cells.len() == 1 {
+            self.cells[0] = None;
         } else {
-            self.0.remove(i);
+            self.cells.remove(i);
         }
     }
     pub fn move_to(&mut self, src: usize, to: usize) {
-        let item = self.0.remove(src);
-        self.0.insert(to, item);
+        let item = self.cells.remove(src);
+        self.cells.insert(to, item);
     }
     pub fn edit(&mut self, args: &[&str], keyed: bool, bus: bool) -> Result<()> {
         let index = |s: &str| -> Result<usize> {
             let n = s.parse::<usize>()?;
-            ensure!((1..=self.0.len()).contains(&n), "invalid slot");
+            ensure!((1..=self.cells.len()).contains(&n), "invalid slot");
             Ok(n - 1)
         };
         match args {
-            ["clear"] => self.0 = vec![None],
+            ["bypass", slot, mode @ ("on" | "off")] => {
+                self.bypass(index(slot)?, *mode == "on", bus)?
+            }
+            ["clear"] => {
+                self.cells = vec![None];
+                self.bypass_original = false;
+            }
             ["remove", s] => self.remove(index(s)?),
             ["move", s, d] => self.move_to(index(s)?, index(d)?),
-            ["set", "1", "original"] if bus => self.0 = vec![None],
-            ["set", "1", "original"] => self.0[0] = None,
+            ["set", "1", "original"] if bus => self.cells = vec![None],
+            ["set", "1", "original"] => {
+                self.cells[0] = None;
+                self.bypass_original = false;
+            }
             ["add", ..] | ["set", ..] => {
                 let (slot, path, params) = match args {
                     ["add", path, params @ ..] => (
-                        if bus && self.0[0].is_none() {
+                        if bus && self.cells[0].is_none() {
                             0
                         } else {
-                            self.0.len()
+                            self.cells.len()
                         },
                         *path,
                         params,
@@ -175,7 +208,7 @@ impl Chain {
                 ensure!(slot < MAX_SLOTS, "chain full");
                 let path = Path::new(path);
                 let mut new = Insert::from_path(path)?;
-                if let Some(Some(old)) = self.0.get(slot)
+                if let Some(Some(old)) = self.cells.get(slot)
                     && old.sha256 == new.sha256
                 {
                     new = old.clone();
@@ -186,13 +219,16 @@ impl Chain {
                     *new.values.get_mut(*k).context("unknown parameter")? = v.parse()?;
                 }
                 new.open(path, keyed && slot == 0)?;
-                if slot == self.0.len() {
-                    self.0.push(Some(new));
+                if slot == self.cells.len() {
+                    self.cells.push(Some(new));
                 } else {
-                    self.0[slot] = Some(new);
+                    self.cells[slot] = Some(new);
                 }
             }
-            _ => bail!("expected add, set, move, remove or clear"),
+            _ => bail!("expected add, set, move, bypass, remove or clear"),
+        }
+        if self.cells[0].is_some() {
+            self.bypass_original = false;
         }
         self.validate(keyed)
     }

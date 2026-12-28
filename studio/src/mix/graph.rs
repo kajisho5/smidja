@@ -14,6 +14,7 @@ type Edges = Vec<(usize, f32)>;
 type ProcessResult = std::result::Result<(), &'static str>;
 
 struct Unit {
+    slot: usize,
     stream: Box<Stream>,
     // In the chain's input clock. A processor receives no upstream
     // latency padding and stops exactly at its own tail boundary.
@@ -170,11 +171,13 @@ impl Graph {
                             stage.end = stage.end.max(graph.stages[idx].end);
                             stage.upstream = stage.upstream.max(graph.stages[idx].lag);
                         }
-                        if let Some(i) = &n.insert {
+                        if let Some(i) = &n.insert
+                            && !i.bypassed
+                        {
                             let bin = binaries
                                 .get(&i.sha256)
                                 .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                            chain.push(i.open(bin, false)?);
+                            chain.push((0, i.open(bin, false)?));
                         }
                     }
                     Source::Track {
@@ -185,38 +188,27 @@ impl Graph {
                         let dir = folder(path, &n.id)?;
                         let p = track(&dir)?;
                         ensure!(p.id() == project, "project changed: {}", n.id);
-                        let plugin = binaries
-                            .get(
-                                n.insert
-                                    .as_ref()
-                                    .map_or(p.binary_digest(), |i| i.sha256.as_str()),
-                            )
-                            .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                        let (source, effect) = p.live_input(
-                            &dir,
-                            plugin,
-                            revision,
-                            n.insert.as_ref(),
-                            n.sidechain.is_some(),
-                        )?;
+                        let (source, effect) = n.source_audio(&dir, &p, revision, &binaries)?;
                         input = source;
                         origin = start;
-                        key = n.sidechain.as_ref().map(|id| ids[id.as_str()]);
-                        if let Some(k) = key {
-                            stage.upstream = graph.stages[k].lag;
+                        if let Some(effect) = effect {
+                            key = n.sidechain.as_ref().map(|id| ids[id.as_str()]);
+                            if let Some(k) = key {
+                                stage.upstream = graph.stages[k].lag;
+                            }
+                            chain.push((0, effect));
                         }
-                        chain.push(effect);
                         stage.end = start + input.len();
                     }
                 }
-                for i in &n.after {
+                for (j, i) in n.after.iter().enumerate().filter(|(_, i)| !i.bypassed) {
                     let bin = binaries
                         .get(&i.sha256)
                         .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                    chain.push(i.open(bin, false)?);
+                    chain.push((j + 1, i.open(bin, false)?));
                 }
                 stage.lag = stage.upstream;
-                if !chain.is_empty() {
+                if !chain.is_empty() || !input.is_empty() {
                     stage.track = Some(Track {
                         owner: effects.len(),
                         history: Some(0),
@@ -231,7 +223,7 @@ impl Graph {
                     graph.stages.push(stage);
                     let current = graph.stages.last_mut().unwrap();
                     let t = current.track.as_mut().unwrap();
-                    for mut effect in chain {
+                    for (slot, mut effect) in chain {
                         let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
                         let history = match effect.1 {
                             host::PRODUCT | host::DUCK if timing.latency_frames == 0 => Some(0),
@@ -247,6 +239,7 @@ impl Graph {
                         t.latency += timing.latency_frames;
                         current.end += timing.tail_frames;
                         t.units.push(Unit {
+                            slot,
                             stream: Box::new(stream),
                             begin,
                             end: current.end - origin + t.latency,
@@ -445,8 +438,13 @@ impl Graph {
             .as_mut()
             .context("not a track")?;
         ensure!(index < 6, "unexpected parameter");
-        let unit = track.units.get_mut(slot).context("invalid insert slot")?;
-        let value = effects[track.owner + slot].normalized(index as u32 + 2, text)?;
+        let (active, unit) = track
+            .units
+            .iter_mut()
+            .enumerate()
+            .find(|(_, u)| u.slot == slot)
+            .context("inactive insert")?;
+        let value = effects[track.owner + active].normalized(index as u32 + 2, text)?;
         unit.stream.set(index, value);
         self.edited = true;
         Ok(())

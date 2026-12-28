@@ -432,6 +432,9 @@ impl Project {
     pub fn binary_digest(&self) -> &str {
         &self.plugin_sha256
     }
+    pub fn dry_input(&self, dir: &Path, rev: usize) -> Result<Vec<audio::Frame>> {
+        self.timeline(dir, &self.state(rev)?)
+    }
     pub fn live_input(
         &self,
         dir: &Path,

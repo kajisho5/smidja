@@ -945,3 +945,38 @@ fn bus_chain_preserves_direct_send_nested_returns_and_key() {
     let restored: Value = serde_json::from_slice(&fs::read(l.file("back.json")).unwrap()).unwrap();
     assert_eq!(restored, m);
 }
+
+#[test]
+#[ignore = "requires late, EQ and compressor"]
+fn bypass_skips_plugin_latency_and_keeps_slot_settings() {
+    let l = Lab::new();
+    let late = &fixture("late", "Late");
+    let eq = &instrument("eq", "EQ");
+    let comp = &instrument("compressor", "Compressor");
+    l.run(&["new", "dry", late, "b.wav"], true);
+    l.run(&["mix-new", "m.json", "dry"], true);
+    let edit = |src: &str, dst: &str, args: &[&str]| {
+        let mut cmd = vec!["mix-chain", src, dst, "dry"];
+        cmd.extend_from_slice(args);
+        l.run(&cmd, true);
+    };
+    edit("m.json", "d.json", &["bypass", "1", "on"]);
+    l.run(&["mix", "d.json", "dry.wav"], true);
+    assert_eq!(samples(l.file("dry.wav")).len(), 2050);
+    edit("d.json", "e.json", &["add", eq, "high", "5"]);
+    edit("e.json", "c.json", &["add", comp, "threshold", "-32"]);
+    edit("c.json", "f.json", &["bypass", "2", "on"]);
+    edit("f.json", "g.json", &["move", "2", "3"]);
+    l.run(&["mix", "g.json", "noeq.wav", comp], true);
+    edit("g.json", "h.json", &["bypass", "3", "off"]);
+    edit("h.json", "i.json", &["move", "3", "2"]);
+    assert_eq!(
+        fs::read(l.file("c.json")).unwrap(),
+        fs::read(l.file("i.json")).unwrap()
+    );
+    #[cfg(feature = "desktop")]
+    {
+        l.run(&["live-mix", "g.json", "live.wav", comp], true);
+        assert_eq!(samples(l.file("noeq.wav")), samples(l.file("live.wav")));
+    }
+}

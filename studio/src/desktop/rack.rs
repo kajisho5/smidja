@@ -117,7 +117,7 @@ impl Rack {
             .checked_sub(1)
             .context("invalid slot")?;
         anyhow::ensure!(
-            self.slot < self.slots[self.selected].0.len(),
+            self.slot < self.slots[self.selected].cells.len(),
             "invalid slot"
         );
         self.top = pos.saturating_sub(6);
@@ -146,12 +146,12 @@ impl Rack {
                 if self.selected == i { INK } else { SOFT },
                 Side::Left,
             );
-            let kind = self.slots[i].0[0]
+            let kind = self.slots[i].cells[0]
                 .as_ref()
                 .map_or("Original", |s| label(&s.product));
-            let count = self.slots[i].0.len();
+            let count = self.slots[i].cells.len();
             let summary = if self.bus[i] {
-                if self.slots[i].0[0].is_none() {
+                if self.slots[i].cells[0].is_none() {
                     "Bus   /   Empty".into()
                 } else {
                     format!("Bus   /   {count} FX")
@@ -164,7 +164,7 @@ impl Rack {
             to.text(&summary, at(24., y + 18.), UNIT, SOFT, Side::Left);
         }
         to.line(at(198., 78.), at(198., 572.), 1., HINT);
-        let chain = &self.slots[self.selected].0;
+        let chain = &self.slots[self.selected].cells;
         let insert = chain[self.slot].as_ref();
         for (i, item) in chain.iter().enumerate() {
             let x = 224. + (i % 4) as f32 * 110.;
@@ -179,8 +179,9 @@ impl Rack {
                 None if self.bus[self.selected] => "Empty",
                 None => "Original",
             };
+            let off = self.slots[self.selected].bypassed(i);
             to.text(
-                &format!("{}  {}", i + 1, name),
+                &format!("{}  {}{}", i + 1, name, if off { " / off" } else { "" }),
                 at(x, y),
                 NAME,
                 if i == self.slot { INK } else { SOFT },
@@ -277,6 +278,16 @@ impl Rack {
                 at(224., 268.),
                 UNIT,
                 SOFT,
+                Side::Left,
+            );
+        }
+        if !self.bus[self.selected] || insert.is_some() {
+            let off = self.slots[self.selected].bypassed(self.slot);
+            to.text(
+                if off { "Bypass   ON" } else { "Bypass   OFF" },
+                at(224., 552.),
+                NAME,
+                if off { INK } else { SOFT },
                 Side::Left,
             );
         }
@@ -410,27 +421,37 @@ impl History {
                         r.slot = 0;
                         r.focus = 0;
                     }
+                } else if (215..346).contains(&x) && (525..571).contains(&y) {
+                    let mut next = r.slots[row].clone();
+                    next.bypass(r.slot, !next.bypassed(r.slot), r.bus[row])?;
+                    self.undo.push(Arc::new((
+                        row,
+                        r.slot,
+                        std::mem::replace(&mut r.slots[row], next),
+                    )));
+                    self.redo.clear();
                 } else if (224..664).contains(&x) && (146..216).contains(&y) {
                     let i = ((x - 224) / 110) as usize
-                        + if r.slots[row].0.len() > 4 && y >= 182 {
+                        + if r.slots[row].cells.len() > 4 && y >= 182 {
                             4
                         } else {
                             0
                         };
-                    if i < r.slots[row].0.len() {
+                    if i < r.slots[row].cells.len() {
                         r.slot = i;
                         r.focus = 0;
                     }
                 } else if (224..857).contains(&x) && y <= 145 {
                     let mut next = r.slots[row].clone();
                     let mut slot = r.slot;
-                    let mut cells = next.0.len();
+                    let mut cells = next.cells.len();
                     match x {
                         224..=351 => {
+                            next.bypass_original = false;
                             if r.bus[row] {
-                                next.0 = vec![None];
+                                next.cells = vec![None];
                             } else {
-                                next.0[0] = None;
+                                next.cells[0] = None;
                             }
                             slot = 0;
                         }
@@ -440,13 +461,16 @@ impl History {
                             } else {
                                 EQ
                             };
-                            if x >= 551 && !(r.bus[row] && next.0[0].is_none()) {
+                            if x >= 551 && !(r.bus[row] && next.cells[0].is_none()) {
                                 anyhow::ensure!(cells < insert::MAX_SLOTS, "Chain full");
                                 slot = cells;
-                                next.0.push(None);
+                                next.cells.push(None);
                             }
-                            if next.0[slot].as_ref().is_none_or(|v| v.product != product) {
-                                next.0[slot] = Some(
+                            if next.cells[slot]
+                                .as_ref()
+                                .is_none_or(|v| v.product != product)
+                            {
+                                next.cells[slot] = Some(
                                     r.choices
                                         .iter()
                                         .find(|s| s.product == product)
@@ -466,9 +490,12 @@ impl History {
                         }
                         _ => {
                             next.remove(slot);
-                            cells = next.0.len();
+                            cells = next.cells.len();
                             slot = slot.min(cells - 1);
                         }
+                    }
+                    if next.cells[0].is_some() {
+                        next.bypass_original = false;
                     }
                     next.validate(r.side[row].is_some())?;
                     if next != r.slots[row] {
@@ -483,13 +510,13 @@ impl History {
                     r.focus = 0;
                 } else if (LEFT - 10. ..=RIGHT + 10.).contains(&(x as f32))
                     && y >= Y - 21
-                    && let Some(s) = &r.slots[row].0[r.slot]
+                    && let Some(s) = &r.slots[row].cells[r.slot]
                 {
                     let i = ((y - Y + 21) / STEP) as usize;
                     if let Some(k) = insert::controls(&s.product)?.get(i) {
                         r.focus = i;
                         self.drag = Some((row, i, r.slots[row].clone()));
-                        let s = r.slots[row].0[r.slot].as_mut().unwrap();
+                        let s = r.slots[row].cells[r.slot].as_mut().unwrap();
                         let v = if clicks > 1 {
                             k.default
                         } else {
@@ -503,7 +530,7 @@ impl History {
                 let Some((row, i, _)) = self.drag else {
                     return Ok(false);
                 };
-                let s = r.slots[row].0[r.slot].as_mut().unwrap();
+                let s = r.slots[row].cells[r.slot].as_mut().unwrap();
                 let k = &insert::controls(&s.product)?[i];
                 *s.values.get_mut(k.key).unwrap() = value(k, (x as f32 - LEFT) / (RIGHT - LEFT));
             }
@@ -521,7 +548,7 @@ impl History {
                     let (i, slot, old) = Arc::unwrap_or_clone(entry);
                     to.push(Arc::new((
                         i,
-                        r.slot.min(r.slots[i].0.len() - 1),
+                        r.slot.min(r.slots[i].cells.len() - 1),
                         std::mem::replace(&mut r.slots[i], old),
                     )));
                     r.selected = i;
@@ -535,7 +562,7 @@ impl History {
                 keycode: Some(key @ (Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right)),
                 ..
             } => {
-                let Some(s) = &r.slots[row].0[r.slot] else {
+                let Some(s) = &r.slots[row].cells[r.slot] else {
                     return Ok(true);
                 };
                 let knobs = insert::controls(&s.product)?;
@@ -559,7 +586,7 @@ impl History {
                     if new != old {
                         self.undo
                             .push(Arc::new((row, r.slot, r.slots[row].clone())));
-                        let s = r.slots[row].0[r.slot].as_mut().unwrap();
+                        let s = r.slots[row].cells[r.slot].as_mut().unwrap();
                         self.redo.clear();
                         *s.values.get_mut(k.key).unwrap() = new;
                     }
@@ -586,17 +613,21 @@ pub fn sync(
     if old.slots[row] == *next {
         return Ok(());
     }
-    let prior = &old.slots[row].0;
+    let prior = &old.slots[row].cells;
     let slot = p.rack.slot;
-    if prior.len() == next.0.len()
+    if prior.len() == next.cells.len()
         && prior
             .iter()
-            .zip(&next.0)
+            .zip(&next.cells)
             .enumerate()
             .all(|(i, (a, b))| i == slot || a == b)
-        && let (Some(a), Some(b)) = (&prior[slot], &next.0[slot])
+        && let (Some(a), Some(b)) = (&prior[slot], &next.cells[slot])
         && a.sha256 == b.sha256
+        && a.bypassed == b.bypassed
     {
+        if b.bypassed {
+            return Ok(());
+        }
         for (i, k) in insert::controls(&b.product)?.iter().enumerate() {
             if a.values[k.key] != b.values[k.key] {
                 let text = format!("{} {}", b.values[k.key], k.unit);
