@@ -4,6 +4,7 @@ pub mod graph;
 use crate::{
     audio::{self, Frame},
     host,
+    insert::{Chain, Insert},
     project::{self, Project},
 };
 use anyhow::{Context, Result, ensure};
@@ -29,7 +30,25 @@ pub struct Node {
     pub sends: Vec<Send>,
     pub sidechain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub insert: Option<crate::insert::Insert>,
+    pub insert: Option<Insert>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Insert>,
+}
+impl Node {
+    pub fn chain(&self) -> Chain {
+        Chain(
+            std::iter::once(self.insert.clone())
+                .chain(self.after.iter().cloned().map(Some))
+                .collect(),
+        )
+    }
+    pub fn set_chain(&mut self, c: &Chain) {
+        self.insert = c.0[0].clone();
+        self.after = c.0[1..]
+            .iter()
+            .map(|v| v.clone().expect("validated insert"))
+            .collect();
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
@@ -97,6 +116,7 @@ impl Mix {
                 sends: vec![],
                 sidechain: None,
                 insert: None,
+                after: vec![],
             });
         }
         mix.plan(path)?;
@@ -136,16 +156,14 @@ impl Mix {
             "source mix changed"
         );
         copy.plan(dest)?;
-        project::publish(dest, false, |f| Ok(serde_json::to_writer_pretty(f, &copy)?))
+        let data = serde_json::to_vec_pretty(copy)?;
+        ensure!(data.len() <= 256 * 1024, "mix exceeds file limit");
+        project::publish(dest, false, |f| {
+            use std::io::Write;
+            Ok(f.write_all(&data)?)
+        })
     }
-    pub fn swap(
-        &self,
-        source: &Path,
-        dest: &Path,
-        id: &str,
-        plugin: &str,
-        params: &[&str],
-    ) -> Result<()> {
+    pub fn edit_chain(&self, source: &Path, dest: &Path, id: &str, args: &[&str]) -> Result<()> {
         let mut copy = self.clone();
         let n = copy
             .nodes
@@ -164,25 +182,9 @@ impl Mix {
             song.id() == project && revision <= song.head(),
             "wrong track or revision"
         );
-        if plugin == "original" {
-            ensure!(params.is_empty(), "original uses saved controls");
-            n.insert = None;
-        } else {
-            let path = Path::new(plugin);
-            let mut new = crate::insert::Insert::from_path(path)?;
-            if let Some(old) = &n.insert
-                && old.sha256 == new.sha256
-            {
-                new = old.clone();
-            }
-            let (pairs, rest) = params.as_chunks::<2>();
-            ensure!(rest.is_empty(), "expected control and value pairs");
-            for [k, v] in pairs {
-                *new.values.get_mut(*k).context("unknown parameter")? = v.parse()?;
-            }
-            new.open(path, n.sidechain.is_some())?;
-            n.insert = Some(new);
-        }
+        let mut chain = n.chain();
+        chain.edit(args, n.sidechain.is_some())?;
+        n.set_chain(&chain);
         self.save_copy(source, dest, &copy)
     }
     // A fixed summation order makes display reordering inaudible.
@@ -197,12 +199,12 @@ impl Mix {
             folder(path, &n.id)?;
             level(n.level)?;
             ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
-            if let Some(i) = &n.insert {
+            if n.insert.is_some() || !n.after.is_empty() {
                 ensure!(
                     matches!(n.source, Source::Track { .. }),
                     "bus insert unsupported"
                 );
-                i.validate(n.sidechain.is_some())?;
+                n.chain().validate(n.sidechain.is_some())?;
             }
             match n.source {
                 Source::Bus => {
@@ -285,6 +287,12 @@ impl Mix {
                     let (mut data, mut effect) =
                         p.live_input(&dir, plugin, revision, n.insert.as_ref(), side.is_some())?;
                     effect.process_keyed(&mut data, host::BLOCK, side)?;
+                    for insert in &n.after {
+                        let bin = binaries
+                            .get(&insert.sha256)
+                            .with_context(|| format!("supply matching CLAP for {}", n.id))?;
+                        insert.open(bin, false)?.process(&mut data, host::BLOCK)?;
+                    }
                     ensure!(
                         start + data.len() <= audio::MAX_FRAMES + audio::MAX_TAIL,
                         "mix too long"
@@ -350,6 +358,7 @@ mod tests {
                     }],
                     sidechain: None,
                     insert: None,
+                    after: vec![],
                 },
                 Node {
                     id: "aux".into(),
@@ -359,6 +368,7 @@ mod tests {
                     sends: vec![],
                     sidechain: None,
                     insert: None,
+                    after: vec![],
                 },
             ],
         };

@@ -26,6 +26,9 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja mix-new MIX.json TRACK [TRACK ...]
+  smidja mix-chain MIX.json COPY.json TRACK add TRUSTED.clap [CONTROL VALUE ...]
+  smidja mix-chain MIX.json COPY.json TRACK set SLOT TRUSTED.clap [CONTROL VALUE ...]
+  smidja mix-chain MIX.json COPY.json TRACK move FROM TO | remove SLOT | clear
   smidja mix-insert MIX.json COPY.json TRACK TRUSTED.clap|original [CONTROL VALUE ...]
   smidja mix-level MIX.json COPY.json NODE AMPLITUDE
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
@@ -33,7 +36,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja live-mix MIX.json OUT.wav|- TRUSTED.clap [...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio MIX.json TRUSTED.clap [...]  (build with --features desktop)
-  smidja snapshot MIX.json Timeline|Console|Wire|FX[:TRACK] OUT.png TRUSTED.clap [...]  (desktop)
+  smidja snapshot MIX.json Timeline|Console|Wire|FX[:TRACK[:SLOT]] OUT.png TRUSTED.clap [...]  (desktop)
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
@@ -110,9 +113,15 @@ fn main() -> Result<()> {
             let result = m.render(path, plugins)?;
             desktop::run(&m, playback::Player::new(&m, result), Some((path, plugins)))?;
         }
+        ["mix-chain", source, dest, id, args @ ..] => {
+            let path = Path::new(source);
+            mix::Mix::read(path)?.edit_chain(path, Path::new(dest), id, args)?;
+        }
         ["mix-insert", source, dest, id, plugin, params @ ..] => {
             let path = Path::new(source);
-            mix::Mix::read(path)?.swap(path, Path::new(dest), id, plugin, params)?;
+            let mut edit = vec!["set", "1", *plugin];
+            edit.extend_from_slice(params);
+            mix::Mix::read(path)?.edit_chain(path, Path::new(dest), id, &edit)?;
         }
         ["mix-level", path, dest, node, value] => {
             let path = Path::new(path);

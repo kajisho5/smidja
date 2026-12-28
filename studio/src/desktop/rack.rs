@@ -2,7 +2,7 @@
 use super::{Panel, short};
 use crate::{
     host::{COMP, EQ, Effect},
-    insert::{self, Control, Insert},
+    insert::{self, Chain, Control, Insert},
     mix::{Mix, Source, graph::Graph},
     playback::Player,
 };
@@ -13,13 +13,14 @@ use volund::{
     dsp::{Compressor, Filter},
     view::{
         at,
-        sheet::{FAINT, HINT, INK, MARKS, NAME, SOFT, Sheet, Side, TITLE, UNIT},
+        sheet::{FAINT, HINT, INK, MARKS, NAME, SOFT, Sheet, Side, UNIT},
     },
 };
 
 #[derive(Default, Clone)]
 pub struct Rack {
-    pub slots: Vec<Option<Insert>>,
+    pub slots: Vec<Chain>,
+    slot: usize,
     tracks: Vec<usize>,
     selected: usize,
     top: usize,
@@ -29,9 +30,9 @@ pub struct Rack {
 }
 #[derive(Default, Clone)]
 pub struct History {
-    drag: Option<(usize, usize, Option<Insert>)>,
-    undo: Vec<Arc<(usize, Option<Insert>)>>,
-    redo: Vec<Arc<(usize, Option<Insert>)>>,
+    drag: Option<(usize, usize, Chain)>,
+    undo: Vec<Arc<(usize, usize, Chain)>>,
+    redo: Vec<Arc<(usize, usize, Chain)>>,
 }
 const LEFT: f32 = 691.;
 const RIGHT: f32 = 981.;
@@ -86,7 +87,7 @@ impl Rack {
             .find(|&i| m.nodes[i].insert.is_some())
             .unwrap_or(tracks[0]);
         Self {
-            slots: m.nodes.iter().map(|n| n.insert.clone()).collect(),
+            slots: m.nodes.iter().map(|n| n.chain()).collect(),
             selected,
             side: m.nodes.iter().map(|n| n.sidechain.clone()).collect(),
             tracks,
@@ -103,12 +104,21 @@ impl Rack {
         Ok(())
     }
     pub fn select(&mut self, panel: &[super::Row], name: &str) -> Result<()> {
+        let (name, slot) = name.split_once(':').unwrap_or((name, "1"));
         let pos = self
             .tracks
             .iter()
             .position(|&i| panel[i + 1].id == name)
             .context("unknown FX track")?;
         self.selected = self.tracks[pos];
+        self.slot = slot
+            .parse::<usize>()?
+            .checked_sub(1)
+            .context("invalid slot")?;
+        anyhow::ensure!(
+            self.slot < self.slots[self.selected].0.len(),
+            "invalid slot"
+        );
         self.top = pos.saturating_sub(6);
         Ok(())
     }
@@ -116,7 +126,7 @@ impl Rack {
         let mut copy = m.clone();
         for ((n, g), slot) in copy.nodes.iter_mut().zip(levels).zip(&self.slots) {
             n.level = *g;
-            n.insert = slot.clone();
+            n.set_chain(slot);
         }
         copy
     }
@@ -135,13 +145,52 @@ impl Rack {
                 if self.selected == i { INK } else { SOFT },
                 Side::Left,
             );
-            let kind = self.slots[i]
+            let kind = self.slots[i].0[0]
                 .as_ref()
                 .map_or("Original", |s| label(&s.product));
-            to.text(kind, at(24., y + 18.), UNIT, SOFT, Side::Left);
+            let count = self.slots[i].0.len();
+            let summary = if count == 1 {
+                kind.into()
+            } else {
+                format!("{count} inserts")
+            };
+            to.text(&summary, at(24., y + 18.), UNIT, SOFT, Side::Left);
         }
         to.line(at(198., 78.), at(198., 572.), 1., HINT);
-        let insert = self.slots[self.selected].as_ref();
+        let chain = &self.slots[self.selected].0;
+        let insert = chain[self.slot].as_ref();
+        for (i, item) in chain.iter().enumerate() {
+            let x = 224. + (i % 4) as f32 * 110.;
+            let y = if chain.len() <= 4 {
+                188.
+            } else {
+                170. + (i / 4) as f32 * 30.
+            };
+            let name = match item.as_ref().map(|v| v.product.as_str()) {
+                Some(COMP) => "Comp",
+                Some(id) => label(id),
+                None => "Original",
+            };
+            to.text(
+                &format!("{}  {}", i + 1, name),
+                at(x, y),
+                NAME,
+                if i == self.slot { INK } else { SOFT },
+                Side::Left,
+            );
+            if i == self.slot {
+                to.line(at(x, y + 9.), at(x + 86., y + 9.), 2., INK);
+            }
+        }
+        for (name, x) in [
+            ("+ Comp", 551.),
+            ("+ EQ", 637.),
+            ("<", 705.),
+            (">", 747.),
+            ("Remove", 784.),
+        ] {
+            to.text(name, at(x, 116.), NAME, SOFT, Side::Left);
+        }
         let active = insert.map_or("", |v| v.product.as_str());
         for (n, id) in ["", COMP, EQ].iter().enumerate() {
             let x = 224. + n as f32 * 128.;
@@ -163,9 +212,13 @@ impl Rack {
                 to.line(at(x, 130.), at(x + 92., 130.), 2., INK);
             }
         }
-        let source = self.side[self.selected].as_deref().unwrap_or("Main");
+        let source = if self.slot == 0 {
+            self.side[self.selected].as_deref().unwrap_or("Main")
+        } else {
+            "Main"
+        };
         to.text(
-            &format!("Key   /   {}", short(source, 22)),
+            &format!("Key   /   {}", short(source, 9)),
             at(982., 116.),
             UNIT,
             SOFT,
@@ -174,7 +227,7 @@ impl Rack {
         to.line(at(222., 145.), at(982., 145.), 1., HINT);
         if let Some(ins) = insert {
             let controls = insert::controls(&ins.product).unwrap();
-            to.text(label(&ins.product), at(224., 189.), TITLE, INK, Side::Left);
+
             for (i, k) in controls.iter().enumerate() {
                 let v = ins.values[k.key];
                 let y = (Y + i as i32 * STEP) as f32;
@@ -200,7 +253,6 @@ impl Rack {
                 curve(to, ins);
             }
         } else {
-            to.text("Original insert", at(224., 205.), TITLE, INK, Side::Left);
             to.text(
                 "Choose Compressor or EQ above to replace this track's insert.",
                 at(224., 240.),
@@ -308,7 +360,7 @@ impl History {
         if let Some((row, _, before)) = self.drag.take()
             && r.slots[row] != before
         {
-            self.undo.push(Arc::new((row, before)));
+            self.undo.push(Arc::new((row, r.slot, before)));
             self.redo.clear();
         }
     }
@@ -343,36 +395,85 @@ impl History {
                 if (0..198).contains(&x) && (120..519).contains(&y) {
                     if let Some(&i) = r.tracks.get(r.top + ((y - 120) / 57) as usize) {
                         r.selected = i;
+                        r.slot = 0;
                         r.focus = 0;
                     }
-                } else if (224..608).contains(&x) && y <= 145 {
-                    let product = ["", COMP, EQ][((x - 224) / 128) as usize];
-                    if product == r.slots[row].as_ref().map_or("", |s| s.product.as_str()) {
-                        return Ok(true);
+                } else if (224..664).contains(&x) && (146..216).contains(&y) {
+                    let i = ((x - 224) / 110) as usize
+                        + if r.slots[row].0.len() > 4 && y >= 182 {
+                            4
+                        } else {
+                            0
+                        };
+                    if i < r.slots[row].0.len() {
+                        r.slot = i;
+                        r.focus = 0;
                     }
-                    let new = if product.is_empty() {
-                        None
-                    } else {
-                        let choice = r
-                            .choices
-                            .iter()
-                            .find(|s| s.product == product)
-                            .context("Supply the CLAP at open")?;
-                        choice.validate(r.side[row].is_some())?;
-                        Some(choice.clone())
-                    };
-                    self.undo
-                        .push(Arc::new((row, std::mem::replace(&mut r.slots[row], new))));
-                    self.redo.clear();
+                } else if (224..857).contains(&x) && y <= 145 {
+                    let mut next = r.slots[row].clone();
+                    let mut slot = r.slot;
+                    let mut cells = next.0.len();
+                    match x {
+                        224..=351 => {
+                            next.0[0] = None;
+                            slot = 0;
+                        }
+                        352..=687 => {
+                            let product = if x < 480 || (551..637).contains(&x) {
+                                COMP
+                            } else {
+                                EQ
+                            };
+                            if x >= 551 {
+                                anyhow::ensure!(cells < insert::MAX_SLOTS, "Chain full");
+                                slot = cells;
+                                next.0.push(None);
+                            }
+                            if next.0[slot].as_ref().is_none_or(|v| v.product != product) {
+                                next.0[slot] = Some(
+                                    r.choices
+                                        .iter()
+                                        .find(|s| s.product == product)
+                                        .context("Supply the CLAP at open")?
+                                        .clone(),
+                                );
+                            }
+                        }
+                        688..=773 => {
+                            let to = if x < 731 {
+                                slot.saturating_sub(1)
+                            } else {
+                                (slot + 1).min(cells - 1)
+                            };
+                            next.move_to(slot, to);
+                            slot = to;
+                        }
+                        _ => {
+                            next.remove(slot);
+                            cells = next.0.len();
+                            slot = slot.min(cells - 1);
+                        }
+                    }
+                    next.validate(r.side[row].is_some())?;
+                    if next != r.slots[row] {
+                        self.undo.push(Arc::new((
+                            row,
+                            r.slot,
+                            std::mem::replace(&mut r.slots[row], next),
+                        )));
+                        self.redo.clear();
+                    }
+                    r.slot = slot;
                     r.focus = 0;
                 } else if (LEFT - 10. ..=RIGHT + 10.).contains(&(x as f32))
                     && y >= Y - 21
-                    && let Some(s) = &mut r.slots[row]
+                    && let Some(s) = &r.slots[row].0[r.slot]
                 {
                     let i = ((y - Y + 21) / STEP) as usize;
                     if let Some(k) = insert::controls(&s.product)?.get(i) {
                         r.focus = i;
-                        self.drag = Some((row, i, Some(s.clone())));
+                        self.drag = Some((row, i, r.slots[row].clone()));
+                        let s = r.slots[row].0[r.slot].as_mut().unwrap();
                         let v = if clicks > 1 {
                             k.default
                         } else {
@@ -386,7 +487,7 @@ impl History {
                 let Some((row, i, _)) = self.drag else {
                     return Ok(false);
                 };
-                let s = r.slots[row].as_mut().unwrap();
+                let s = r.slots[row].0[r.slot].as_mut().unwrap();
                 let k = &insert::controls(&s.product)?[i];
                 *s.values.get_mut(k.key).unwrap() = value(k, (x as f32 - LEFT) / (RIGHT - LEFT));
             }
@@ -401,9 +502,14 @@ impl History {
                     (&mut self.redo, &mut self.undo)
                 };
                 if let Some(entry) = from.pop() {
-                    let (i, old) = Arc::unwrap_or_clone(entry);
-                    to.push(Arc::new((i, std::mem::replace(&mut r.slots[i], old))));
+                    let (i, slot, old) = Arc::unwrap_or_clone(entry);
+                    to.push(Arc::new((
+                        i,
+                        r.slot.min(r.slots[i].0.len() - 1),
+                        std::mem::replace(&mut r.slots[i], old),
+                    )));
                     r.selected = i;
+                    r.slot = slot;
                     r.focus = 0;
                     let pos = r.tracks.iter().position(|&row| row == i).unwrap();
                     r.top = r.top.clamp(pos.saturating_sub(6), pos);
@@ -413,7 +519,7 @@ impl History {
                 keycode: Some(key @ (Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right)),
                 ..
             } => {
-                let Some(s) = &mut r.slots[row] else {
+                let Some(s) = &r.slots[row].0[r.slot] else {
                     return Ok(true);
                 };
                 let knobs = insert::controls(&s.product)?;
@@ -435,7 +541,9 @@ impl History {
                     let step = if key == Keycode::Left { -delta } else { delta };
                     let new = (((old + step) / delta).round() * delta).clamp(k.min, k.max);
                     if new != old {
-                        self.undo.push(Arc::new((row, Some(s.clone()))));
+                        self.undo
+                            .push(Arc::new((row, r.slot, r.slots[row].clone())));
+                        let s = r.slots[row].0[r.slot].as_mut().unwrap();
                         self.redo.clear();
                         *s.values.get_mut(k.key).unwrap() = new;
                     }
@@ -462,7 +570,15 @@ pub fn sync(
     if old.slots[row] == *next {
         return Ok(());
     }
-    if let (Some(a), Some(b)) = (&old.slots[row], next)
+    let prior = &old.slots[row].0;
+    let slot = p.rack.slot;
+    if prior.len() == next.0.len()
+        && prior
+            .iter()
+            .zip(&next.0)
+            .enumerate()
+            .all(|(i, (a, b))| i == slot || a == b)
+        && let (Some(a), Some(b)) = (&prior[slot], &next.0[slot])
         && a.sha256 == b.sha256
     {
         for (i, k) in insert::controls(&b.product)?.iter().enumerate() {
@@ -471,6 +587,7 @@ pub fn sync(
                 device.lock().graph.as_mut().unwrap().parameter(
                     effects,
                     row,
+                    slot,
                     i,
                     text.trim_end(),
                 )?;

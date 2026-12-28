@@ -13,10 +13,17 @@ type Block = [Frame; BLOCK];
 type Edges = Vec<(usize, f32)>;
 type ProcessResult = std::result::Result<(), &'static str>;
 
+struct Unit {
+    stream: Box<Stream>,
+    // In the chain's input clock. A processor receives no upstream
+    // latency padding and stops exactly at its own tail boundary.
+    begin: usize,
+    end: usize,
+}
 struct Track {
     owner: usize,
     history: Option<usize>,
-    stream: Box<Stream>,
+    units: Vec<Unit>,
     input: Vec<Frame>,
     start: usize,
     latency: usize,
@@ -45,13 +52,26 @@ pub struct Graph {
 }
 
 impl Track {
-    // Feed the fixed delay once, before the device starts requesting samples.
+    fn feed(&mut self, at: usize, chunk: &mut [Frame], side: Option<&[Frame]>) -> ProcessResult {
+        chunk.copy_from_slice(&self.input[at..at + chunk.len()]);
+        for (slot, unit) in self.units.iter_mut().enumerate() {
+            let a = unit.begin.saturating_sub(at).min(chunk.len());
+            let b = unit.end.saturating_sub(at).min(chunk.len());
+            if a < b {
+                unit.stream.run(
+                    &mut chunk[a..b],
+                    at + a - unit.begin,
+                    if slot == 0 { side } else { None },
+                )?;
+            }
+            chunk[b..].fill([0.; 2]);
+        }
+        Ok(())
+    }
     fn prime(&mut self) -> ProcessResult {
         let mut block = [[0.; 2]; BLOCK];
-        for (i, chunk) in self.input[..self.latency].chunks(BLOCK).enumerate() {
-            block[..chunk.len()].copy_from_slice(chunk);
-            self.stream
-                .run(&mut block[..chunk.len()], i * BLOCK, None)?;
+        for at in (0..self.latency).step_by(BLOCK) {
+            self.feed(at, &mut block[..BLOCK.min(self.latency - at)], None)?;
         }
         Ok(())
     }
@@ -69,11 +89,10 @@ impl Track {
         }
         let at = first - self.start + self.latency;
         let chunk = &mut out[first - offset..last - offset];
-        chunk.copy_from_slice(&self.input[at..at + last - first]);
         let side = self
             .key
             .map(|idx| &prior[idx].signal[first - offset..last - offset]);
-        self.stream.run(chunk, at, side)
+        self.feed(at, chunk, side)
     }
 }
 
@@ -151,7 +170,7 @@ impl Graph {
                                     .map_or(p.binary_digest(), |i| i.sha256.as_str()),
                             )
                             .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                        let (mut input, mut effect) = p.live_input(
+                        let (input, effect) = p.live_input(
                             &dir,
                             plugin,
                             revision,
@@ -159,31 +178,53 @@ impl Graph {
                             n.sidechain.is_some(),
                         )?;
                         let key = n.sidechain.as_ref().map(|id| ids[id.as_str()]);
-                        let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
-                        // Only these known processors have a proven finite memory.
-                        // The CLAP tail alone says nothing about detector history.
-                        let history = match effect.1 {
-                            host::PRODUCT | host::DUCK if timing.latency_frames == 0 => Some(0),
-                            host::LATE
-                                if timing.latency_frames == 137 && timing.tail_frames == 12000 =>
-                            {
-                                Some(12137)
-                            }
-                            _ => None,
-                        };
-                        effects.push(effect);
-                        let latency = timing.latency_frames;
-                        stage.end = start + input.len() + timing.tail_frames;
-                        input.resize(input.len() + timing.tail_frames + latency, [0.; 2]);
+                        let mut chain = vec![effect];
+                        for insert in &n.after {
+                            let bin = binaries
+                                .get(&insert.sha256)
+                                .with_context(|| format!("supply matching CLAP for {}", n.id))?;
+                            chain.push(insert.open(bin, false)?);
+                        }
+                        stage.end = start + input.len();
                         stage.track = Some(Track {
-                            owner: effects.len() - 1,
-                            history,
-                            stream: Box::new(stream),
+                            owner: effects.len(),
+                            history: Some(0),
+                            units: vec![],
                             input,
                             start,
-                            latency,
+                            latency: 0,
                             key,
                         });
+                        // Register ownership before any fallible activation. On
+                        // failure finish() deactivates every started processor.
+                        graph.stages.push(stage);
+                        let current = graph.stages.last_mut().unwrap();
+                        let t = current.track.as_mut().unwrap();
+                        for mut effect in chain {
+                            let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
+                            let history = match effect.1 {
+                                host::PRODUCT | host::DUCK if timing.latency_frames == 0 => Some(0),
+                                host::LATE
+                                    if timing.latency_frames == 137
+                                        && timing.tail_frames == 12000 =>
+                                {
+                                    Some(12137)
+                                }
+                                _ => None,
+                            };
+                            t.history = t.history.zip(history).map(|(a, b)| a + b);
+                            let begin = t.latency;
+                            t.latency += timing.latency_frames;
+                            current.end += timing.tail_frames;
+                            t.units.push(Unit {
+                                stream: Box::new(stream),
+                                begin,
+                                end: current.end - start + t.latency,
+                            });
+                            effects.push(effect);
+                        }
+                        t.input.resize(current.end - start + t.latency, [0.; 2]);
+                        stage = graph.stages.pop().unwrap();
                     }
                 }
                 ids.insert(n.id.as_str(), graph.stages.len());
@@ -280,6 +321,7 @@ impl Graph {
         &mut self,
         effects: &mut [Effect],
         row: usize,
+        slot: usize,
         index: usize,
         text: &str,
     ) -> Result<()> {
@@ -288,8 +330,9 @@ impl Graph {
             .as_mut()
             .context("not a track")?;
         ensure!(index < 6, "unexpected parameter");
-        let value = effects[track.owner].normalized(index as u32 + 2, text)?;
-        track.stream.set(index, value);
+        let unit = track.units.get_mut(slot).context("invalid insert slot")?;
+        let value = effects[track.owner + slot].normalized(index as u32 + 2, text)?;
+        unit.stream.set(index, value);
         self.edited = true;
         Ok(())
     }
@@ -339,7 +382,9 @@ impl Graph {
             s.level = s.target;
             s.ramp = 0;
             if let Some(track) = &mut s.track {
-                track.stream.reset()?;
+                for unit in &mut track.units {
+                    unit.stream.reset()?;
+                }
                 track.prime()?;
             }
         }
@@ -371,8 +416,14 @@ impl Graph {
         Ok(())
     }
     pub fn finish(self, effects: Vec<Effect>) {
-        for (t, mut effect) in self.stages.into_iter().filter_map(|s| s.track).zip(effects) {
-            effect.finish(*t.stream);
+        for (u, mut effect) in self
+            .stages
+            .into_iter()
+            .filter_map(|s| s.track)
+            .flat_map(|t| t.units)
+            .zip(effects)
+        {
+            effect.finish(*u.stream);
         }
     }
 }

@@ -800,8 +800,8 @@ mod tests {
             let mut samples = [[0.; 2]; 512];
             g.run(0, &mut samples).map_err(Error::msg)?;
             let before = samples[511][0];
-            g.parameter(&mut owners, 0, i, "-3 dB")?;
-            g.parameter(&mut owners, 0, i, "6 dB")?;
+            g.parameter(&mut owners, 0, 0, i, "-3 dB")?;
+            g.parameter(&mut owners, 0, 0, i, "6 dB")?;
             for j in 1..32 {
                 g.run(j * 512, &mut samples).map_err(Error::msg)?;
             }
@@ -811,7 +811,7 @@ mod tests {
                 samples[511][0]
             );
             // Seek before the device has consumed the last gesture.
-            g.parameter(&mut owners, 0, i, "-6 dB")?;
+            g.parameter(&mut owners, 0, 0, i, "-6 dB")?;
             let key = crate::insert::controls(&m.nodes[0].insert.as_ref().unwrap().product)?[i].key;
             m.nodes[0]
                 .insert
@@ -898,6 +898,13 @@ mod tests {
                 key(Keycode::Z),
                 key(Keycode::Y),
                 key(Keycode::S),
+                click(575, 115),
+                click(755, 200),
+                click(705, 112),
+                key(Keycode::S),
+                click(791, 110),
+                key(Keycode::Z),
+                key(Keycode::S),
                 click(460, 40),
                 click(924, 43),
                 Event::Quit { timestamp: 0 },
@@ -923,6 +930,14 @@ mod tests {
             assert_eq!(insert.product, product);
             assert_ne!(insert.values[key], if key == "mid" { 0. } else { -18. });
             copy.render(&path, plugins).unwrap();
+        }
+        for f in ["mix-005.json", "mix-006.json"] {
+            let copy = Mix::read(&dir.join(f)).unwrap();
+            assert_eq!(
+                copy.nodes[0].insert.as_ref().unwrap().product,
+                crate::host::COMP
+            );
+            assert_eq!(copy.nodes[0].after[0].product, crate::host::EQ);
         }
         for file in ["mix.json", "mix-002.json"] {
             assert_eq!(Mix::read(&dir.join(file)).unwrap().levels(), [1.]);

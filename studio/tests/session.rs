@@ -791,3 +791,83 @@ fn replacement_preserves_key_and_rejects_incompatible_ports() {
     assert_eq!(samples(l.file("keyed.wav"))[2048], 1_000_000. / 8388608.);
     assert_eq!(fs::read(path).unwrap(), m.to_string().as_bytes());
 }
+
+#[test]
+#[ignore = "requires gain, compressor, EQ and delayed fixture"]
+fn serial_chain_reorders_repeated_processors_and_restores_song() {
+    let l = Lab::new();
+    let gain = &gain();
+    let comp = &instrument("compressor", "Compressor");
+    let eq = &instrument("eq", "EQ");
+    let echo = &fixture("late", "Late");
+    l.run(&["new", "voice", gain, "b.wav"], true);
+    l.run(&["mix-new", "mix.json", "voice"], true);
+    let edit = |src: &str, dst: &str, args: &[&str], ok| {
+        let mut c = vec!["mix-chain", src, dst, "voice"];
+        c.extend_from_slice(args);
+        l.run(&c, ok);
+    };
+    edit(
+        "mix.json",
+        "a.json",
+        &["add", comp, "threshold", "-40", "attack", "0.1"],
+        true,
+    );
+    edit("a.json", "b.json", &["add", eq, "mid", "10"], true);
+    edit(
+        "b.json",
+        "c.json",
+        &["set", "3", eq, "frequency", "2100"],
+        true,
+    );
+    edit("c.json", "d.json", &["move", "3", "2"], true);
+    for (mix, wav) in [("c.json", "c.wav"), ("d.json", "d.wav")] {
+        l.run(&["mix", mix, wav, comp, eq, gain], true);
+    }
+    assert_ne!(samples(l.file("c.wav")), samples(l.file("d.wav")));
+    for args in [
+        &["move", "1", "2"][..],
+        &["remove", "0"],
+        &["set", "4", eq],
+        &["set", "2", eq, "q", "0"],
+    ] {
+        edit("d.json", "bad.json", args, false);
+        assert!(!l.file("bad.json").exists());
+    }
+    edit("d.json", "e.json", &["add", echo], true);
+    edit("e.json", "f.json", &["add", echo], true);
+    edit("f.json", "g.json", &["add", eq, "low", "-4"], true);
+    l.run(&["mix", "g.json", "missing.wav", comp, eq, gain], false);
+    l.run(&["mix", "g.json", "ref.wav", comp, eq, gain, echo], true);
+    #[cfg(feature = "desktop")]
+    {
+        l.run(
+            &[
+                "snapshot",
+                "g.json",
+                "FX:voice:6",
+                "rack.png",
+                comp,
+                eq,
+                gain,
+                echo,
+            ],
+            true,
+        );
+        l.run(
+            &["seek-check", "g.json", "26301", comp, eq, gain, echo],
+            true,
+        );
+        l.run(
+            &["live-mix", "g.json", "live.wav", comp, eq, gain, echo],
+            true,
+        );
+        assert_eq!(samples(l.file("ref.wav")), samples(l.file("live.wav")));
+    }
+    edit("g.json", "h.json", &["remove", "6"], true);
+    edit("h.json", "i.json", &["clear"], true);
+    assert_eq!(
+        fs::read(l.file("mix.json")).unwrap(),
+        fs::read(l.file("i.json")).unwrap()
+    );
+}

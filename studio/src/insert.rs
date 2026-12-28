@@ -110,3 +110,81 @@ impl Insert {
         Ok(e)
     }
 }
+
+// The first cell can use the pinned song state. Later cells always contain
+// explicit inserts, so old mixes still have exactly one processing stage.
+pub const MAX_SLOTS: usize = 8;
+#[derive(Clone, PartialEq)]
+pub struct Chain(pub Vec<Option<Insert>>);
+impl Chain {
+    pub fn validate(&self, keyed: bool) -> Result<()> {
+        ensure!(
+            (1..=MAX_SLOTS).contains(&self.0.len()),
+            "expected 1 to 8 inserts"
+        );
+        for (slot, item) in self.0.iter().enumerate() {
+            if let Some(i) = item {
+                i.validate(slot == 0 && keyed)?;
+                ensure!(
+                    !keyed || i.product != host::LATE,
+                    "delayed chain with external key"
+                );
+            } else {
+                ensure!(slot == 0, "Original stays first");
+            }
+        }
+        Ok(())
+    }
+    pub fn remove(&mut self, i: usize) {
+        if self.0.len() == 1 {
+            self.0[0] = None;
+        } else {
+            self.0.remove(i);
+        }
+    }
+    pub fn move_to(&mut self, src: usize, to: usize) {
+        let item = self.0.remove(src);
+        self.0.insert(to, item);
+    }
+    pub fn edit(&mut self, args: &[&str], keyed: bool) -> Result<()> {
+        let index = |s: &str| -> Result<usize> {
+            let n = s.parse::<usize>()?;
+            ensure!((1..=self.0.len()).contains(&n), "invalid slot");
+            Ok(n - 1)
+        };
+        match args {
+            ["clear"] => self.0 = vec![None],
+            ["remove", s] => self.remove(index(s)?),
+            ["move", s, d] => self.move_to(index(s)?, index(d)?),
+            ["set", "1", "original"] => self.0[0] = None,
+            ["add", ..] | ["set", ..] => {
+                let (slot, path, params) = match args {
+                    ["add", path, params @ ..] => (self.0.len(), *path, params),
+                    ["set", s, path, params @ ..] => (index(s)?, *path, params),
+                    _ => bail!("expected a plugin path"),
+                };
+                ensure!(slot < MAX_SLOTS, "chain full");
+                let path = Path::new(path);
+                let mut new = Insert::from_path(path)?;
+                if let Some(Some(old)) = self.0.get(slot)
+                    && old.sha256 == new.sha256
+                {
+                    new = old.clone();
+                }
+                let (pairs, rest) = params.as_chunks::<2>();
+                ensure!(rest.is_empty(), "expected control and value pairs");
+                for [k, v] in pairs {
+                    *new.values.get_mut(*k).context("unknown parameter")? = v.parse()?;
+                }
+                new.open(path, keyed && slot == 0)?;
+                if slot == self.0.len() {
+                    self.0.push(Some(new));
+                } else {
+                    self.0[slot] = Some(new);
+                }
+            }
+            _ => bail!("expected add, set, move, remove or clear"),
+        }
+        self.validate(keyed)
+    }
+}

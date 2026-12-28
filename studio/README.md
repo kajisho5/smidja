@@ -230,7 +230,7 @@ eq="plugins/eq/build/SMIDJA EQ.clap"
 "$s" mix restored.json restored.wav "$gain" "$late"
 ```
 
-1トラック1枠。元のsong.jsonと指定版を保持し、別名保存したミックスに交換先の製品ID、バイナリのSHA-256、単位付き定義に対応する設定値を保存する。読込時に同じバイナリを指定する。同じ機材への変更では指定しない値を保持する。別の製品は既定値から始める。originalで元の版のCLAP状態を再使用する。検出入力の配線がある場合、対応しない交換先を拒否する。
+先頭の1枠を交換する（複数段の操作は18節）。元のsong.jsonと指定版を保持し、別名保存したミックスに交換先の製品ID、バイナリのSHA-256、単位付き定義に対応する設定値を保存する。読込時に同じバイナリを指定する。同じ機材への変更では指定しない値を保持する。別の製品は既定値から始める。originalで元の版のCLAP状態を再使用する。検出入力の配線がある場合、対応しない交換先を拒否する。
 
 - Compressorは左右連動。threshold、ratio、knee、attack、release、makeupを調整できる。SMIDJAは検出入力の配線がない場合に主信号を検出側にも渡す。時間単位はms、音量はdB。
 - EQは120 Hzローシェルフ、可変ベル、8 kHzハイシェルフ。low、mid、highはdB、frequencyはHz、qはベルのQ。余韻は0.5秒確保する。
@@ -256,3 +256,19 @@ eq="plugins/eq/build/SMIDJA EQ.clap"
 desktop構成のCLIで実行する。音声デバイス不要。第2引数は0起点のフレーム番号で、末尾より前を選ぶ。2組の処理系を準備し、先頭からの再生と高速シークについて、処理履歴を作る時間をマイクロ秒で表示する。読み込みと比較は計測外。指定位置から末尾までマスターと全トラック、バスの左右サンプルをビット単位で比較し、差があれば失敗する。長いミックスでは通常再生よりメモリを多く使う。
 
 既知のPlain GainとDuckは固定設定で過去の入力を必要としない。試験用Lateは直前12,137フレームを使う。コンプ、EQ、First Bladeでは必要なトラックの開始位置まで遡る。通常の再生で前方に移動する場合は、操作後の最初のシークを除き、利用できる処理状態を引き継ぐ。機材の余韻の長さから必要な履歴を推定しない。
+
+## 18　トラックの直列チェーン
+
+```sh
+"$s" mix-chain mix.json a.json Dry add "$eq" low -3 mid 4
+"$s" mix-chain a.json b.json Dry add "$comp" threshold -30 ratio 5
+"$s" mix-chain b.json c.json Dry move 3 2
+"$s" mix-chain c.json d.json Dry set 2 "$comp" attack 8
+"$s" mix-chain d.json e.json Dry remove 3
+"$s" mix-chain e.json f.json Dry clear
+"$s" snapshot b.json FX:Dry:3 three.png "$gain" "$late" "$eq" "$comp"
+```
+
+1から8段。先頭は元の曲の保存状態（Original）または交換した機材。mix-insertとOriginalボタンは先頭だけを変更する。addは末尾に追加、moveは移動後の段番号を指定、removeは指定段を削除する。最後の1段を削除するかclearを使うと元の曲の状態に戻る。先頭のOriginal自体は移動できない。各段の値と同一製品の複数挿入を独立して保存する。
+
+FX画面の + Comp、+ EQ で追加し、番号を選択して調整する。CompressorとEQは選択中の段を交換、左右の山括弧で移動、Removeで削除。ZとYはチェーン全体の変更にも対応する。表示と処理の順序は左から右、5段目は次の行。外部検出信号は先頭だけで使う。後段のコンプはその段への入力を検出する。外部検出付きで固定遅延のあるチェーンは未対応のため拒否する。各段の遅延を補正し、余韻は順に後段へ送る。バスへの挿入は未対応。
