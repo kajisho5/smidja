@@ -1023,3 +1023,158 @@ fn automation_follows_slot_and_rejects_invalid_edits() {
         fs::read(l.file("f.json")).unwrap()
     );
 }
+
+#[test]
+fn local_audio_round_trip_and_non_destructive_edits() {
+    let l = Lab::new();
+    l.run(&["session", "mix.json", "b.wav", "a.wav"], true);
+    l.run(&["session", "mix.json", "b.wav"], false);
+    fs::remove_file(l.file("b.wav")).unwrap();
+    l.run(&["mix", "mix.json", "original.wav"], true);
+    l.run(
+        &[
+            "mix-edit",
+            "mix.json",
+            "split.json",
+            "b",
+            "split",
+            "1",
+            "500",
+        ],
+        true,
+    );
+    l.run(&["mix", "split.json", "same.wav"], true);
+    l.run(&["compare", "original.wav", "same.wav"], true);
+    for args in [
+        &["move", "2", "499"][..],
+        &["split", "1", "500"],
+        &["trim", "1", "10", "501"],
+        &["move", "1", "18446744073709551615"],
+        &["pan", "NaN"],
+        &["mute", "maybe"],
+    ] {
+        let mut cmd = vec!["mix-edit", "split.json", "bad.json", "b"];
+        cmd.extend_from_slice(args);
+        l.run(&cmd, false);
+        assert!(!l.file("bad.json").exists());
+    }
+    l.run(
+        &[
+            "mix-edit",
+            "split.json",
+            "move.json",
+            "b",
+            "move",
+            "2",
+            "2000",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "mix-edit",
+            "move.json",
+            "trim.json",
+            "b",
+            "trim",
+            "2",
+            "2500",
+            "2525",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "mix-edit",
+            "trim.json",
+            "repeat.json",
+            "b",
+            "duplicate",
+            "2",
+        ],
+        true,
+    );
+    l.run(
+        &["mix-edit", "repeat.json", "pan.json", "b", "pan", "-1"],
+        true,
+    );
+    l.run(&["mix", "pan.json", "pan.wav"], true);
+    let mut reader = hound::WavReader::open(l.file("pan.wav")).unwrap();
+    assert_eq!(reader.duration(), 2550);
+    for (i, s) in reader.samples::<f32>().enumerate() {
+        assert_eq!(
+            s.unwrap(),
+            if i == 2524 * 2 || i == 2549 * 2 {
+                1_000_000. / 8388608.
+            } else {
+                0.
+            }
+        );
+    }
+    l.run(
+        &["mix-edit", "pan.json", "mono.json", "b", "delete", "3"],
+        true,
+    );
+    l.run(
+        &["mix-edit", "mono.json", "muted.json", "b", "mute", "on"],
+        true,
+    );
+    l.run(&["mix", "muted.json", "silent.wav"], true);
+    let mut silent = hound::WavReader::open(l.file("silent.wav")).unwrap();
+    assert_eq!(silent.duration(), 2525);
+    assert!(silent.samples::<f32>().all(|v| v.unwrap() == 0.));
+    l.run(
+        &["mix-edit", "repeat.json", "reset.json", "b", "reset"],
+        true,
+    );
+    l.run(&["mix", "reset.json", "reset.wav"], true);
+    l.run(&["compare", "original.wav", "reset.wav"], true);
+    #[cfg(feature = "desktop")]
+    l.run(&["seek-check", "pan.json", "2501"], true);
+    let mix: Value = serde_json::from_slice(&fs::read(l.file("mix.json")).unwrap()).unwrap();
+    let sha = mix["nodes"][0]["source"]["audio"]["sha256"]
+        .as_str()
+        .unwrap();
+    fs::copy(l.file("a.wav"), l.file(&format!("asset-{sha}.wav"))).unwrap();
+    l.run(&["mix", "mix.json", "bad.wav"], false);
+    assert!(!l.file("bad.wav").exists());
+}
+#[test]
+fn pinned_project_clip_edits_preserve_original_and_routing() {
+    let l = Lab::new();
+    let gain = &gain();
+    l.run(&["new", "dry", gain, "a.wav", "b.wav"], true);
+    l.run(&["mix-new", "mix.json", "dry"], true);
+    let before = fs::read(l.file("dry/song.json")).unwrap();
+    l.run(
+        &[
+            "mix-edit",
+            "mix.json",
+            "copy.json",
+            "dry",
+            "move",
+            "2",
+            "2000",
+        ],
+        true,
+    );
+    l.run(&["mix", "copy.json", "long.wav", gain], true);
+    let mut result = hound::WavReader::open(l.file("long.wav")).unwrap();
+    // Plain Gain advertises another 100 ms of tail after the last clip.
+    assert_eq!(result.duration(), 3025 + 4800);
+    let nonzero: Vec<_> = result
+        .samples::<f32>()
+        .enumerate()
+        .filter_map(|(i, s)| (s.unwrap() != 0.).then_some(i))
+        .collect();
+    assert_eq!(nonzero, [3024 * 2, 3024 * 2 + 1]);
+    l.run(
+        &["mix-edit", "copy.json", "restored.json", "dry", "reset"],
+        true,
+    );
+    assert_eq!(
+        fs::read(l.file("mix.json")).unwrap(),
+        fs::read(l.file("restored.json")).unwrap()
+    );
+    assert_eq!(fs::read(l.file("dry/song.json")).unwrap(), before);
+}

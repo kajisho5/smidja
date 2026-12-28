@@ -97,3 +97,55 @@ impl Engine for Ffmpeg {
         Ok(())
     }
 }
+
+// Used only for explicit local imports. Do not give a demuxer a filename,
+// playlist, network protocol or a path supplied by the session.
+pub(super) fn import(data: &[u8]) -> Result<Vec<Frame>> {
+    let mut f = tempfile::tempfile()?;
+    f.write_all(data)?;
+    f.rewind()?;
+    let limit = (crate::audio::MAX_FRAMES * 8) as u64;
+    let mut out = run(
+        &[
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-protocol_whitelist",
+            "pipe",
+            "-format_whitelist",
+            "wav,flac,ogg,mp3",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0:a:0",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ],
+        f.into(),
+        limit,
+    )?;
+    let mut buf = vec![];
+    out.read_to_end(&mut buf)?;
+    ensure!(
+        !buf.is_empty() && buf.len().is_multiple_of(8),
+        "empty or invalid audio"
+    );
+    buf.as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| {
+            let p = [
+                f32::from_le_bytes(b[..4].try_into()?),
+                f32::from_le_bytes(b[4..].try_into()?),
+            ];
+            ensure!(p.iter().all(|x| x.is_finite()), "nonfinite audio");
+            Ok(p)
+        })
+        .collect()
+}

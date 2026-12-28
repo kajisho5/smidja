@@ -56,7 +56,7 @@ impl Editor {
                 ..
             } => {
                 self.finish(&p.levels);
-                if (548..=755).contains(&x) && (10..=70).contains(&y) {
+                if (548..=663).contains(&x) && (10..=70).contains(&y) {
                     return Action::Save;
                 }
                 if p.view == 1

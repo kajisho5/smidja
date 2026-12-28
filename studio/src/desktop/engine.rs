@@ -13,7 +13,7 @@ use std::{path::Path, time::Duration};
 #[derive(Default)]
 pub struct Engine {
     pub active: Vec<Effect>,
-    retiring: Vec<Effect>,
+    retiring: Option<Vec<Effect>>,
     pub seek: Option<Seek>,
 }
 
@@ -30,12 +30,12 @@ impl Engine {
     }
 
     pub fn collect(&mut self, device: &mut AudioDevice<Player>) {
-        if self.retiring.is_empty() {
+        if self.retiring.is_none() {
             return;
         }
         let old = device.lock().take_retired(false);
         if let Some(old) = old {
-            old.finish(std::mem::take(&mut self.retiring));
+            old.finish(self.retiring.take().unwrap());
         }
     }
     pub fn replace(
@@ -54,7 +54,7 @@ impl Engine {
         // callback boundary. Never rewind playback to the sampled position.
         for _ in 0..32 {
             self.collect(device);
-            if !self.retiring.is_empty() {
+            if self.retiring.is_some() {
                 std::thread::sleep(Duration::from_millis(1));
                 continue;
             }
@@ -75,7 +75,7 @@ impl Engine {
             p.install(next, pos);
             drop(p);
             self.seek = Some(seek);
-            self.retiring = std::mem::replace(&mut self.active, owners);
+            self.retiring = Some(std::mem::replace(&mut self.active, owners));
             self.collect(device);
             return Ok(len);
         }
@@ -84,7 +84,7 @@ impl Engine {
     }
     pub fn finish(self, p: &mut Player) {
         if let Some(old) = p.take_retired(true) {
-            old.finish(self.retiring);
+            old.finish(self.retiring.unwrap());
         }
         if let Some(graph) = p.graph.take() {
             graph.finish(self.active);

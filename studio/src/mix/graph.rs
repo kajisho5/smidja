@@ -1,5 +1,5 @@
 //! Compile the offline routing plan into allocation-free, topologically ordered blocks.
-use super::{Mix, Source, folder, track};
+use super::{Mix, Source};
 use crate::{
     audio::{self, Frame},
     host::{self, BLOCK, Effect, Stream},
@@ -36,6 +36,7 @@ struct Stage {
     end: usize,
     warm_from: usize,
     trim: crate::automation::Lane,
+    balance: [f32; 2],
     level: f32,
     target: f32,
     ramp: usize,
@@ -153,6 +154,7 @@ impl Graph {
                     warm_from: 0,
                     level: n.level,
                     trim: n.trim.clone(),
+                    balance: n.arrangement.balance(),
                     target: n.level,
                     ramp: 0,
                     peak: 0.,
@@ -182,15 +184,8 @@ impl Graph {
                             chain.push((0, i.at(bin, origin)?));
                         }
                     }
-                    Source::Track {
-                        project,
-                        revision,
-                        start,
-                    } => {
-                        let dir = folder(path, &n.id)?;
-                        let p = track(&dir)?;
-                        ensure!(p.id() == project, "project changed: {}", n.id);
-                        let (source, effect) = n.source_audio(&dir, &p, revision, &binaries)?;
+                    Source::Track { .. } | Source::Audio { .. } => {
+                        let (source, effect, start) = n.material(path, &binaries)?;
                         input = source;
                         origin = start;
                         if let Some(effect) = effect {
@@ -384,8 +379,8 @@ impl Graph {
                 }
                 let gain = stage.level
                     * crate::automation::gain(&stage.trim, tick.saturating_sub(stage.lag) + j);
-                for v in frame {
-                    *v *= gain;
+                for (v, b) in frame.iter_mut().zip(stage.balance) {
+                    *v *= gain * b;
                     if !v.is_finite() {
                         return Err("gain overflow");
                     }
@@ -423,7 +418,9 @@ impl Graph {
         Ok(())
     }
     pub fn listen(&self, row: usize, buf: &mut [Frame]) {
-        if row != 0 {
+        if row > self.display.len() {
+            buf.fill([0.; 2]);
+        } else if row != 0 {
             buf.copy_from_slice(&self.stages[self.display[row - 1]].signal[..buf.len()]);
         }
     }

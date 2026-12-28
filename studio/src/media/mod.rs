@@ -149,3 +149,11 @@ fn render(
     println!("{}", serde_json::to_string(&receipt)?);
     Ok(())
 }
+
+pub fn import(path: &Path) -> Result<Vec<Frame>> {
+    let data = project::read_file(path, project::MAX_WAV)?;
+    if let Ok(pcm) = audio::decode(&data) {
+        return Ok(pcm);
+    }
+    ffmpeg::import(&data).context("need a supported WAV or FFmpeg for conversion")
+}

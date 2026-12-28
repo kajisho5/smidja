@@ -274,7 +274,7 @@ impl Project {
     pub fn head(&self) -> usize {
         self.document.edits.len()
     }
-    fn state(&self, rev: usize) -> Result<State> {
+    pub(crate) fn state(&self, rev: usize) -> Result<State> {
         self.versions()?
             .get(rev)
             .cloned()

@@ -26,6 +26,9 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
+  smidja session NEW.json INPUT.wav [MORE.wav ...]
+  smidja mix-edit MIX.json COPY.json NODE split|move CLIP FRAME | trim CLIP START END
+  smidja mix-edit MIX.json COPY.json NODE duplicate|delete CLIP | reset | mute on|off | pan -1..1
   smidja mix-new MIX.json TRACK [TRACK ...]
   smidja mix-chain MIX.json COPY.json NODE add TRUSTED.clap [CONTROL VALUE ...]
   smidja mix-chain MIX.json COPY.json NODE set SLOT TRUSTED.clap [CONTROL VALUE ...]
@@ -33,12 +36,12 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja mix-insert MIX.json COPY.json NODE TRUSTED.clap|original [CONTROL VALUE ...]
   smidja mix-auto MIX.json COPY.json NODE trim|SLOT.control set FRAME VALUE | remove FRAME | clear
   smidja mix-level MIX.json COPY.json NODE AMPLITUDE
-  smidja mix MIX.json OUT.wav TRUSTED.clap [...]
-  smidja seek-check MIX.json FRAME TRUSTED.clap [...]  (desktop)
-  smidja live-mix MIX.json OUT.wav|- TRUSTED.clap [...]  (desktop)
+  smidja mix MIX.json OUT.wav [TRUSTED.clap ...]
+  smidja seek-check MIX.json FRAME [TRUSTED.clap ...]  (desktop)
+  smidja live-mix MIX.json OUT.wav|- [TRUSTED.clap ...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
-  smidja studio MIX.json TRUSTED.clap [...]  (build with --features desktop)
-  smidja snapshot MIX.json Timeline|Console|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png TRUSTED.clap [...]  (desktop)
+  smidja studio [MIX.json|INPUT.wav|--new [TRUSTED.clap ...]]  (build with --features desktop)
+  smidja snapshot MIX.json Timeline|Console|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png [TRUSTED.clap ...]  (desktop)
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
@@ -51,7 +54,11 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [] | ["--help"] | ["help"] => println!("{HELP}"),
+        #[cfg(feature = "desktop")]
+        [] | ["studio"] => desktop::capture::launch(None, &[])?,
+        #[cfg(not(feature = "desktop"))]
+        [] => println!("{HELP}"),
+        ["--help"] | ["help"] => println!("{HELP}"),
         ["calibration-pulse", out] => record::alignment::pulse(Path::new(out))?,
         ["calibrate", reference, recorded, out] => {
             record::alignment::calibrate(Path::new(reference), Path::new(recorded), Path::new(out))?
@@ -106,15 +113,12 @@ fn main() -> Result<()> {
             let path = Path::new(path);
             let m = mix::Mix::read(path)?;
             let player = playback::Player::new(&m, m.render(path, plugins)?);
-            desktop::snapshot(&m, &player, view, Path::new(out))?;
+            desktop::snapshot(path, &m, &player, view, Path::new(out))?;
         }
         #[cfg(feature = "desktop")]
-        ["studio", path, plugins @ ..] => {
-            let path = Path::new(path);
-            let m = mix::Mix::read(path)?;
-            let result = m.render(path, plugins)?;
-            desktop::run(&m, playback::Player::new(&m, result), Some((path, plugins)))?;
-        }
+        ["studio", "--new", plugins @ ..] => desktop::capture::launch(None, plugins)?,
+        #[cfg(feature = "desktop")]
+        ["studio", file, plugins @ ..] => desktop::capture::launch(Some(file), plugins)?,
         ["mix-auto", source, dest, id, target, args @ ..] => {
             let path = Path::new(source);
             let mut op = vec!["auto", *target];
@@ -142,6 +146,20 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("unknown node"))?;
             levels[i] = value.parse()?;
             m.save_levels(path, Path::new(dest), &levels)?;
+        }
+        ["session", path, files @ ..] => {
+            mix::Mix::from_files(Path::new(path), files)?;
+        }
+        ["mix-edit", source, dest, id, args @ ..] => {
+            let path = Path::new(source);
+            let m = mix::Mix::read(path)?;
+            let mut copy = m.clone();
+            copy.nodes
+                .iter_mut()
+                .find(|n| n.id == *id)
+                .ok_or_else(|| anyhow::anyhow!("unknown node"))?
+                .edit(path, args)?;
+            m.save_copy(path, Path::new(dest), &copy)?;
         }
         ["mix-new", path, names @ ..] => mix::Mix::create(Path::new(path), names)?,
         ["mix", path, out, plugins @ ..] => {

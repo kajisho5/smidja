@@ -1,4 +1,5 @@
 //! Each track pins a sibling project revision. Routing lives outside the editable songs.
+pub mod arrange;
 #[cfg(feature = "desktop")]
 pub mod graph;
 use crate::{
@@ -35,6 +36,8 @@ pub struct Node {
     pub insert: Option<Insert>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bypass_original: bool,
+    #[serde(default, skip_serializing_if = "arrange::Arrangement::unchanged")]
+    pub arrangement: arrange::Arrangement,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<Insert>,
 }
@@ -60,18 +63,13 @@ impl Node {
                     .map_or(p.binary_digest(), |i| i.sha256.as_str()),
             )
             .with_context(|| format!("supply matching CLAP for {}", self.id))?;
-        let (data, mut effect) = p.live_input(
+        let (data, effect) = p.live_input(
             dir,
             plugin,
             revision,
             self.insert.as_ref(),
             self.sidechain.is_some(),
         )?;
-        if let Some(i) = &self.insert
-            && let Source::Track { start, .. } = self.source
-        {
-            effect.automate(i, start)?;
-        }
         Ok((data, Some(effect)))
     }
     pub fn chain(&self) -> Chain {
@@ -100,6 +98,10 @@ pub enum Source {
         project: u64,
         revision: usize,
         start: usize,
+    },
+    Audio {
+        sha256: String,
+        frames: usize,
     },
     Bus,
 }
@@ -160,6 +162,7 @@ impl Mix {
                 sidechain: None,
                 insert: None,
                 bypass_original: false,
+                arrangement: Default::default(),
                 trim: vec![],
                 after: vec![],
             });
@@ -241,11 +244,11 @@ impl Mix {
         for n in &self.nodes {
             folder(path, &n.id)?;
             level(n.level)?;
+            n.arrangement.check(matches!(n.source, Source::Bus))?;
             crate::automation::validate(&n.trim, 0., 4.)?;
             ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
             ensure!(
-                !n.bypass_original
-                    || (n.insert.is_none() && matches!(n.source, Source::Track { .. })),
+                !n.bypass_original || (n.insert.is_none() && !matches!(n.source, Source::Bus)),
                 "unexpected Original bypass"
             );
             if n.insert.is_some() || !n.after.is_empty() {
@@ -260,6 +263,10 @@ impl Mix {
                     ensure!(n.sidechain.is_none(), "bus has no key input");
                     inputs.insert(&n.id, vec![]);
                 }
+                Source::Audio { frames, .. } => ensure!(
+                    (1..=audio::MAX_FRAMES).contains(&frames),
+                    "invalid audio length"
+                ),
                 Source::Track { start, .. } => ensure!(start < audio::MAX_FRAMES, "invalid offset"),
             }
         }
@@ -327,15 +334,8 @@ impl Mix {
                     );
                     data
                 }
-                Source::Track {
-                    project,
-                    revision,
-                    start,
-                } => {
-                    let dir = folder(path, &n.id)?;
-                    let p = track(&dir)?;
-                    ensure!(p.id() == project, "project changed: {}", n.id);
-                    let (mut data, first) = n.source_audio(&dir, &p, revision, &binaries)?;
+                Source::Track { .. } | Source::Audio { .. } => {
+                    let (mut data, first, start) = n.material(path, &binaries)?;
                     let side = n
                         .sidechain
                         .as_ref()
@@ -365,8 +365,8 @@ impl Mix {
                 .context("mix exceeds buffer budget")?;
             for (frame, pair) in signal.iter_mut().enumerate() {
                 let gain = n.level * crate::automation::gain(&n.trim, frame);
-                for v in pair {
-                    *v *= gain;
+                for (v, b) in pair.iter_mut().zip(n.arrangement.balance()) {
+                    *v *= gain * b;
                     ensure!(v.is_finite(), "gain overflow");
                 }
             }
@@ -418,6 +418,7 @@ mod tests {
                     sidechain: None,
                     insert: None,
                     bypass_original: false,
+                    arrangement: Default::default(),
                     trim: vec![],
                     after: vec![],
                 },
@@ -430,6 +431,7 @@ mod tests {
                     sidechain: None,
                     insert: None,
                     bypass_original: false,
+                    arrangement: Default::default(),
                     trim: vec![],
                     after: vec![],
                 },
