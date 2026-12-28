@@ -2,6 +2,7 @@ mod audio;
 mod automation;
 #[cfg(feature = "desktop")]
 mod desktop;
+mod disk;
 mod host;
 mod insert;
 #[cfg(feature = "desktop")]
@@ -24,6 +25,10 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja record-long PIPEWIRE_TARGET NEW_DIR SECONDS
   smidja long-check DIR [PULSE_INTERVAL_FRAMES THRESHOLD [stereo]]
   smidja long-extract DIR OUT.wav START_FRAME END_FRAME
+  smidja disk-extract WAV_OR_TAKE_DIR OUT.wav START_FRAME END_FRAME
+  smidja disk-play WAV_OR_TAKE_DIR [START_FRAME [END_FRAME]]   (desktop)
+  smidja disk WAV_OR_TAKE_DIR [TRUSTED.clap ...]   (desktop)
+  smidja disk-snapshot WAV_OR_TAKE_DIR OUT.png   (desktop)
   smidja record PIPEWIRE_TARGET TAKE_DIR FRAMES
   smidja calibration-pulse OUT.wav
   smidja calibrate REFERENCE.wav RETURN_TAKE PROFILE.json
@@ -33,6 +38,8 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja session NEW.json INPUT.wav|INPUT.mid [MORE ...]
+  smidja midi-inputs  (desktop)
+  smidja midi-edit MIX.json COPY.json NODE pedal|bend TICK CHANNEL VALUE | remove-control INDEX
   smidja midi-new NEW.json NAME
   smidja midi-add MIX.json COPY.json NAME
   smidja midi-import MIX.json COPY.json INPUT.mid
@@ -95,6 +102,22 @@ fn main() -> Result<()> {
                 }),
             )?
         }
+        #[cfg(feature = "desktop")]
+        ["disk", file, plugins @ ..] => desktop::capture::disk(Path::new(file), plugins)?,
+        #[cfg(feature = "desktop")]
+        ["disk-snapshot", file, out] => desktop::stream::snapshot(Path::new(file), Path::new(out))?,
+        #[cfg(feature = "desktop")]
+        ["disk-play", file, args @ ..] if args.len() <= 2 => desktop::stream::play(
+            Path::new(file),
+            args.first().map(|s| s.parse()).transpose()?.unwrap_or(0),
+            args.get(1).map(|s| s.parse()).transpose()?,
+        )?,
+        ["disk-extract", path, out, start, end] => disk::extract(
+            Path::new(path),
+            Path::new(out),
+            start.parse()?,
+            end.parse()?,
+        )?,
         ["long-extract", dir, file, start, end] => record::long::extract(
             Path::new(dir),
             Path::new(file),
@@ -181,6 +204,12 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("unknown node"))?;
             levels[i] = value.parse()?;
             m.save_levels(path, Path::new(dest), &levels)?;
+        }
+        #[cfg(feature = "desktop")]
+        ["midi-inputs"] => {
+            for device in midi::input::devices()? {
+                println!("{}", device.display());
+            }
         }
         ["midi-new", dest, id] => {
             let mut m = mix::Mix::empty();

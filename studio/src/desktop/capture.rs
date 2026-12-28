@@ -95,7 +95,7 @@ pub fn quit(event: &Event) -> bool {
     )
 }
 
-fn new_path() -> Result<PathBuf> {
+pub(super) fn new_path() -> Result<PathBuf> {
     for i in 1..=9999 {
         let dir = std::env::current_dir()?.join(format!("Session-{i:03}"));
         match std::fs::create_dir(&dir) {
@@ -108,6 +108,20 @@ fn new_path() -> Result<PathBuf> {
 }
 fn open_file(file: &str) -> Result<PathBuf> {
     let p = Path::new(file);
+    if p.is_dir() {
+        return Ok(p.to_owned());
+    }
+    if p.file_name().is_some_and(|v| v == "recording.json")
+        && p.with_file_name("part-000001").is_dir()
+    {
+        return Ok(p.canonicalize()?.parent().unwrap().to_owned());
+    }
+    if p.extension().is_some_and(|v| v.eq_ignore_ascii_case("wav"))
+        && p.is_file()
+        && hound::WavReader::open(p).is_ok_and(|r| r.duration() as usize > MAX_FRAMES)
+    {
+        return Ok(p.to_owned());
+    }
     if p.extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("json"))
     {
@@ -155,7 +169,20 @@ pub fn launch(file: Option<&str>, plugins: &[&str]) -> Result<()> {
         }
     }
 }
+pub fn disk(path: &Path, plugins: &[&str]) -> Result<()> {
+    if let Some(path) = stream::run(path)? {
+        start(&path, plugins)?
+    }
+    Ok(())
+}
 fn start(path: &Path, plugins: &[&str]) -> Result<()> {
+    if path.is_dir()
+        || path
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("wav"))
+    {
+        return disk(path, plugins);
+    }
     let m = Mix::read(path)?;
     let result = m.render(path, plugins)?;
     println!("session {}", path.display());

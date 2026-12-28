@@ -436,8 +436,7 @@ impl Mix {
             total <= 4 * (MAX_FRAMES + audio::MAX_TAIL),
             "session exceeds buffer budget"
         );
-        let data = serde_json::to_vec_pretty(self)?;
-        ensure!(data.len() <= 4 * 1024 * 1024, "mix exceeds file limit");
+        let data = self.document()?;
         project::publish(path, false, |f| Ok(f.write_all(&data)?))
     }
 }

@@ -10,6 +10,7 @@ pub struct Audition {
 }
 #[derive(Default)]
 pub struct Monitor {
+    pub keyboard: crate::midi::input::Keyboard,
     pub grid: Grid,
     pub click: bool,
     pub count_in: bool,
@@ -31,6 +32,7 @@ impl Monitor {
     }
     pub fn finish_take(&mut self) {
         self.recording = None;
+        self.keyboard = Default::default();
         self.lead_left = 0;
     }
     pub fn counting(&self) -> bool {
@@ -84,6 +86,7 @@ impl Monitor {
             }
             *at += used;
         }
+        self.keyboard.mix(out);
         if self.click {
             ticks(self.grid, at, &mut out[..2 * n]);
         }

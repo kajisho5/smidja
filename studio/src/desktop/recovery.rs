@@ -75,8 +75,7 @@ impl Recovery {
         true
     }
     pub fn write(&mut self, copy: &Mix) -> Result<()> {
-        let data = serde_json::to_vec_pretty(copy)?;
-        ensure!(data.len() as u64 <= LIMIT, "Recovery mix too large");
+        let data = copy.document()?;
         self.verify()?;
         if self.last.as_ref() == Some(&data) {
             return Ok(());

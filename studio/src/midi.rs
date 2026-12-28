@@ -1,4 +1,6 @@
 //! Editable notes in musical time. All sample buffers are built outside SDL callbacks.
+#[cfg(feature = "desktop")]
+pub mod input;
 mod smf;
 use crate::{
     audio::{Frame, MAX_FRAMES},
@@ -6,6 +8,7 @@ use crate::{
     mix::{Mix, Source, grid::Grid},
 };
 use anyhow::{Context, Result, bail, ensure};
+use midly::MidiMessage as Msg;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
@@ -46,12 +49,66 @@ impl Note {
         self.at.saturating_add(self.len)
     }
 }
+const CONTROL_LIMIT: usize = 32768;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    Pedal(u8),
+    Bend(i16),
+}
+impl Change {
+    fn from_msg(msg: Msg) -> Option<Self> {
+        match msg {
+            Msg::Controller { controller, value } if controller.as_int() == 64 => {
+                Some(Self::Pedal(value.as_int()))
+            }
+            Msg::PitchBend { bend } => Some(Self::Bend(bend.as_int())),
+            _ => None,
+        }
+    }
+    fn message(self) -> Msg {
+        match self {
+            Self::Pedal(x) => Msg::Controller {
+                controller: 64.into(),
+                value: x.into(),
+            },
+            Self::Bend(x) => Msg::PitchBend {
+                bend: midly::PitchBend::from_int(x),
+            },
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Point {
+    pub at: usize,
+    pub channel: u8,
+    pub value: Change,
+}
+#[derive(Default)]
+struct Channel {
+    // Only state changes are needed for lookup, but keep the original CCs on disk.
+    pedal: Vec<(usize, bool)>,
+    bends: Vec<(usize, i16)>,
+}
+impl Channel {
+    fn release(&self, end: usize, limit: usize) -> usize {
+        let i = self.pedal.partition_point(|&(at, _)| at <= end);
+        if i > 0 && self.pedal[i - 1].1 {
+            self.pedal.get(i).map_or(limit, |&(up, _)| up.min(limit))
+        } else {
+            end
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
     pub voice: Voice,
     pub length: usize,
     pub notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<Point>,
 }
 impl Part {
     pub fn empty(g: Grid) -> Self {
@@ -59,6 +116,7 @@ impl Part {
             voice: Voice::Keys,
             length: 4 * bar(g),
             notes: vec![],
+            controls: vec![],
         }
     }
     pub fn validate(&self, g: Grid) -> Result<usize> {
@@ -68,6 +126,24 @@ impl Part {
         );
         let frames = frame(g, self.length);
         ensure!(frames <= MAX_FRAMES, "MIDI exceeds five minutes");
+        ensure!(
+            self.controls.len() <= CONTROL_LIMIT,
+            "MIDI controller limit"
+        );
+        let mut last = 0;
+        for p in &self.controls {
+            ensure!(
+                p.at >= last
+                    && p.at <= self.length
+                    && p.channel < 16
+                    && match p.value {
+                        Change::Pedal(x) => x <= 127,
+                        Change::Bend(x) => (-8192..=8191).contains(&x),
+                    },
+                "Invalid MIDI controller event"
+            );
+            last = p.at;
+        }
         let mut ends = BTreeMap::new();
         let mut total = 0;
         let mut prior = 0;
@@ -125,6 +201,21 @@ impl Part {
                     n.key = k as u8;
                 }
             }
+            [kind @ ("pedal" | "bend"), t, ch, value] => {
+                let at = t.parse()?;
+                let channel = ch.parse()?;
+                let value = if *kind == "pedal" {
+                    Change::Pedal(value.parse()?)
+                } else {
+                    Change::Bend(value.parse()?)
+                };
+                let i = self.controls.partition_point(|p| p.at <= at);
+                self.controls.insert(i, Point { at, channel, value });
+                self.length = self.length.max(at);
+            }
+            ["remove-control", i] => {
+                self.controls.remove(index(i, self.controls.len())?);
+            }
             ["length", v] => self.length = v.parse()?,
             ["delete", i] => {
                 self.notes.remove(index(i, self.notes.len())?);
@@ -154,52 +245,149 @@ impl Part {
     }
     pub fn render(&self, g: Grid) -> Result<Vec<Frame>> {
         let mut audio = vec![[0.; 2]; self.validate(g)?];
-        for n in &self.notes {
-            tone(
-                &mut audio[frame(g, n.at)..frame(g, n.end())],
-                self.voice,
-                n.key,
-                n.velocity,
-            );
+        let mut channels: [Channel; 16] = Default::default();
+        for p in &self.controls {
+            let c = &mut channels[p.channel as usize];
+            match p.value {
+                Change::Pedal(x) => {
+                    let down = x >= 64;
+                    if c.pedal.last().is_some_and(|v| v.1) != down {
+                        c.pedal.push((p.at, down))
+                    }
+                }
+                Change::Bend(x) => {
+                    let at = frame(g, p.at);
+                    if let Some(last) = c.bends.last_mut()
+                        && last.0 == at
+                    {
+                        last.1 = x
+                    } else {
+                        c.bends.push((at, x));
+                    }
+                }
+            }
+        }
+        let mut next = BTreeMap::new();
+        let mut ends = vec![0; self.notes.len()];
+        let mut work = 0;
+        for (n, end) in self.notes.iter().zip(&mut ends).rev() {
+            let limit = next.insert((n.channel, n.key), n.at).unwrap_or(self.length);
+            *end = channels[n.channel as usize].release(n.end(), limit);
+            work += *end - n.at;
+        }
+        ensure!(work <= self.length * 32, "Sustained MIDI processing limit");
+        for (n, end) in self.notes.iter().zip(ends) {
+            let bends = &channels[n.channel as usize].bends;
+            let start = frame(g, n.at);
+            let end = frame(g, end);
+            let mut osc = Osc::new(self.voice, n.key, n.velocity);
+            let first = bends.partition_point(|&(t, _)| t <= start);
+            if first > 0 {
+                osc.bend(bends[first - 1].1)
+            }
+            let mut pos = start;
+            for &(t, bend) in &bends[first..] {
+                if t >= end {
+                    break;
+                }
+                osc.render(&mut audio[pos..t], end - pos);
+                osc.bend(bend);
+                pos = t;
+            }
+            osc.render(&mut audio[pos..end], end - pos);
         }
         Ok(audio)
     }
 }
 
-// Integer phase increments for MIDI 0..11, shifted by octave. Use the high
-// bits of a 48-bit accumulator so pitch is independent of callback size.
-fn tone(out: &mut [Frame], voice: Voice, key: u8, velocity: u8) {
-    const STEPS: [u64; 12] = [
-        47943391862,
-        50794254296,
-        53814637832,
-        57014622720,
-        60404888610,
-        63996750201,
-        67802194997,
-        71833923316,
-        76105390677,
-        80630852704,
-        85425412706,
-        90505072083,
-    ];
-    let step = STEPS[(key % 12) as usize] << (key / 12);
-    let mut phase = 0u64;
-    let len = out.len();
-    let (attack, release, decay) = match voice {
-        Voice::Keys => (170, 3000, 18500.),
-        Voice::Bass => (85, 1900, 46000.),
-        Voice::Pad => (4800, 7200, 135000.),
-    };
-    let gain = 0.21 * velocity as f32 / 127.;
-    // A smooth periodic cubic, with harmonics below Nyquist.
-    let wave = |phase: u64| {
-        let x = ((phase >> 25) & 0x7fffff) as f32 * (1. / 4194304.) - 1.;
-        x * (x * x - 1.) * 2.59
-    };
-    for (i, pair) in out.iter_mut().enumerate() {
+#[derive(Clone, Copy)]
+struct Osc {
+    voice: Voice,
+    key: u8,
+    gain: f32,
+    age: usize,
+    phase: u64,
+    step: u64,
+}
+impl Osc {
+    fn new(voice: Voice, key: u8, velocity: u8) -> Self {
+        Self {
+            voice,
+            key,
+            gain: 0.21 * velocity as f32 / 127.,
+            age: 0,
+            phase: 0,
+            step: Self::base(key),
+        }
+    }
+    // 48-bit phase accumulator, independent of callback size.
+    fn base(key: u8) -> u64 {
+        const STEPS: [u64; 12] = [
+            47943391862,
+            50794254296,
+            53814637832,
+            57014622720,
+            60404888610,
+            63996750201,
+            67802194997,
+            71833923316,
+            76105390677,
+            80630852704,
+            85425412706,
+            90505072083,
+        ];
+        STEPS[(key % 12) as usize] << (key / 12)
+    }
+    fn bend(&mut self, bend: i16) {
+        // One wheel unit is 1/4096 of a semitone. Fixed Q32 ratios for
+        // 2^(2^i / 49152), so no libm differences at export time.
+        const RATIOS: [u64; 14] = [
+            4295027865, 4295088434, 4295209575, 4295451868, 4295936495, 4296905913, 4298845406,
+            4302727017, 4310500758, 4326090400, 4357439034, 4420819444, 4550359342, 4820937788,
+        ];
+        let mut step = Self::base(self.key) as u128;
+        for (i, r) in RATIOS.iter().enumerate() {
+            if bend.unsigned_abs() & (1 << i) != 0 {
+                let r = *r as u128;
+                step = if bend > 0 {
+                    (step * r + (1 << 31)) >> 32
+                } else {
+                    ((step << 32) + r / 2) / r
+                };
+            }
+        }
+        self.step = step as u64;
+    }
+    fn render(&mut self, out: &mut [Frame], remaining: usize) {
+        for (i, pair) in out.iter_mut().enumerate() {
+            let sample = self.next(remaining - i);
+            pair[0] += sample;
+            pair[1] += sample;
+        }
+    }
+    fn next(&mut self, remaining: usize) -> f32 {
+        let Self {
+            voice,
+            key,
+            gain,
+            age: i,
+            phase,
+            step,
+        } = *self;
+        let (attack, release, decay) = match voice {
+            Voice::Keys => (170, 3000, 18500.),
+            Voice::Bass => (85, 1900, 46000.),
+            Voice::Pad => (4800, 7200, 135000.),
+        };
+
+        // A smooth periodic cubic, with harmonics below Nyquist.
+        let wave = |phase: u64| {
+            let x = ((phase >> 25) & 0x7fffff) as f32 * (1. / 4194304.) - 1.;
+            x * (x * x - 1.) * 2.59
+        };
+
         let env =
-            (i as f32 / attack as f32).min(1.) * ((len - 1 - i) as f32 / release as f32).min(1.);
+            (i as f32 / attack as f32).min(1.) * ((remaining - 1) as f32 / release as f32).min(1.);
         let level = gain * env / (1. + i as f32 / decay);
         let fundamental = wave(phase);
         let extra = if key > 107 {
@@ -212,15 +400,15 @@ fn tone(out: &mut [Frame], voice: Voice, key: u8, velocity: u8) {
             }
         };
         let sample = (fundamental + extra) * level;
-        pair[0] += sample;
-        pair[1] += sample;
-        phase = phase.wrapping_add(step);
+        self.phase = phase.wrapping_add(step);
+        self.age += 1;
+        sample
     }
 }
 #[cfg(feature = "desktop")]
 pub fn preview(v: Voice, key: u8, velocity: u8) -> Vec<Frame> {
     let mut out = vec![[0.; 2]; 12000];
-    tone(&mut out, v, key, velocity);
+    Osc::new(v, key, velocity).render(&mut out, 12000);
     out
 }
 pub fn is_midi(p: &Path) -> bool {
@@ -261,4 +449,76 @@ impl Mix {
         *part = next;
         Ok(())
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pedal_stops_at_release_or_retrigger_and_stays_on_channel() -> Result<()> {
+        let g = Grid::default();
+        let mut p = Part::empty(g);
+        p.length = 960;
+        p.edit(g, &["add", "0", "100", "69", "100"])?;
+        let dry = p.render(g)?;
+        p.edit(g, &["pedal", "20", "1", "127"])?;
+        assert_eq!(dry, p.render(g)?);
+        p.edit(g, &["pedal", "10", "0", "64"])?;
+        p.edit(g, &["pedal", "300", "0", "127"])?;
+        p.edit(g, &["pedal", "700", "0", "63"])?;
+        p.edit(g, &["add", "500", "40", "69", "100"])?;
+        let sustained = p.render(g)?;
+        let mut expected = Part::empty(g);
+        expected.length = 960;
+        expected.edit(g, &["add", "0", "500", "69", "100"])?;
+        expected.edit(g, &["add", "500", "200", "69", "100"])?;
+        assert_eq!(sustained, expected.render(g)?);
+        Ok(())
+    }
+    #[test]
+    fn bend_has_continuous_phase_and_fixed_two_semitone_range() -> Result<()> {
+        let mut osc = Osc::new(Voice::Keys, 69, 100);
+        for b in [-8192, -4096, 0, 4096, 8191] {
+            osc.bend(b);
+            let ratio = osc.step as f64 / Osc::base(69) as f64;
+            assert!((ratio - 2f64.powf(f64::from(b) / 49152.)).abs() < 1e-8);
+        }
+        let g = Grid::default();
+        let mut p = Part::empty(g);
+        p.length = 960;
+        p.edit(g, &["add", "0", "960", "69", "100"])?;
+        let dry = p.render(g)?;
+        p.edit(g, &["bend", "100", "1", "-8192"])?;
+        p.edit(g, &["bend", "350", "0", "8191"])?;
+        p.edit(g, &["bend", "650", "0", "0"])?;
+        let bent = p.render(g)?;
+        let edge = frame(g, 350);
+        assert_eq!(bent[..=edge], dry[..=edge]);
+        assert_ne!(bent[edge + 1..], dry[edge + 1..]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dense_pitch_capture_is_reopenable() -> Result<()> {
+    let mut mix = Mix::empty();
+    mix.midi_track("Keys")?;
+    let Source::Midi(p) = &mut mix.nodes[0].source else {
+        unreachable!()
+    };
+    p.length = CONTROL_LIMIT;
+    p.controls = (0..CONTROL_LIMIT)
+        .map(|at| Point {
+            at,
+            channel: 0,
+            value: Change::Bend((at % 16384) as i16 - 8192),
+        })
+        .collect();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("dense.json");
+    assert!(serde_json::to_vec_pretty(&mix)?.len() > 4 * 1024 * 1024);
+    mix.publish_new(&path)?;
+    assert_eq!(Mix::read(&path)?.document()?, mix.document()?);
+    Ok(())
 }

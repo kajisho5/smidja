@@ -126,6 +126,9 @@ impl Roll {
         roll.select(0);
         roll
     }
+    pub fn current(&self) -> Option<&(usize, Part)> {
+        self.parts.get(self.index)
+    }
     fn select(&mut self, index: usize) {
         self.index = index;
         self.selected = None;
@@ -257,7 +260,8 @@ impl Roll {
             );
         }
         to.line(at(145., 501.), at(1000., 501.), 1., HINT);
-        to.text("VEL", at(158., 540.), UNIT, SOFT, Side::Left);
+        let velocity_y = if part.controls.is_empty() { 540. } else { 519. };
+        to.text("VEL", at(156., velocity_y), UNIT, SOFT, Side::Left);
         // Other parts remain visible but never participate in hit testing.
         for (i, (_, other)) in self.parts.iter().enumerate() {
             if i == self.index {
@@ -320,7 +324,49 @@ impl Roll {
             }
         }
         to.line(at(0., 572.), at(W as f32, 572.), 1., HINT);
-        to.text("Draw / drag    Edge resize    Right-click delete    Wheel pitch    D Copy    Z / Y Undo / redo",at(22.,600.),UNIT,SOFT,Side::Left);
+        to.text("MIDI REC   B", at(22., 600.), NAME, INK, Side::Left);
+        to.text(
+            "Drag / resize    Right-click delete    D Copy    Z / Y Undo / redo",
+            at(158., 600.),
+            UNIT,
+            SOFT,
+            Side::Left,
+        );
+        if !part.controls.is_empty() {
+            let mut bend = [0i16; 16];
+            let mut pedal = [false; 16];
+            let mut last = [X as f32; 16];
+            let mut lane = |ch: usize, x: f32, b: i16, p: bool| {
+                if x <= last[ch] {
+                    return;
+                }
+                let y = 530. - b as f32 / 8192. * 21.;
+                if b != 0 {
+                    to.line(at(last[ch], y), at(x, y), 2., INK);
+                }
+                if p {
+                    to.line(at(last[ch], 565.), at(x, 565.), 3., ALARM);
+                }
+                last[ch] = x;
+            };
+            for point in &part.controls {
+                let ch = point.channel as usize;
+                let x = s.pixel(midi::frame(s.grid, point.at)).clamp(X as i32, 1000) as f32;
+                lane(ch, x, bend[ch], pedal[ch]);
+                match point.value {
+                    midi::Change::Pedal(v) => pedal[ch] = v >= 64,
+                    midi::Change::Bend(v) => bend[ch] = v,
+                }
+            }
+            let end = s
+                .pixel(midi::frame(s.grid, part.length))
+                .clamp(X as i32, 1000) as f32;
+            for ch in 0..16 {
+                lane(ch, end, bend[ch], pedal[ch])
+            }
+            to.text("BEND", at(156., 541.), UNIT, SOFT, Side::Left);
+            to.text("PED", at(156., 564.), UNIT, ALARM, Side::Left);
+        }
         if let Some(n) = selected {
             to.text(
                 &format!(

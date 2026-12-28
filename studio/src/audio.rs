@@ -20,6 +20,13 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>> {
         (1..=MAX_FRAMES + MAX_TAIL).contains(&length),
         "invalid audio length"
     );
+    read_frames(&mut r, length)
+}
+
+/// Decode exactly one bounded block. Positioning is the caller's responsibility.
+pub fn read_frames(r: &mut WavReader<impl std::io::Read>, length: usize) -> Result<Vec<Frame>> {
+    let spec = r.spec();
+    let samples = length * spec.channels as usize;
     let mut frames = Vec::with_capacity(length);
     let mut push = |i: usize, x: f32| -> Result<()> {
         ensure!(x.is_finite(), "nonfinite WAV sample");
@@ -33,12 +40,12 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>> {
     match (spec.sample_format, spec.bits_per_sample) {
         (SampleFormat::Int, bits @ (16 | 24)) => {
             let scale = (1u32 << (bits - 1)) as f32;
-            for (i, x) in r.samples::<i32>().enumerate() {
+            for (i, x) in r.samples::<i32>().take(samples).enumerate() {
                 push(i, x? as f32 / scale)?;
             }
         }
         (SampleFormat::Float, 32) => {
-            for (i, x) in r.samples::<f32>().enumerate() {
+            for (i, x) in r.samples::<f32>().take(samples).enumerate() {
                 push(i, x?)?;
             }
         }

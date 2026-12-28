@@ -30,10 +30,12 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
     let mut parts = vec![];
     let mut total = 0;
     let mut events = 0;
+    let mut control_count = 0;
     for (i, track) in tracks.enumerate() {
         ensure!(i < 128, "MIDI track limit");
         let mut time = 0u64;
         let mut notes = vec![];
+        let mut controls = vec![];
         let mut down = BTreeMap::new();
         let mut name = format!("MIDI-{}", i + 1);
         let mut voice = Voice::Keys;
@@ -56,6 +58,15 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
                 }
                 Kind::Midi { channel, message } => {
                     let ch = channel.as_int();
+                    if let Some(value) = Change::from_msg(message) {
+                        control_count += 1;
+                        ensure!(control_count <= CONTROL_LIMIT, "MIDI controller limit");
+                        controls.push(Point {
+                            at,
+                            channel: ch,
+                            value,
+                        });
+                    }
                     match message {
                         Msg::NoteOn { key, vel } if vel.as_int() > 0 => {
                             ensure!(
@@ -92,7 +103,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
             }
         }
         ensure!(down.is_empty(), "Unclosed MIDI note");
-        if !notes.is_empty() || program_seen && at > 0 {
+        if !notes.is_empty() || (program_seen || !controls.is_empty()) && at > 0 {
             notes.sort_by_key(|n| (n.at, n.key, n.channel));
             let length = at.max(notes.iter().map(|n| n.end()).max().unwrap_or(0));
             parts.push((
@@ -101,6 +112,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
                     voice,
                     length,
                     notes,
+                    controls,
                 },
             ));
         }
@@ -145,10 +157,13 @@ pub fn write(m: &Mix, path: &Path) -> Result<()> {
         event(0, Kind::Meta(Meta::EndOfTrack)),
     ]);
     let mut total = 0;
+    let mut control_count = 0;
     for n in &m.nodes {
         let Source::Midi(p) = &n.source else { continue };
         p.validate(g)?;
         total += p.notes.len();
+        control_count += p.controls.len();
+        ensure!(control_count <= CONTROL_LIMIT, "MIDI controller limit");
         ensure!(total <= LIMIT, "MIDI note limit");
         let mut track = vec![event(0, Kind::Meta(Meta::TrackName(n.id.as_bytes())))];
         let program = match p.voice {
@@ -176,26 +191,34 @@ pub fn write(m: &Mix, path: &Path) -> Result<()> {
         }
         let mut list = vec![];
         for note in &p.notes {
-            list.push((note.at, true, note));
-            list.push((note.end(), false, note));
-        }
-        // End a prior note before a new attack at the same tick.
-        list.sort_by_key(|&(at, on, n)| (at, on, n.key, n.channel));
-        let mut prev = 0;
-        for (at, on, n) in list {
-            let key = n.key.into();
-            let message = if on {
+            let key = note.key.into();
+            list.push((
+                note.at,
+                2,
+                note.channel,
                 Msg::NoteOn {
                     key,
-                    vel: n.velocity.into(),
-                }
-            } else {
-                Msg::NoteOff { key, vel: 0.into() }
-            };
+                    vel: note.velocity.into(),
+                },
+            ));
+            list.push((
+                note.end(),
+                1,
+                note.channel,
+                Msg::NoteOff { key, vel: 0.into() },
+            ));
+        }
+        for c in &p.controls {
+            list.push((c.at, 0, c.channel, c.value.message()));
+        }
+        // Stable sort keeps controller order, then key up before retrigger.
+        list.sort_by_key(|&(at, priority, ..)| (at, priority));
+        let mut prev = 0;
+        for (at, _, channel, message) in list {
             track.push(event(
                 at - prev,
                 Kind::Midi {
-                    channel: n.channel.into(),
+                    channel: channel.into(),
                     message,
                 },
             ));

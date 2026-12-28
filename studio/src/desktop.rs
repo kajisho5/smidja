@@ -3,10 +3,14 @@ mod arrange;
 pub mod capture;
 mod console;
 mod engine;
+#[cfg(test)]
+mod input_test;
+mod keyboard;
 mod piano;
 mod rack;
 mod recovery;
 mod seek;
+pub mod stream;
 mod transport;
 use crate::{
     audio::Frame,
@@ -134,7 +138,7 @@ impl Piece for Panel {
             to.line(at(24., 78.), at(1000., 78.), 1., HINT);
             to.text("NEW SESSION", at(200., 207.), UNIT, SOFT, Side::Left);
             to.text(
-                "Drop an audio file or a SMIDJA mix here",
+                "Drop a file or a recording folder here",
                 at(200., 258.),
                 TITLE,
                 INK,
@@ -483,15 +487,17 @@ pub fn snapshot(
         .iter()
         .position(|v| *v == view)
         .ok_or_else(|| anyhow::anyhow!("unknown view"))?;
-    let pixels: Vec<u8> = panel
-        .pixels()
+    png_file(out, panel.pixels(), W, H)
+}
+fn png_file(out: &Path, rgba: Vec<u8>, width: usize, height: usize) -> Result<()> {
+    let pixels: Vec<u8> = rgba
         .as_chunks::<4>()
         .0
         .iter()
         .flat_map(|p| p[..3].iter().copied())
         .collect();
     crate::project::publish(out, false, |file| {
-        let mut encoder = png::Encoder::new(file, W as u32, H as u32);
+        let mut encoder = png::Encoder::new(file, width as u32, height as u32);
         encoder.set_color(png::ColorType::Rgb);
         let mut writer = encoder.write_header()?;
         writer.write_image_data(&pixels)?;
@@ -527,6 +533,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     panel.notice = notice;
     let mut edits = arrange::History::default();
     let mut rec: Option<capture::Recording> = None;
+    let mut keys: Option<keyboard::Recording> = None;
     if let Some((path, _)) = session {
         panel.timeline = arrange::Timeline::load(&working, path)?;
     }
@@ -582,7 +589,14 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     let result = (|| -> Result<()> {
         loop {
             engine.collect(&mut device);
-            let full = if let Some(r) = &mut rec {
+            let full = if let Some(k) = &mut keys {
+                let old = panel.notice.clone();
+                let done = k.pump(&mut device, &mut panel.notice);
+                if old != panel.notice {
+                    prev = None;
+                }
+                done
+            } else if let Some(r) = &mut rec {
                 let frames = r.frames();
                 let notice = if device.lock().monitor.counting() {
                     "Count in / R cancel".into()
@@ -620,7 +634,44 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 }
                 if let Some((path, plugins)) = session {
                     use arrange::{Edit, Response};
+                    let mut midi_stop = None;
                     let action = (|| -> Result<Response> {
+                        if keys.is_some() {
+                            if keyboard::toggle(&event)
+                                || capture::quit(&event)
+                                || capture::toggle(&event)
+                                || matches!(
+                                    event,
+                                    Event::KeyDown {
+                                        keycode: Some(Keycode::Space | Keycode::Home),
+                                        repeat: false,
+                                        ..
+                                    } | Event::MouseButtonDown {
+                                        mouse_btn: MouseButton::Left,
+                                        x: 790..=980,
+                                        y: 0..=77,
+                                        ..
+                                    }
+                                )
+                            {
+                                let k = keys.take().unwrap();
+                                panel.recording = false;
+                                midi_stop = Some((k.start, k.interrupted));
+                                return k.finish(&mut device);
+                            }
+                            return Ok(Response::Redraw);
+                        }
+                        if rec.is_none() && panel.view == 4 && keyboard::toggle(&event) {
+                            anyhow::ensure!(
+                                engine.seek.as_ref().and_then(|s| s.target()).is_none(),
+                                "Wait for seek"
+                            );
+                            keys = Some(keyboard::Recording::open(&panel, &mut device)?);
+                            panel.roll.cancel();
+                            panel.recording = true;
+                            panel.notice = "MIDI REC / B stop".into();
+                            return Ok(Response::Redraw);
+                        }
                         if rec.is_none()
                             && transport::handle(
                                 &event,
@@ -764,7 +815,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             let rewind = if let Edit::Take(start, _) = &edit {
                                 Some(*start)
                             } else {
-                                None
+                                midi_stop.map(|(pos, _)| pos)
                             };
                             edits.apply(
                                 edit,
@@ -782,7 +833,9 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             refresh = false;
                             meters.resize(panel.rows.len(), 0.);
                             peaks.resize(panel.rows.len(), 0.);
-                            panel.notice = if panel.saved(&saved) {
+                            panel.notice = if midi_stop.is_some_and(|(_, lost)| lost) {
+                                "MIDI stopped / partial"
+                            } else if panel.saved(&saved) {
                                 "Saved"
                             } else {
                                 "Unsaved"
@@ -938,6 +991,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 }
             }
             if rec.is_none()
+                && keys.is_none()
                 && let Some(r) = &mut recovery
                 && r.due()
             {
@@ -1069,11 +1123,13 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     .map_err(Error::msg)?;
             }
             canvas.present();
-            std::thread::sleep(Duration::from_millis(if requested.is_some() {
-                2
-            } else {
-                16
-            }));
+            std::thread::sleep(Duration::from_millis(
+                if requested.is_some() || keys.is_some() {
+                    2
+                } else {
+                    16
+                },
+            ));
         }
     })();
     device.pause();

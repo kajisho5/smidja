@@ -140,6 +140,67 @@ struct Summary {
     end_reason: String,
 }
 
+fn summary(dir: &Path) -> Result<Summary> {
+    let file = dir.join("recording.json");
+    ensure!(file.symlink_metadata()?.is_file(), "invalid summary");
+    let summary: Summary = serde_json::from_slice(&project::read_file(&file, 65536)?)?;
+    ensure!(
+        summary.rate == RATE
+            && summary.segment_frames == SEGMENT
+            && summary.recorded_frames <= summary.requested_frames
+            && (1..=SECONDS * RATE as usize).contains(&summary.requested_frames),
+        "invalid summary"
+    );
+    Ok(summary)
+}
+
+// Keep only the last verified segment. A random seek verifies the destination
+// without scanning or decoding all preceding parts.
+pub struct Reader {
+    dir: std::path::PathBuf,
+    info: Summary,
+    cached: Option<(usize, Vec<Frame>)>,
+}
+impl Reader {
+    pub fn open(dir: &Path) -> Result<Self> {
+        let info = summary(dir)?;
+        ensure!(info.recorded_frames > 0, "empty recording");
+        Ok(Self {
+            dir: dir.to_owned(),
+            info,
+            cached: None,
+        })
+    }
+    pub fn len(&self) -> usize {
+        self.info.recorded_frames
+    }
+    pub fn read(&mut self, start: usize, frames: usize) -> Result<Vec<Frame>> {
+        ensure!(
+            start < self.len() && frames <= self.len() - start,
+            "invalid recording range"
+        );
+        let mut out = Vec::with_capacity(frames);
+        while out.len() < frames {
+            let at = start + out.len();
+            let base = at / SEGMENT * SEGMENT;
+            if self.cached.as_ref().is_none_or(|(b, _)| *b != base) {
+                self.cached = None;
+                let (take, pcm) =
+                    read_part(&self.dir, base).with_context(|| format!("verify {}", name(base)))?;
+                ensure!(
+                    take.source == self.info.source
+                        && pcm.len() == (self.len() - base).min(SEGMENT),
+                    "inconsistent recording part"
+                );
+                self.cached = Some((base, pcm));
+            }
+            let samples = &self.cached.as_ref().unwrap().1[at - base..];
+            out.extend_from_slice(&samples[..samples.len().min(frames - out.len())]);
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Default, Serialize)]
 struct Pulses {
     count: usize,
@@ -185,16 +246,7 @@ pub fn check(dir: &Path, probe: Option<Probe>) -> Result<()> {
             "invalid reference pulse settings"
         );
     }
-    let file = dir.join("recording.json");
-    ensure!(file.symlink_metadata()?.is_file(), "invalid summary");
-    let summary: Summary = serde_json::from_slice(&project::read_file(&file, 65536)?)?;
-    ensure!(
-        summary.rate == RATE
-            && summary.segment_frames == SEGMENT
-            && summary.recorded_frames <= summary.requested_frames
-            && (1..=SECONDS * RATE as usize).contains(&summary.requested_frames),
-        "invalid summary"
-    );
+    let summary = summary(dir)?;
     let mut pulses = Pulses::default();
     let mut left = Pulses::default();
     let mut right = Pulses::default();
@@ -288,11 +340,18 @@ mod tests {
             [[0.75, -0.75], [0.5, -0.5], [0.25, -0.25]]
         );
         assert!(check(dir.path(), None).is_err());
+        let mut reader = Reader::open(dir.path())?;
+        assert_eq!(
+            reader.read(SEGMENT - 1, 3)?,
+            [[0.75, -0.75], [0.5, -0.5], [0.25, -0.25]]
+        );
+        assert_eq!(reader.read(SEGMENT - 1, 1)?, [[0.75, -0.75]]);
         let bad = dir.path().join("bad.wav");
         assert!(extract(dir.path(), &bad, SEGMENT, SEGMENT + 3).is_err());
         let part = dir.path().join(name(SEGMENT)).join("take.wav");
         audio::encode(fs::File::create(part)?, &[[0.; 2]; 2])?;
         assert!(extract(dir.path(), &bad, SEGMENT, SEGMENT + 2).is_err());
+        assert!(reader.read(SEGMENT, 1).is_err());
         assert!(!bad.exists());
         Ok(())
     }

@@ -191,6 +191,17 @@ impl Mix {
         }
         self.save_copy(source, dest, &copy)
     }
+    // Detailed wheel automation can exceed the pretty-printed size budget
+    // even when the same document fits comfortably as compact JSON.
+    pub(crate) fn document(&self) -> Result<Vec<u8>> {
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        let mut data = serde_json::to_vec_pretty(self)?;
+        if data.len() > MAX_BYTES {
+            data = serde_json::to_vec(self)?;
+        }
+        ensure!(data.len() <= MAX_BYTES, "mix exceeds file limit");
+        Ok(data)
+    }
     pub fn save_copy(&self, source: &Path, dest: &Path, copy: &Mix) -> Result<()> {
         fn parent(path: &Path) -> Result<PathBuf> {
             Ok(path
@@ -208,8 +219,7 @@ impl Mix {
             "source mix changed"
         );
         copy.plan(dest)?;
-        let data = serde_json::to_vec_pretty(copy)?;
-        ensure!(data.len() <= 4 * 1024 * 1024, "mix exceeds file limit");
+        let data = copy.document()?;
         project::publish(dest, false, |f| {
             use std::io::Write;
             Ok(f.write_all(&data)?)

@@ -1524,3 +1524,76 @@ fn midi_quantize_and_transpose_keep_durations_and_reject_collisions() {
     assert_eq!(note["len"], 100);
     assert_eq!(note["velocity"], 91);
 }
+
+#[test]
+fn pedal_bend_roundtrip_and_invalid_events() {
+    let l = Lab::new();
+    l.run(&["midi-new", "a.json", "M"], true);
+    l.run(
+        &[
+            "midi-edit",
+            "a.json",
+            "b.json",
+            "M",
+            "add",
+            "0",
+            "480",
+            "69",
+            "96",
+        ],
+        true,
+    );
+    for (kind, ch, value) in [
+        ("bend", "0", "8192"),
+        ("bend", "0", "-8193"),
+        ("pedal", "16", "64"),
+        ("pedal", "0", "128"),
+    ] {
+        l.run(
+            &["midi-edit", "b.json", "bad.json", "M", kind, "0", ch, value],
+            false,
+        );
+        assert!(!l.file("bad.json").exists());
+    }
+    for (src, dest, kind, t, value) in [
+        ("b", "c", "pedal", "10", "127"),
+        ("c", "d", "bend", "520", "-8192"),
+        ("d", "e", "bend", "600", "8191"),
+        ("e", "f", "pedal", "960", "0"),
+    ] {
+        l.run(
+            &[
+                "midi-edit",
+                &format!("{src}.json"),
+                &format!("{dest}.json"),
+                "M",
+                kind,
+                t,
+                "0",
+                value,
+            ],
+            true,
+        );
+    }
+    l.run(&["midi-export", "f.json", "take.mid"], true);
+    l.run(&["session", "read.json", "take.mid"], true);
+    l.run(&["mix", "read.json", "read.wav"], true);
+    l.run(&["mix", "f.json", "take.wav"], true);
+    l.run(&["compare", "read.wav", "take.wav"], true);
+    l.run(
+        &[
+            "midi-edit",
+            "f.json",
+            "minus.json",
+            "M",
+            "remove-control",
+            "2",
+        ],
+        true,
+    );
+    l.run(&["mix", "minus.json", "minus.wav"], true);
+    assert_ne!(
+        std::fs::read(l.file("minus.wav")).unwrap(),
+        std::fs::read(l.file("take.wav")).unwrap()
+    );
+}
