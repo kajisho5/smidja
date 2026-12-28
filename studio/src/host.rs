@@ -2,13 +2,39 @@
 use anyhow::{Context, Result, ensure};
 use clack_extensions::{
     audio_ports::{AudioPortInfoBuffer, PluginAudioPorts},
+    latency::PluginLatency,
     params::{ParamInfoBuffer, PluginParams},
     render::{PluginRender, RenderMode},
     state::PluginState,
+    tail::{PluginTail, TailLength},
 };
 use clack_host::{events::event_types::ParamValueEvent, prelude::*, utils::ClapId};
 use std::path::Path;
 
+pub const LATE: &str = "org.smidja.late";
+#[derive(Debug, serde::Serialize)]
+pub struct Timing {
+    pub latency_frames: usize,
+    pub tail_frames: usize,
+}
+impl Timing {
+    fn new(delay: u32, reported: TailLength) -> Result<Self> {
+        let TailLength::Finite(frames) = reported else {
+            anyhow::bail!("infinite tail requires an explicit cutoff")
+        };
+        ensure!(delay <= RATE * 10, "latency exceeds ten seconds");
+        // VOLUND includes latency in the reported tail. Flush it only once.
+        let tail_frames = frames.saturating_sub(delay) as usize;
+        ensure!(
+            tail_frames <= crate::audio::MAX_TAIL,
+            "tail exceeds twenty seconds"
+        );
+        Ok(Self {
+            latency_frames: delay as usize,
+            tail_frames,
+        })
+    }
+}
 pub const BLADE: &str = "com.example.first-blade";
 pub const PRODUCT: &str = "com.example.plain-gain";
 pub const RATE: u32 = 48000;
@@ -46,11 +72,11 @@ impl Effect {
             .plugin_descriptors()
             .find_map(|d| {
                 let id = d.id()?;
-                [PRODUCT, BLADE]
+                [PRODUCT, BLADE, LATE]
                     .into_iter()
                     .find(|s| s.as_bytes() == id.to_bytes())
             })
-            .context("expected VOLUND Plain Gain or First Blade")?;
+            .context("expected Plain Gain, First Blade or the SMIDJA test fixture")?;
         let plugin_id = std::ffi::CString::new(id)?;
         let mut plugin =
             PluginInstance::<Offline>::new(|_| Offline, |_| (), &entry, &plugin_id, &info)?;
@@ -72,7 +98,12 @@ impl Effect {
             .get_extension::<PluginParams>()
             .context("missing CLAP parameters")?;
         ensure!(
-            params.count(&handle) == if id == PRODUCT { 2 } else { 6 },
+            params.count(&handle)
+                == match id {
+                    PRODUCT => 2,
+                    BLADE => 6,
+                    _ => 1,
+                },
             "unexpected parameter count"
         );
         Ok(Self(plugin, id))
@@ -146,7 +177,7 @@ impl Effect {
         ensure!(bytes.is_empty(), "trailing state bytes");
         self.verify(state)
     }
-    pub fn process(&mut self, audio: &mut [[f32; 2]], block: usize) -> Result<()> {
+    pub fn process(&mut self, audio: &mut Vec<[f32; 2]>, block: usize) -> Result<Timing> {
         ensure!((1..=BLOCK).contains(&block), "block must be 1..512 frames");
         let h = self.0.plugin_handle();
         if let Some(render) = h.get_extension::<PluginRender>() {
@@ -160,6 +191,10 @@ impl Effect {
                 max_frames_count: block as u32,
             },
         )?;
+        let h = self.0.plugin_handle();
+        let latency = h
+            .get_extension::<PluginLatency>()
+            .map_or(0, |ext| ext.get(&h));
         let mut processor = stopped
             .start_processing()
             .map_err(|_| anyhow::anyhow!("start processing failed"))?;
@@ -167,7 +202,17 @@ impl Effect {
         let mut ports_out = AudioPorts::with_capacity(2, 1);
         let mut input = [[0f32; BLOCK]; 2];
         let mut output = [[0f32; BLOCK]; 2];
-        let result: Result<()> = (|| {
+        let result: Result<Timing> = (|| {
+            let h = processor.plugin_handle();
+            let tail = h
+                .get_extension::<PluginTail>()
+                .map_or(TailLength::Finite(0), |ext| ext.get(&h));
+            let timing = Timing::new(latency, tail)?;
+            let total = audio
+                .len()
+                .checked_add(timing.tail_frames + timing.latency_frames)
+                .context("render too long")?;
+            audio.resize(total, [0.; 2]);
             for (index, chunk) in audio.chunks_mut(block).enumerate() {
                 let n = chunk.len();
                 for (i, frame) in chunk.iter().enumerate() {
@@ -205,9 +250,25 @@ impl Effect {
                     );
                 }
             }
-            Ok(())
+            audio.drain(..timing.latency_frames);
+            Ok(timing)
         })();
         self.0.deactivate(processor.stop_processing());
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_tail_is_not_silently_truncated() {
+        assert!(Timing::new(0, TailLength::Infinite).is_err());
+        assert!(Timing::new(0, TailLength::Finite(RATE * 21)).is_err());
+        assert_eq!(
+            Timing::new(137, TailLength::Finite(0)).unwrap().tail_frames,
+            0
+        );
     }
 }

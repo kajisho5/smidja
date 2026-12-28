@@ -1,0 +1,21 @@
+# Written by volund. Do not edit it; commit it together with volund.toml
+format = 1
+
+[ids]
+plugin      = "org.smidja.late"
+maker       = "Smdj"
+vst3        = "3783a321f86a50ac8b376241db2a053f"
+au_type     = "aufx"
+au_subtype  = "VXcE"
+aax_product = "VXcE"
+
+[ids.aax_native]
+mono   = "IpWU"
+stereo = "OBq0"
+
+[[param]]
+n     = 1
+id    = "volund.bypass"
+kind  = "step"
+count = 2
+steps = ["Off", "On"]

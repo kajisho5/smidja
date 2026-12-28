@@ -256,3 +256,51 @@ fn non_aligned_blocks_and_mid_tail_start() {
         assert!(!l.file("invalid.wav").exists());
     }
 }
+
+fn late() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/late")
+}
+
+#[test]
+#[ignore = "requires VOLUND and forged fixtures/late"]
+fn compensation_preserves_direct_and_echo() {
+    let l = Lab::new();
+    let p = late().join("build/SMIDJA Late.clap");
+    let g = p.to_str().unwrap();
+    l.run(&["new", "song", g, "b.wav"], true);
+    l.run(&["render", "song", g, "full.wav", "0", "127"], true);
+    let read = |file: &str| {
+        hound::WavReader::open(l.file(file))
+            .unwrap()
+            .samples::<f32>()
+            .map(|x| x.unwrap())
+            .collect::<Vec<_>>()
+    };
+    let full = read("full.wav");
+    assert_eq!(full.len(), 2 * (1025 + 12000));
+    let expected = 1_000_000.0 / 8_388_608.0;
+    for (i, frame) in full.as_chunks::<2>().0.iter().copied().enumerate() {
+        let v = match i {
+            1024 => expected,
+            13024 => expected * 0.25,
+            _ => 0.0,
+        };
+        assert_eq!(frame, [v, -v], "at {i}");
+    }
+    l.run(
+        &["render", "song", g, "tail.wav", "0", "63", "13000", "13025"],
+        true,
+    );
+    assert_eq!(read("tail.wav"), full[26000..]);
+    let r = Command::new(root().join("target/release/volund"))
+        .current_dir(late())
+        .args(["listen", "--input"])
+        .arg(l.file("b.wav"))
+        .arg("--out")
+        .arg(l.file("ref"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(r.status.success());
+    l.run(&["compare", "ref/b.wav", "full.wav"], true);
+}

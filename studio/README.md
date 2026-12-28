@@ -13,6 +13,7 @@ v="$VOLUND_ROOT/target/release/volund"
 for product in plain-gain first-blade; do
   (cd "$VOLUND_ROOT/examples/$product" && "$v" check && "$v" forge) || exit 1
 done
+(cd studio/fixtures/late && "$v" check && "$v" forge) || exit 1
 export VOLUND_ROOT
 (cd core && cargo test --locked)
 cd studio
@@ -20,7 +21,7 @@ cargo build --locked --release
 cargo test --locked --release -- --include-ignored
 ```
 
-VOLUNDがない環境でもstudioで通常のcargo testを実行できる。その場合は実機材を使う5試験を除外する。全件試験では外部のvolund listenを独立した比較対象として使う。
+VOLUNDがない環境でもstudioで通常のcargo testを実行できる。その場合は実機材を使う6試験を除外する。全件試験では外部のvolund listenを独立した比較対象として使う。
 
 ## 2　保存、変更、再読込
 
@@ -75,7 +76,13 @@ replaceは対象クリップと同じ長さだけを受け付ける。編集前�
 
 ## 5　現時点の制約
 
-- 入力は48 kHzのモノまたはステレオ、16/24 bit整数か32 bit float。モノは左右に複製。出力はステレオ32 bit floatで比較用の末尾0.1秒を付ける。最後の無音部分もフィルターを通す。compareは同じ形式と長さを要求し、PCMのビットを比較する。
+- 入力は48 kHzのモノまたはステレオ、16/24 bit整数か32 bit float。モノは左右に複製。出力はステレオ32 bit floatでVOLUNDの申告に合わせて余韻を残す。最後の無音部分もフィルターを通す。compareは同じ形式と長さを要求し、PCMのビットを比較する。
 - 最大5分、128クリップを隙間なく配置、512回の編集まで。全体をメモリ上で処理する。実時間の再生や録音、動作中のコールバックや再起動要求、任意のCLAP製品には未対応。
 - song.jsonには素材の検査値、プラグインの製品IDとバイナリの検査値、操作列、各版のCLAP状態を保存。素材は同じフォルダに複製。プラグインは含めない。OS・ビルドが違うバイナリに自動移行しない。検査値は破損や取り違えを検出するためのもので、出所の保証ではない。
 - 状態は処理開始前の設定。動作中のメモリや演奏位置を保存する仕組みは未実装。出力WAVは新しいパスにのみ書く。作成や変更の失敗時にはエラー終了する。
+
+## 6　機材の遅延と余韻
+
+ホストは有効化後にCLAPのlatencyとtailを読む。VOLUNDのtailは遅延を含むため、入力の末尾に両者の大きい方の長さだけ無音を付け、処理後に先頭の遅延だけを除く。切り出しと範囲の保護は補正後の時刻で行う。固定条件で遅延は10秒まで、遅延を除く余韻は20秒まで。無限や上限を超える申告はエラー。演奏中の遅延変化は未対応。
+
+試験専用の `fixtures/late` は137フレームの処理遅延と、250 ms後に1/4の振幅で返る反響を持つ。48 kHz時に入力の最後のフレームが1,024なら、補正後の直接音は1,024、反響は13,024。127フレーム処理、63フレーム処理での末尾抽出、公式CLIとのPCM一致を試験する。

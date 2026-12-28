@@ -1,0 +1,10 @@
+[plugin]
+id = "org.smidja.late"
+name = "SMIDJA Late"
+version = "0.1.0"
+summary = "Test fixture with 137 frames of latency and one quiet echo after 250 ms"
+features = ["delay"]
+
+[maker]
+name = "SMIDJA"
+code = "Smdj"

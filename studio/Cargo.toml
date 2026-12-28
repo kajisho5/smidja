@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 smidja-core = { path = "../core" }
 clack-host = "0.2"
-clack-extensions = { version = "0.2", features = ["clack-host", "state", "params", "render", "audio-ports"] }
+clack-extensions = { version = "0.2", features = ["clack-host", "state", "params", "render", "audio-ports", "latency", "tail"] }
 anyhow = "1"
 hound = "3.5"
 serde = { version = "1", features = ["derive"] }

@@ -194,7 +194,7 @@ impl Project {
             "invalid checksum"
         );
         ensure!(
-            matches!(self.product.as_str(), PRODUCT | BLADE),
+            matches!(self.product.as_str(), PRODUCT | BLADE | crate::host::LATE),
             "wrong product"
         );
         ensure!(
@@ -365,7 +365,7 @@ impl Project {
         let boundary = start + new_frames.len();
         let end = boundary.checked_add(extra).context("range overflow")?;
         let mut before = self.timeline(dir, &current)?;
-        ensure!(end <= before.len(), "allowed tail exceeds render length");
+
         let mut after = before.clone();
         after[start..boundary].copy_from_slice(&new_frames);
         drop(new_frames);
@@ -374,6 +374,7 @@ impl Project {
             .process(&mut before, crate::host::BLOCK)?;
         self.open_effect(plugin, self.head())?
             .process(&mut after, crate::host::BLOCK)?;
+        ensure!(end <= before.len(), "allowed tail exceeds render length");
         let diff = audio::differences(&before, &after, start..end)?;
         ensure!(
             diff.passed,
@@ -393,7 +394,7 @@ impl Project {
     }
     fn timeline(&self, dir: &Path, state: &State) -> Result<Vec<audio::Frame>> {
         let last = state.clips.last().context("empty track")?;
-        let mut audio = vec![[0.; 2]; (last.start + last.frames) as usize + audio::TAIL];
+        let mut audio = vec![[0.; 2]; (last.start + last.frames) as usize];
         for c in &state.clips {
             let file = media_path(dir, &self.media_sha256[c.asset as usize - 1]);
             ensure!(!file.is_symlink(), "asset symlinks not supported");
@@ -414,6 +415,17 @@ impl Project {
         }
         Ok(audio)
     }
+    pub fn bounce(
+        &self,
+        dir: &Path,
+        plugin: &Path,
+        rev: usize,
+        block: usize,
+    ) -> Result<(Vec<audio::Frame>, crate::host::Timing)> {
+        let mut audio = self.timeline(dir, &self.state(rev)?)?;
+        let timing = self.open_effect(plugin, rev)?.process(&mut audio, block)?;
+        Ok((audio, timing))
+    }
     pub fn render(
         &self,
         dir: &Path,
@@ -423,15 +435,15 @@ impl Project {
         block: usize,
         range: Option<std::ops::Range<usize>>,
     ) -> Result<()> {
-        let mut audio = self.timeline(dir, &self.state(rev)?)?;
+        // Crop only after compensating the entire signal, including its tail.
+        let (audio, timing) = self.bounce(dir, plugin, rev, block)?;
         let range = range.unwrap_or(0..audio.len());
         ensure!(
             range.start < range.end && range.end <= audio.len(),
             "invalid render range"
         );
-        // Rebuild all filter history from frame zero, including before a requested cut.
-        self.open_effect(plugin, rev)?
-            .process(&mut audio[..range.end], block)?;
-        publish(out, false, |f| audio::encode(f, &audio[range]))
+        publish(out, false, |f| audio::encode(f, &audio[range]))?;
+        println!("{}", serde_json::to_string(&timing)?);
+        Ok(())
     }
 }

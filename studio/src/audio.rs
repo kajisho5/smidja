@@ -5,7 +5,7 @@ use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::io::{Cursor, Seek, Write};
 
 pub type Frame = [f32; 2];
-pub const TAIL: usize = RATE as usize / 10;
+pub const MAX_TAIL: usize = RATE as usize * 20;
 pub const MAX_FRAMES: usize = RATE as usize * 60 * 5;
 
 pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>> {
@@ -17,7 +17,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>> {
     );
     let length = r.duration() as usize;
     ensure!(
-        (1..=MAX_FRAMES + TAIL).contains(&length),
+        (1..=MAX_FRAMES + MAX_TAIL).contains(&length),
         "invalid audio length"
     );
     let mut frames = Vec::with_capacity(length);
