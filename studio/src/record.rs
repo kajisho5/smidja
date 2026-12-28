@@ -1,4 +1,5 @@
 //! Bounded capture via the PipeWire CLI. Never monitor the input automatically.
+pub mod alignment;
 use crate::{
     audio::{Frame, MAX_FRAMES},
     host::{BLOCK, RATE},
@@ -15,12 +16,14 @@ use std::{
     time::Instant,
 };
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Gap {
     before_frame: usize,
     wait_ms: u128,
 }
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Capture {
     source: String,
     rate: u32,

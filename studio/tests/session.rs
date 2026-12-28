@@ -560,3 +560,56 @@ fn live_graph_matches_offline_for_offset_bus_send_and_key() {
     l.run(&["live-mix", "mix.json", "bad.wav", g, duck, late], false);
     assert!(!l.file("bad.wav").exists());
 }
+
+#[test]
+fn align_recording_keeps_original_and_rejects_bad_calibration() {
+    let l = Lab::new();
+    let dir = l.file("recording");
+    fs::create_dir(&dir).unwrap();
+    input(&dir.join("take.wav"), 1162, true);
+    let original = fs::read(dir.join("take.wav")).unwrap();
+    let receipt = dir.join("receipt.json");
+    let mut info = serde_json::json!({"source":"test-in","rate":48000,"requested_frames":1162,"recorded_frames":1162,"end_reason":"complete","input_stalls":[]});
+    fs::write(&receipt, info.to_string()).unwrap();
+    let mut p = l.json(&["calibrate", "b.wav", "recording", "profile.json"], true);
+    assert_eq!(p["delay_frames"], 137);
+    let aligned = l.json(
+        &["align-recording", "recording", "profile.json", "aligned"],
+        true,
+    );
+    assert_eq!(aligned["frames"], 1025);
+    assert_eq!(
+        samples(l.file("aligned/take.wav"))[2048],
+        1000000. / 8388608.
+    );
+    assert_eq!(fs::read(dir.join("take.wav")).unwrap(), original);
+    l.run(
+        &["align-recording", "aligned", "profile.json", "twice"],
+        false,
+    );
+    l.run(&["calibrate", "a.wav", "recording", "bad.json"], false);
+    let args = ["align-recording", "recording", "profile.json", "bad"];
+    info["input_stalls"] = serde_json::json!([{"before_frame":100,"wait_ms":123}]);
+    fs::write(&receipt, info.to_string()).unwrap();
+    l.run(&args, false);
+    info["input_stalls"] = serde_json::json!([]);
+    info["source"] = "other".into();
+    fs::write(&receipt, info.to_string()).unwrap();
+    l.run(&args, false);
+    p["source"] = "other".into();
+    p["delay_frames"] = 138.into();
+    fs::write(l.file("profile.json"), p.to_string()).unwrap();
+    l.run(&args, false);
+    assert!(!l.file("bad").exists());
+    assert!(!l.file("bad.json").exists());
+}
+
+#[test]
+fn calibration_pulse_is_unique_and_low_level() {
+    let l = Lab::new();
+    l.run(&["calibration-pulse", "pulse.wav"], true);
+    let pulse = samples(l.file("pulse.wav"));
+    assert_eq!(pulse.len(), 96000);
+    assert_eq!(pulse[24_000..24_002], [0.125; 2]);
+    assert_eq!(pulse.iter().filter(|&&v| v != 0.).count(), 2);
+}

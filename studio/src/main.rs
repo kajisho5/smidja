@@ -17,6 +17,9 @@ use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja record PIPEWIRE_TARGET TAKE_DIR FRAMES
+  smidja calibration-pulse OUT.wav
+  smidja calibrate REFERENCE.wav RETURN_TAKE PROFILE.json
+  smidja align-recording TAKE_DIR PROFILE.json NEW_TAKE_DIR
   smidja media-engines
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
@@ -40,6 +43,13 @@ fn main() -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] | ["--help"] | ["help"] => println!("{HELP}"),
+        ["calibration-pulse", out] => record::alignment::pulse(Path::new(out))?,
+        ["calibrate", reference, recorded, out] => {
+            record::alignment::calibrate(Path::new(reference), Path::new(recorded), Path::new(out))?
+        }
+        ["align-recording", dir, profile, out] => {
+            record::alignment::align(Path::new(dir), Path::new(profile), Path::new(out))?
+        }
         ["record", target, dir, frames] => record::record(target, Path::new(dir), frames.parse()?)?,
         ["media-engines"] => media::list()?,
         ["media-gain", engine, input, out, start, end, gain] => media::edit(
