@@ -1,0 +1,499 @@
+//! FX page. Display order refers to the mix, never the graph's execution order.
+use super::{Panel, short};
+use crate::{
+    host::{COMP, EQ, Effect},
+    insert::{self, Control, Insert},
+    mix::{Mix, Source, graph::Graph},
+    playback::Player,
+};
+use anyhow::{Context, Result};
+use sdl2::{audio::AudioDevice, event::Event, keyboard::Keycode, mouse::MouseButton};
+use std::{path::Path, sync::Arc};
+use volund::{
+    dsp::{Compressor, Filter},
+    view::{
+        at,
+        sheet::{FAINT, HINT, INK, MARKS, NAME, SOFT, Sheet, Side, TITLE, UNIT},
+    },
+};
+
+#[derive(Default, Clone)]
+pub struct Rack {
+    pub slots: Vec<Option<Insert>>,
+    tracks: Vec<usize>,
+    selected: usize,
+    top: usize,
+    focus: usize,
+    side: Vec<Option<String>>,
+    choices: Vec<Insert>,
+}
+#[derive(Default, Clone)]
+pub struct History {
+    drag: Option<(usize, usize, Option<Insert>)>,
+    undo: Vec<Arc<(usize, Option<Insert>)>>,
+    redo: Vec<Arc<(usize, Option<Insert>)>>,
+}
+const LEFT: f32 = 691.;
+const RIGHT: f32 = 981.;
+const Y: i32 = 190;
+const STEP: i32 = 62;
+fn log(k: &Control) -> bool {
+    matches!(k.key, "frequency" | "q" | "attack" | "release" | "tone")
+}
+fn scale(k: &Control, v: f32) -> f32 {
+    if log(k) {
+        (v / k.min).ln() / (k.max / k.min).ln()
+    } else {
+        (v - k.min) / (k.max - k.min)
+    }
+}
+fn value(k: &Control, x: f32) -> f32 {
+    let t = x.clamp(0., 1.);
+    let n = if log(k) {
+        k.min * (k.max / k.min).powf(t)
+    } else {
+        k.min + t * (k.max - k.min)
+    };
+    let f = match k.key {
+        "frequency" | "tone" => 1.,
+        "q" => 100.,
+        _ => 10.,
+    };
+    ((n * f).round() / f).clamp(k.min, k.max)
+}
+fn label(id: &str) -> &'static str {
+    match id {
+        COMP => "Compressor",
+        EQ => "EQ",
+        crate::host::BLADE => "First Blade",
+        crate::host::PRODUCT => "Gain",
+        crate::host::LATE => "Late",
+        crate::host::DUCK => "Duck",
+        _ => "Original",
+    }
+}
+impl Rack {
+    pub fn new(m: &Mix) -> Self {
+        let tracks: Vec<_> = m
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| matches!(n.source, Source::Track { .. }).then_some(i))
+            .collect();
+        let selected = tracks
+            .iter()
+            .copied()
+            .find(|&i| m.nodes[i].insert.is_some())
+            .unwrap_or(tracks[0]);
+        Self {
+            slots: m.nodes.iter().map(|n| n.insert.clone()).collect(),
+            selected,
+            side: m.nodes.iter().map(|n| n.sidechain.clone()).collect(),
+            tracks,
+            ..Default::default()
+        }
+    }
+    pub fn discover(&mut self, paths: &[&str]) -> Result<()> {
+        for path in paths {
+            let device = Insert::from_path(Path::new(path))?;
+            if matches!(device.product.as_str(), COMP | EQ) {
+                self.choices.push(device);
+            }
+        }
+        Ok(())
+    }
+    pub fn select(&mut self, panel: &[super::Row], name: &str) -> Result<()> {
+        let pos = self
+            .tracks
+            .iter()
+            .position(|&i| panel[i + 1].id == name)
+            .context("unknown FX track")?;
+        self.selected = self.tracks[pos];
+        self.top = pos.saturating_sub(6);
+        Ok(())
+    }
+    pub fn apply(&self, m: &Mix, levels: &[f32]) -> Mix {
+        let mut copy = m.clone();
+        for ((n, g), slot) in copy.nodes.iter_mut().zip(levels).zip(&self.slots) {
+            n.level = *g;
+            n.insert = slot.clone();
+        }
+        copy
+    }
+
+    pub fn draw(&self, to: &mut Sheet, p: &Panel) {
+        to.text("TRACK", at(24., 113.), MARKS, SOFT, Side::Left);
+        for (r, &i) in self.tracks.iter().skip(self.top).take(7).enumerate() {
+            let y = 149. + r as f32 * 57.;
+            if self.selected == i {
+                to.line(at(10., y - 16.), at(10., y + 22.), 3., INK);
+            }
+            to.text(
+                &short(&p.rows[i + 1].id, 17),
+                at(24., y),
+                NAME,
+                if self.selected == i { INK } else { SOFT },
+                Side::Left,
+            );
+            let kind = self.slots[i]
+                .as_ref()
+                .map_or("Original", |s| label(&s.product));
+            to.text(kind, at(24., y + 18.), UNIT, SOFT, Side::Left);
+        }
+        to.line(at(198., 78.), at(198., 572.), 1., HINT);
+        let insert = self.slots[self.selected].as_ref();
+        let active = insert.map_or("", |v| v.product.as_str());
+        for (n, id) in ["", COMP, EQ].iter().enumerate() {
+            let x = 224. + n as f32 * 128.;
+            let enabled = id.is_empty() || self.choices.iter().any(|v| v.product == *id);
+            to.text(
+                label(id),
+                at(x, 116.),
+                NAME,
+                if *id == active {
+                    INK
+                } else if enabled || !p.live {
+                    SOFT
+                } else {
+                    HINT
+                },
+                Side::Left,
+            );
+            if *id == active {
+                to.line(at(x, 130.), at(x + 92., 130.), 2., INK);
+            }
+        }
+        let source = self.side[self.selected].as_deref().unwrap_or("Main");
+        to.text(
+            &format!("Key   /   {}", short(source, 22)),
+            at(982., 116.),
+            UNIT,
+            SOFT,
+            Side::Right,
+        );
+        to.line(at(222., 145.), at(982., 145.), 1., HINT);
+        if let Some(ins) = insert {
+            let controls = insert::controls(&ins.product).unwrap();
+            to.text(label(&ins.product), at(224., 189.), TITLE, INK, Side::Left);
+            for (i, k) in controls.iter().enumerate() {
+                let v = ins.values[k.key];
+                let y = (Y + i as i32 * STEP) as f32;
+                let color = if i == self.focus { INK } else { SOFT };
+                let title = match k.key {
+                    "q" => "Q",
+                    k => k,
+                };
+                to.text(title, at(LEFT, y - 4.), NAME, color, Side::Left);
+                let readout = match k.key {
+                    "ratio" => format!("{v:.1} : 1"),
+                    "q" => format!("{v:.2}"),
+                    "frequency" | "tone" => format!("{v:.0} Hz"),
+                    _ => format!("{v:.1} {}", k.unit),
+                };
+                to.text(&readout, at(RIGHT, y - 4.), NAME, INK, Side::Right);
+                let x = LEFT + (RIGHT - LEFT) * scale(k, v);
+                to.line(at(LEFT, y + 14.), at(RIGHT, y + 14.), 3., HINT);
+                to.line(at(LEFT, y + 14.), at(x, y + 14.), 3., color);
+                to.line(at(x, y + 6.), at(x, y + 22.), 6., INK);
+            }
+            if matches!(active, EQ | COMP) {
+                curve(to, ins);
+            }
+        } else {
+            to.text("Original insert", at(224., 205.), TITLE, INK, Side::Left);
+            to.text(
+                "Choose Compressor or EQ above to replace this track's insert.",
+                at(224., 240.),
+                NAME,
+                SOFT,
+                Side::Left,
+            );
+            to.text(
+                "Supply the trusted CLAP files when opening the studio.",
+                at(224., 268.),
+                UNIT,
+                SOFT,
+                Side::Left,
+            );
+        }
+        to.line(at(0., 572.), at(1024., 572.), 1., HINT);
+        to.text("Drag to adjust    Double-click to reset    Up / down select    Left / right adjust    Z / Y undo / redo    S save copy",at(24.,601.),UNIT,SOFT,Side::Left);
+    }
+}
+
+fn curve(to: &mut Sheet, s: &Insert) {
+    let eq = s.product == EQ;
+    let v = &s.values;
+    let mut f: [Filter; 3] = Default::default();
+    let mut compressor = Compressor::default();
+    if eq {
+        f[0].low_shelf(120., 0.707, v["low"]);
+        f[1].bell(v["frequency"], v["q"], v["mid"]);
+        f[2].high_shelf(8000., 0.707, v["high"]);
+    } else {
+        compressor.set(v["threshold"], v["ratio"], v["knee"]);
+    }
+    let x = |t: f32| 262. + 382. * t;
+    let y = |t: f32| 460. - 230. * t.clamp(0., 1.);
+    for i in 0..=4 {
+        let t = i as f32 / 4.;
+        let db = if eq { -24. + 48. * t } else { -60. + 60. * t };
+        to.text(
+            &format!("{db:.0}"),
+            at(251., y(t) + 4.),
+            MARKS,
+            SOFT,
+            Side::Right,
+        );
+        to.line(
+            at(x(0.), y(t)),
+            at(x(1.), y(t)),
+            1.,
+            if db == 0. { SOFT } else { HINT },
+        );
+    }
+    let ticks = if eq {
+        ["20", "100", "500", "2k", "10k", "20k"]
+    } else {
+        ["-60", "-48", "-36", "-24", "-12", "0"]
+    };
+    for (i, name) in ticks.into_iter().enumerate() {
+        let t = if eq {
+            ([1f32, 5., 25., 100., 500., 1000.][i]).log10() / 3.
+        } else {
+            i as f32 / 5.
+        };
+        to.line(at(x(t), 230.), at(x(t), 460.), 1., FAINT);
+        to.text(name, at(x(t) - 6., 480.), MARKS, SOFT, Side::Left);
+    }
+    if !eq {
+        to.line(at(x(0.), y(0.)), at(x(1.), y(1.)), 1., SOFT);
+    }
+    let mut last = None;
+    for i in 0..=382 {
+        let t = i as f32 / 382.;
+        let result = if eq {
+            let hz = 20. * 1000f32.powf(t);
+            let gain: f32 = f.iter().map(|b| b.response(hz)).product();
+            0.5 + 20. * gain.log10() / 48.
+        } else {
+            let input = t * 60. - 60.;
+            t + (v["makeup"] - compressor.curve(input)) / 60.
+        };
+        let next = at(x(t), y(result));
+        if let Some(previous) = last {
+            to.line(previous, next, 2., INK);
+        }
+        last = Some(next);
+    }
+    to.text(
+        if eq {
+            "Frequency (Hz)   /   Gain (dB)"
+        } else {
+            "Input (dB)   /   Output (dB)"
+        },
+        at(262., 516.),
+        UNIT,
+        SOFT,
+        Side::Left,
+    );
+}
+
+impl History {
+    pub fn idle_motion(&self, e: &Event) -> bool {
+        self.drag.is_none() && matches!(e, Event::MouseMotion { .. })
+    }
+
+    fn finish(&mut self, r: &Rack) {
+        if let Some((row, _, before)) = self.drag.take()
+            && r.slots[row] != before
+        {
+            self.undo.push(Arc::new((row, before)));
+            self.redo.clear();
+        }
+    }
+    pub fn handle(&mut self, e: &Event, r: &mut Rack) -> Result<bool> {
+        let row = r.selected;
+        if matches!(
+            e,
+            Event::MouseButtonDown { .. }
+                | Event::KeyDown { .. }
+                | Event::MouseButtonUp { .. }
+                | Event::Window {
+                    win_event: sdl2::event::WindowEvent::FocusLost,
+                    ..
+                }
+        ) {
+            self.finish(r);
+        }
+        match *e {
+            Event::MouseWheel { y, .. } => {
+                r.top = r
+                    .top
+                    .saturating_add_signed(-(y as isize))
+                    .min(r.tracks.len().saturating_sub(7));
+            }
+            Event::MouseButtonDown {
+                mouse_btn: MouseButton::Left,
+                x,
+                y,
+                clicks,
+                ..
+            } if y >= 78 => {
+                if (0..198).contains(&x) && (120..519).contains(&y) {
+                    if let Some(&i) = r.tracks.get(r.top + ((y - 120) / 57) as usize) {
+                        r.selected = i;
+                        r.focus = 0;
+                    }
+                } else if (224..608).contains(&x) && y <= 145 {
+                    let product = ["", COMP, EQ][((x - 224) / 128) as usize];
+                    if product == r.slots[row].as_ref().map_or("", |s| s.product.as_str()) {
+                        return Ok(true);
+                    }
+                    let new = if product.is_empty() {
+                        None
+                    } else {
+                        let choice = r
+                            .choices
+                            .iter()
+                            .find(|s| s.product == product)
+                            .context("Supply the CLAP at open")?;
+                        choice.validate(r.side[row].is_some())?;
+                        Some(choice.clone())
+                    };
+                    self.undo
+                        .push(Arc::new((row, std::mem::replace(&mut r.slots[row], new))));
+                    self.redo.clear();
+                    r.focus = 0;
+                } else if (LEFT - 10. ..=RIGHT + 10.).contains(&(x as f32))
+                    && y >= Y - 21
+                    && let Some(s) = &mut r.slots[row]
+                {
+                    let i = ((y - Y + 21) / STEP) as usize;
+                    if let Some(k) = insert::controls(&s.product)?.get(i) {
+                        r.focus = i;
+                        self.drag = Some((row, i, Some(s.clone())));
+                        let v = if clicks > 1 {
+                            k.default
+                        } else {
+                            value(k, (x as f32 - LEFT) / (RIGHT - LEFT))
+                        };
+                        *s.values.get_mut(k.key).unwrap() = v;
+                    }
+                }
+            }
+            Event::MouseMotion { x, .. } => {
+                let Some((row, i, _)) = self.drag else {
+                    return Ok(false);
+                };
+                let s = r.slots[row].as_mut().unwrap();
+                let k = &insert::controls(&s.product)?[i];
+                *s.values.get_mut(k.key).unwrap() = value(k, (x as f32 - LEFT) / (RIGHT - LEFT));
+            }
+            Event::KeyDown {
+                keycode: Some(key @ (Keycode::Z | Keycode::Y)),
+                repeat: false,
+                ..
+            } => {
+                let (from, to) = if key == Keycode::Z {
+                    (&mut self.undo, &mut self.redo)
+                } else {
+                    (&mut self.redo, &mut self.undo)
+                };
+                if let Some(entry) = from.pop() {
+                    let (i, old) = Arc::unwrap_or_clone(entry);
+                    to.push(Arc::new((i, std::mem::replace(&mut r.slots[i], old))));
+                    r.selected = i;
+                    r.focus = 0;
+                    let pos = r.tracks.iter().position(|&row| row == i).unwrap();
+                    r.top = r.top.clamp(pos.saturating_sub(6), pos);
+                }
+            }
+            Event::KeyDown {
+                keycode: Some(key @ (Keycode::Up | Keycode::Down | Keycode::Left | Keycode::Right)),
+                ..
+            } => {
+                let Some(s) = &mut r.slots[row] else {
+                    return Ok(true);
+                };
+                let knobs = insert::controls(&s.product)?;
+                if knobs.is_empty() {
+                    return Ok(true);
+                }
+                if key == Keycode::Up {
+                    r.focus = r.focus.saturating_sub(1);
+                } else if key == Keycode::Down {
+                    r.focus = (r.focus + 1).min(knobs.len() - 1);
+                } else {
+                    let k = &knobs[r.focus];
+                    let old = s.values[k.key];
+                    let delta = match k.key {
+                        "q" => 0.01,
+                        "frequency" | "tone" => 1.,
+                        _ => 0.1,
+                    };
+                    let step = if key == Keycode::Left { -delta } else { delta };
+                    let new = (((old + step) / delta).round() * delta).clamp(k.min, k.max);
+                    if new != old {
+                        self.undo.push(Arc::new((row, Some(s.clone()))));
+                        self.redo.clear();
+                        *s.values.get_mut(k.key).unwrap() = new;
+                    }
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+// The current graph keeps playing during validation and file I/O. Install the
+// replacement only after its history has been rebuilt at the paused cursor.
+pub fn sync(
+    old: &Rack,
+    p: &mut Panel,
+    mix: &Mix,
+    (path, plugins): (&Path, &[&str]),
+    device: &mut AudioDevice<Player>,
+    effects: &mut Vec<Effect>,
+) -> Result<()> {
+    let row = p.rack.selected;
+    let next = &p.rack.slots[row];
+    if old.slots[row] == *next {
+        return Ok(());
+    }
+    if let (Some(a), Some(b)) = (&old.slots[row], next)
+        && a.sha256 == b.sha256
+    {
+        for (i, k) in insert::controls(&b.product)?.iter().enumerate() {
+            if a.values[k.key] != b.values[k.key] {
+                let text = format!("{} {}", b.values[k.key], k.unit);
+                device.lock().graph.as_mut().unwrap().parameter(
+                    effects,
+                    row,
+                    i,
+                    text.trim_end(),
+                )?;
+            }
+        }
+        return Ok(());
+    }
+    let copy = p.rack.apply(mix, &p.levels);
+    let (mut graph, owners) = Graph::prepare(&copy, path, plugins)?;
+    device.pause();
+    let pos = device.lock().cursor.frame.min(graph.frames);
+    if let Err(e) = graph.seek(pos) {
+        device.resume();
+        graph.finish(owners);
+        anyhow::bail!(e);
+    }
+    p.len = graph.frames;
+    let prior = {
+        let mut player = device.lock();
+        player.cursor.frame = pos;
+        player.graph.replace(graph).unwrap()
+    };
+    device.resume();
+    prior.finish(std::mem::replace(effects, owners));
+    Ok(())
+}

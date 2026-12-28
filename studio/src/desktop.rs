@@ -1,5 +1,6 @@
 //! Native views of the same mix. Edited levels are saved to a separate file.
 mod console;
+mod rack;
 use crate::{
     audio::Frame,
     host::RATE,
@@ -29,7 +30,7 @@ const WIDTH: usize = W - X - 24;
 const TOP: usize = 116;
 const ROW: usize = 76;
 const VISIBLE: usize = 6;
-const VIEWS: [&str; 3] = ["Timeline", "Console", "Wire"];
+const VIEWS: [&str; 4] = ["Timeline", "Console", "Wire", "FX"];
 
 struct Row {
     id: String,
@@ -93,6 +94,7 @@ struct Panel {
     levels: Vec<f32>,
     notice: String,
     live: bool,
+    rack: rack::Rack,
 }
 fn short(s: &str, n: usize) -> String {
     if s.chars().count() > n {
@@ -109,7 +111,11 @@ impl Piece for Panel {
         to.text("SMIDJA", at(24., 38.), TITLE, INK, Side::Left);
         to.text("48 kHz   /   Stereo", at(24., 60.), UNIT, SOFT, Side::Left);
         for (i, name) in VIEWS.iter().enumerate() {
-            let x = X as f32 + i as f32 * 112.;
+            let x = if i == 3 {
+                505.
+            } else {
+                X as f32 + i as f32 * 112.
+            };
             to.text(
                 name,
                 at(x, 43.),
@@ -118,7 +124,12 @@ impl Piece for Panel {
                 Side::Left,
             );
             if i == self.view {
-                to.line(at(x, 58.), at(x + 72., 58.), 2., INK);
+                to.line(
+                    at(x, 58.),
+                    at(x + if i >= 2 { 42. } else { 72. }, 58.),
+                    2.,
+                    INK,
+                );
             }
         }
         to.text("Save copy   S", at(570., 38.), NAME, INK, Side::Left);
@@ -138,6 +149,10 @@ impl Piece for Panel {
         );
         to.text("Stop", at(915., 43.), TITLE, SOFT, Side::Left);
         to.line(at(0., 78.), at(W as f32, 78.), 1., HINT);
+        if self.view == 3 {
+            self.rack.draw(to, self);
+            return;
+        }
         to.text("Listen", at(24., 104.), UNIT, SOFT, Side::Left);
         if self.view == 1 {
             to.text("Gain", at(X as f32, 104.), UNIT, SOFT, Side::Left);
@@ -281,7 +296,7 @@ impl Panel {
                 Keycode::Home => c.stop(),
                 Keycode::Left => c.seek(c.frame.saturating_sub(RATE as usize), self.len),
                 Keycode::Right => c.seek(c.frame + RATE as usize, self.len),
-                Keycode::Tab => self.view = (self.view + 1) % 3,
+                Keycode::Tab => self.view = (self.view + 1) % VIEWS.len(),
                 _ => {}
             },
             Event::MouseWheel { y, .. } => {
@@ -299,12 +314,13 @@ impl Panel {
                 let (x, y) = (x as usize, y as usize);
                 if y < 78 {
                     match x {
-                        X..=543 => self.view = (x - X) / 112,
+                        X..=489 => self.view = (x - X) / 112,
+                        490..=543 => self.view = 3,
                         780..=883 => c.toggle(self.len),
                         884..=980 => c.stop(),
                         _ => {}
                     }
-                } else if y < TOP + ROW * VISIBLE {
+                } else if self.view != 3 && y < TOP + ROW * VISIBLE {
                     if (X..=X + WIDTH).contains(&x)
                         && (self.view == 0 || (y < TOP && self.view == 2))
                     {
@@ -334,11 +350,18 @@ fn panel(mix: &Mix, player: &Player) -> Panel {
         rows: Arc::new(rows(mix, &player.signals)),
         len: player.signals[0].len(),
         levels: mix.levels(),
+        rack: rack::Rack::new(mix),
         ..Panel::default()
     }
 }
 pub fn snapshot(mix: &Mix, player: &Player, view: &str, out: &std::path::Path) -> Result<()> {
     let mut panel = panel(mix, player);
+    let view = if let Some(name) = view.strip_prefix("FX:") {
+        panel.rack.select(&panel.rows, name)?;
+        "FX"
+    } else {
+        view
+    };
     panel.view = VIEWS
         .iter()
         .position(|v| *v == view)
@@ -366,6 +389,8 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
         player.signals.clear();
     }
     let mut editor = Editor::default();
+    let mut history = rack::History::default();
+    let mut saved_slots = panel.rack.slots.clone();
     let mut saved = panel.levels.clone();
     let mut warned = false;
     let mut meters = vec![0f32; panel.rows.len()];
@@ -385,6 +410,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     let mut prev = None;
     let mut effects = vec![];
     if let Some((path, plugins)) = session {
+        panel.rack.discover(plugins)?;
         let (graph, instances) = crate::mix::graph::Graph::prepare(mix, path, plugins)?;
         if graph.frames != panel.len {
             graph.finish(instances);
@@ -413,6 +439,43 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 ) {
                     warned = false;
                 }
+                if panel.view == 3
+                    && let Some(args) = session
+                {
+                    if history.idle_motion(&event) {
+                        continue;
+                    }
+                    let before = panel.rack.clone();
+                    let backup = history.clone();
+                    let edit = history.handle(&event, &mut panel.rack).and_then(|handled| {
+                        if handled {
+                            rack::sync(&before, &mut panel, mix, args, &mut device, &mut effects)?;
+                        }
+                        Ok(handled)
+                    });
+                    match edit {
+                        Ok(false) => {}
+                        Ok(true) => {
+                            panel.notice =
+                                if panel.levels == saved && saved_slots == panel.rack.slots {
+                                    "Saved"
+                                } else {
+                                    "Unsaved"
+                                }
+                                .into();
+                            prev = None;
+                            continue;
+                        }
+                        Err(e) => {
+                            panel.rack = before;
+                            history = backup;
+                            eprintln!("FX: {e:#}");
+                            panel.notice = e.to_string();
+                            prev = None;
+                            continue;
+                        }
+                    }
+                }
                 match editor.handle(&event, &mut panel) {
                     Action::Level(i) => {
                         let mut player = device.lock();
@@ -421,19 +484,25 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             g.set_level(i, panel.levels[i], playing);
                         }
                         drop(player);
-                        panel.notice = if panel.levels == saved {
-                            "Saved levels"
-                        } else {
-                            "Unsaved"
-                        }
-                        .into();
+                        panel.notice =
+                            if panel.levels == saved && saved_slots == panel.rack.slots {
+                                "Saved levels"
+                            } else {
+                                "Unsaved"
+                            }
+                            .into();
                         prev = None;
                     }
                     Action::Save => {
                         if let Some((path, _)) = session {
-                            panel.notice = match console::save(mix, path, &panel.levels) {
+                            panel.notice = match console::save(
+                                mix,
+                                path,
+                                &panel.rack.apply(mix, &panel.levels),
+                            ) {
                                 Ok(dest) => {
                                     saved.clone_from(&panel.levels);
+                                    saved_slots.clone_from(&panel.rack.slots);
                                     println!("saved {}", dest.display());
                                     format!("Saved {}", dest.file_name().unwrap().to_string_lossy())
                                 }
@@ -450,7 +519,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 let mut player = device.lock();
                 let old = player.cursor.frame;
                 if !panel.handle(event, &mut player.cursor) {
-                    if warned || saved == panel.levels {
+                    if warned || (saved == panel.levels && saved_slots == panel.rack.slots) {
                         return Ok(());
                     }
                     player.cursor.playing = false;
@@ -504,7 +573,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 }
             }
             let x = X + (WIDTH * c.frame / panel.len);
-            if panel.view != 1 {
+            if matches!(panel.view, 0 | 2) {
                 canvas.set_draw_color(Color::RGB(255, 160, 91));
                 canvas
                     .fill_rect(Rect::new(
@@ -553,7 +622,7 @@ mod tests {
         (mix, player)
     }
     #[test]
-    fn three_views_share_transport_and_leave_master_and_routes_intact() {
+    fn four_views_share_transport_and_leave_master_and_routes_intact() {
         let (m, mut p) = session();
         let saved = serde_json::to_vec(&m).unwrap();
         let mut gui = panel(&m, &p);
@@ -565,13 +634,13 @@ mod tests {
         p.callback(&mut out);
         assert_eq!(out, [0.125, -0.125]);
         gui.handle(click(30, 152), &mut p.cursor);
-        for (i, x) in [220, 340, 460].into_iter().enumerate() {
+        for (i, x) in [220, 340, 460, 510].into_iter().enumerate() {
             gui.handle(click(x, 40), &mut p.cursor);
             assert_eq!(gui.view, i);
             p.callback(&mut out);
             assert_eq!(out, [0.25, -0.25]);
         }
-        assert_eq!(p.cursor.frame, 24004);
+        assert_eq!(p.cursor.frame, 24005);
         gui.handle(click(924, 43), &mut p.cursor);
         assert!(!p.cursor.playing);
         assert_eq!(p.cursor.frame, 0);
@@ -652,6 +721,47 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[ignore = "requires forged EQ and compressor"]
+    fn control_events_reach_the_live_processors() -> Result<()> {
+        use crate::mix::graph::Graph;
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let path = dir.join("mix.json");
+        let wav = dir.join("in.wav");
+        crate::audio::encode(std::fs::File::create(&wav)?, &vec![[0.125, -0.125]; 48000])?;
+        let eq = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/eq/build/SMIDJA EQ.clap"
+        );
+        let comp = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/compressor/build/SMIDJA Compressor.clap"
+        );
+        crate::project::Project::create(&dir.join("dry"), Path::new(eq), &[&wav])?;
+        Mix::create(&path, &["dry"])?;
+        let mut m = Mix::read(&path)?;
+        for (plugin, i) in [(eq, 0), (comp, 5)] {
+            m.nodes[0].insert = Some(crate::insert::Insert::from_path(Path::new(plugin))?);
+            let (mut g, mut owners) = Graph::prepare(&m, &path, &[plugin])?;
+            let mut samples = [[0.; 2]; 512];
+            g.run(0, &mut samples).map_err(Error::msg)?;
+            let before = samples[511][0];
+            g.parameter(&mut owners, 0, i, "-3 dB")?;
+            g.parameter(&mut owners, 0, i, "6 dB")?;
+            for j in 1..32 {
+                g.run(j * 512, &mut samples).map_err(Error::msg)?;
+            }
+            g.finish(owners);
+            assert!(
+                samples[511][0] > 1.8 * before,
+                "{plugin} {}",
+                samples[511][0]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires SDL_AUDIODRIVER=dummy and SDL_VIDEODRIVER=dummy"]
     fn virtual_audio_device_advances_and_window_accepts_events() {
         assert_eq!(std::env::var("SDL_AUDIODRIVER").as_deref(), Ok("dummy"));
@@ -682,7 +792,17 @@ mod tests {
         crate::project::Project::create(&dir.join("dry"), &plugin, &[&wav]).unwrap();
         Mix::create(&path, &["dry"]).unwrap();
         let m = Mix::read(&path).unwrap();
-        let plugins = &[plugin.to_str().unwrap()];
+        let plugins = &[
+            plugin.to_str().unwrap(),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/plugins/compressor/build/SMIDJA Compressor.clap"
+            ),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/plugins/eq/build/SMIDJA EQ.clap"
+            ),
+        ];
         let player = Player::new(&m, m.render(&path, plugins).unwrap());
         let sender = sdl.event().unwrap().event_sender();
         let controller = std::thread::spawn(move || {
@@ -694,6 +814,15 @@ mod tests {
                 key(Keycode::Escape),
                 click(600, 40),
                 key(Keycode::Z),
+                key(Keycode::S),
+                click(510, 40),
+                click(380, 112),
+                click(740, 205),
+                key(Keycode::S),
+                click(510, 115),
+                click(900, 266),
+                key(Keycode::Z),
+                key(Keycode::Y),
                 key(Keycode::S),
                 click(460, 40),
                 click(924, 43),
@@ -711,6 +840,16 @@ mod tests {
             edited.render(&path, plugins).unwrap().master[512],
             [0.0625, -0.0625]
         );
+        for (file, product, key) in [
+            ("mix-003.json", crate::host::COMP, "threshold"),
+            ("mix-004.json", crate::host::EQ, "mid"),
+        ] {
+            let copy = Mix::read(&dir.join(file)).unwrap();
+            let insert = copy.nodes[0].insert.as_ref().unwrap();
+            assert_eq!(insert.product, product);
+            assert_ne!(insert.values[key], if key == "mid" { 0. } else { -18. });
+            copy.render(&path, plugins).unwrap();
+        }
         for file in ["mix.json", "mix-002.json"] {
             assert_eq!(Mix::read(&dir.join(file)).unwrap().levels(), [1.]);
         }

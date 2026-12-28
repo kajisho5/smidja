@@ -235,3 +235,14 @@ eq="plugins/eq/build/SMIDJA EQ.clap"
 - Compressorは左右連動。threshold、ratio、knee、attack、release、makeupを調整できる。SMIDJAは検出入力の配線がない場合に主信号を検出側にも渡す。時間単位はms、音量はdB。
 - EQは120 Hzローシェルフ、可変ベル、8 kHzハイシェルフ。low、mid、highはdB、frequencyはHz、qはベルのQ。余韻は0.5秒確保する。
 - CLIの交換先は上記2つ、Plain Gain、First Blade、Late、Duckに限定する。First Bladeの交換先はSoft固定でmix、output、drive、toneを調整できる。旧形式のミックスも読み込める。インサート指定のあるミックスは対応版で開く。
+
+## 16　FX画面で聴きながら調整する
+
+```sh
+"$s" studio mix.json "$gain" "$late" "$comp" "$eq"
+"$s" snapshot comp.json FX:Dry comp.png "$comp" "$late"
+```
+
+起動時に現在の機材と交換候補のCLAPを渡す。Originalで曲の保存状態に戻すときにも元のCLAPが要る。FXタブの左でトラック、上で機材を選ぶ。検出入力が必要な配線でEQを選ぶと拒否する。機材の準備が済んだ後、再生を一時止めて新しい処理履歴を作り、同じ位置から再開する。長さが短くなる場合は新しい末尾まで。波形は開いた時点の参考表示。
+
+右のスライダーはドラッグ、ダブルクリックで初期値、上下キーで選択、左右キーで微調整。グラフはコンプの定常入出力またはEQの周波数応答を示す。再生中は次の処理ブロックに向けて値を渡し、同じパラメーターの連続操作は最後の値にまとめる。FXのZとYで機材と値の変更を戻す・やり直す。Consoleの音量履歴とは独立。Sで現在の音量と機材設定をまとめて連番の別ファイルに保存する。操作の時系列は記録しない。

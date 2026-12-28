@@ -102,7 +102,7 @@ impl Editor {
     }
 }
 
-pub fn save(mix: &Mix, path: &Path, levels: &[f32]) -> Result<PathBuf> {
+pub fn save(mix: &Mix, path: &Path, copy: &Mix) -> Result<PathBuf> {
     let stem = path
         .file_stem()
         .context("invalid source mix")?
@@ -110,7 +110,7 @@ pub fn save(mix: &Mix, path: &Path, levels: &[f32]) -> Result<PathBuf> {
     for i in 1..=9999 {
         let dest = path.with_file_name(format!("{stem}-{i:03}.json"));
         if !dest.try_exists()? {
-            mix.save_levels(path, &dest, levels)?;
+            mix.save_copy(path, &dest, copy)?;
             return Ok(dest);
         }
     }

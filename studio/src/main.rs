@@ -32,7 +32,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja live-mix MIX.json OUT.wav|- TRUSTED.clap [...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio MIX.json TRUSTED.clap [...]  (build with --features desktop)
-  smidja snapshot MIX.json Timeline|Console|Wire OUT.png TRUSTED.clap [...]  (desktop)
+  smidja snapshot MIX.json Timeline|Console|Wire|FX[:TRACK] OUT.png TRUSTED.clap [...]  (desktop)
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE

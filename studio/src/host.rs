@@ -121,16 +121,21 @@ impl Effect {
         Ok(Self(plugin, id))
     }
 
+    pub fn normalized(&mut self, id: u32, value: &str) -> Result<f64> {
+        let h = self.0.plugin_handle();
+        h.get_extension::<PluginParams>()
+            .context("missing CLAP parameters")?
+            .text_to_value(&h, ClapId::new(id), &std::ffi::CString::new(value)?)
+            .context("invalid parameter")
+    }
     pub fn set(&mut self, id: u32, value: &str) -> Result<()> {
+        let v = self.normalized(id, value)?;
         let id = ClapId::new(id);
         let params = self
             .0
             .plugin_handle()
             .get_extension::<PluginParams>()
             .context("missing CLAP parameters")?;
-        let v = params
-            .text_to_value(&self.0.plugin_handle(), id, &std::ffi::CString::new(value)?)
-            .context("invalid parameter")?;
         let event = [ParamValueEvent::new(0, id, Pckn::match_all(), v)];
         params.flush(
             &mut self.0.inactive_plugin_handle().context("active")?,
@@ -261,6 +266,7 @@ impl Effect {
                 processor,
                 keyed: accepts_key(self.1),
                 use_main: self.1 == COMP,
+                pending: [None; 6],
                 ports_in: AudioPorts::with_capacity(4, 2),
                 ports_out: AudioPorts::with_capacity(2, 1),
                 input: [[0.; BLOCK]; 2],
@@ -280,6 +286,7 @@ pub struct Stream {
     processor: StartedPluginAudioProcessor<Host>,
     keyed: bool,
     use_main: bool,
+    pending: [Option<f64>; 6],
     ports_in: AudioPorts,
     ports_out: AudioPorts,
     input: [[f32; BLOCK]; 2],
@@ -287,6 +294,11 @@ pub struct Stream {
     output: [[f32; BLOCK]; 2],
 }
 impl Stream {
+    #[cfg(feature = "desktop")]
+    pub fn set(&mut self, index: usize, value: f64) {
+        self.pending[index] = Some(value);
+    }
+
     #[cfg(feature = "desktop")]
     pub fn reset(&mut self) {
         self.processor.reset();
@@ -339,11 +351,21 @@ impl Stream {
             latency: 0,
             channels: AudioPortBufferType::f32_output_only(output.iter_mut().map(|x| &mut x[..n])),
         }]);
+        // Coalesce mouse motion to one event per parameter per audio block.
+        let mut events = [ParamValueEvent::new(0, ClapId::new(2), Pckn::match_all(), 0.); 6];
+        let mut count = 0;
+        for (i, value) in self.pending.iter_mut().enumerate() {
+            if let Some(v) = value.take() {
+                events[count] =
+                    ParamValueEvent::new(0, ClapId::new(i as u32 + 2), Pckn::match_all(), v);
+                count += 1;
+            }
+        }
         processor
             .process(
                 &buffers,
                 &mut out,
-                &InputEvents::empty(),
+                &InputEvents::from_buffer(&&events[..count]),
                 &mut OutputEvents::void(),
                 Some(offset as u64),
                 None,

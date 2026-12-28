@@ -14,6 +14,7 @@ type Edges = Vec<(usize, f32)>;
 type ProcessResult = std::result::Result<(), &'static str>;
 
 struct Track {
+    owner: usize,
     stream: Box<Stream>,
     input: Vec<Frame>,
     start: usize,
@@ -157,6 +158,7 @@ impl Graph {
                         stage.end = start + input.len() + timing.tail_frames;
                         input.resize(input.len() + timing.tail_frames + latency, [0.; 2]);
                         stage.track = Some(Track {
+                            owner: effects.len() - 1,
                             stream: Box::new(stream),
                             input,
                             start,
@@ -242,6 +244,22 @@ impl Graph {
         for (dst, &i) in out[1..].iter_mut().zip(&self.display) {
             *dst = std::mem::take(&mut self.stages[i].peak);
         }
+    }
+    pub fn parameter(
+        &mut self,
+        effects: &mut [Effect],
+        row: usize,
+        index: usize,
+        text: &str,
+    ) -> Result<()> {
+        let track = self.stages[self.display[row]]
+            .track
+            .as_mut()
+            .context("not a track")?;
+        ensure!(index < 6, "unexpected parameter");
+        let value = effects[track.owner].normalized(index as u32 + 2, text)?;
+        track.stream.set(index, value);
+        Ok(())
     }
     pub fn set_level(&mut self, index: usize, gain: f32, playing: bool) {
         let s = &mut self.stages[self.display[index]];
