@@ -644,3 +644,150 @@ fn level_copy_preserves_routes_and_source_and_never_overwrites() {
     }
     assert!(!l.file("bad.json").exists());
 }
+
+fn instrument(slug: &str, name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("plugins/{slug}/build/SMIDJA {name}.clap"))
+        .display()
+        .to_string()
+}
+
+#[test]
+#[ignore = "requires VOLUND, compressor and EQ"]
+fn swap_changes_only_insert_and_original_recalls_exact_state() {
+    let l = Lab::new();
+    let gain = &gain();
+    let comp = &instrument("compressor", "Compressor");
+    let eq = &instrument("eq", "EQ");
+    l.run(&["new", "voice", gain, "b.wav"], true);
+    l.run(&["gain", "voice", "0", gain, "-3"], true);
+    l.run(&["mix-new", "mix.json", "voice"], true);
+    let saved = fs::read(l.file("voice/song.json")).unwrap();
+    l.run(&["mix", "mix.json", "before.wav", gain], true);
+    l.run(
+        &[
+            "mix-insert",
+            "mix.json",
+            "comp.json",
+            "voice",
+            comp,
+            "threshold",
+            "-48",
+            "attack",
+            "0.1",
+        ],
+        true,
+    );
+    l.run(&["mix", "comp.json", "wrong.wav", gain], false);
+    l.run(&["mix", "comp.json", "comp.wav", comp], true);
+    let peak = samples(l.file("comp.wav"))[2048];
+    assert!(peak > 0. && peak < 1_000_000. / 8388608.);
+    l.run(
+        &[
+            "mix-insert",
+            "comp.json",
+            "eq.json",
+            "voice",
+            eq,
+            "mid",
+            "9",
+            "frequency",
+            "1600",
+            "q",
+            "2",
+        ],
+        true,
+    );
+    l.run(&["mix", "eq.json", "eq.wav", eq], true);
+    assert!(
+        samples(l.file("eq.wav"))[2050..]
+            .iter()
+            .any(|v| v.abs() > 0.00001)
+    );
+    l.run(
+        &[
+            "mix-insert",
+            "eq.json",
+            "again.json",
+            "voice",
+            eq,
+            "mid",
+            "-5",
+        ],
+        true,
+    );
+    let m: Value = serde_json::from_slice(&fs::read(l.file("again.json")).unwrap()).unwrap();
+    assert_eq!(m["nodes"][0]["insert"]["values"]["frequency"], 1600.);
+    l.run(
+        &[
+            "mix-insert",
+            "again.json",
+            "reset.json",
+            "voice",
+            "original",
+        ],
+        true,
+    );
+    l.run(&["mix", "reset.json", "reset.wav", gain], true);
+    assert_eq!(
+        fs::read(l.file("before.wav")).unwrap(),
+        fs::read(l.file("reset.wav")).unwrap()
+    );
+    assert_eq!(fs::read(l.file("voice/song.json")).unwrap(), saved);
+    assert_eq!(
+        fs::read(l.file("mix.json")).unwrap(),
+        fs::read(l.file("reset.json")).unwrap()
+    );
+    for (param, value) in [("q", "0"), ("mid", "19"), ("low", "NaN"), ("missing", "0")] {
+        l.run(
+            &[
+                "mix-insert",
+                "mix.json",
+                "bad.json",
+                "voice",
+                eq,
+                param,
+                value,
+            ],
+            false,
+        );
+    }
+    assert!(!l.file("bad.json").exists());
+}
+
+#[test]
+#[ignore = "requires VOLUND, duck and both SMIDJA inserts"]
+fn replacement_preserves_key_and_rejects_incompatible_ports() {
+    let l = Lab::new();
+    let g = &gain();
+    let duck = &fixture("duck", "Duck");
+    let comp = &instrument("compressor", "Compressor");
+    let eq = &instrument("eq", "EQ");
+    l.run(&["new", "voice", duck, "b.wav"], true);
+    l.run(&["new", "key", g, "a.wav"], true);
+    l.run(&["mix-new", "mix.json", "voice", "key"], true);
+    let path = l.file("mix.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["nodes"][0]["sidechain"] = "key".into();
+    m["nodes"][1]["output"] = Value::Null;
+    fs::write(&path, m.to_string()).unwrap();
+    l.run(&["mix-insert", "mix.json", "bad.json", "voice", eq], false);
+    assert!(!l.file("bad.json").exists());
+    l.run(
+        &[
+            "mix-insert",
+            "mix.json",
+            "comp.json",
+            "voice",
+            comp,
+            "threshold",
+            "-50",
+            "attack",
+            "0.1",
+        ],
+        true,
+    );
+    l.run(&["mix", "comp.json", "keyed.wav", g, comp], true);
+    assert_eq!(samples(l.file("keyed.wav"))[2048], 1_000_000. / 8388608.);
+    assert_eq!(fs::read(path).unwrap(), m.to_string().as_bytes());
+}

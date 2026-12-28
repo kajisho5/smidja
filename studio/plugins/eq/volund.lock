@@ -1,0 +1,61 @@
+# Written by volund. Do not edit it; commit it together with volund.toml
+format = 1
+
+[ids]
+plugin      = "org.smidja.eq"
+maker       = "Smdj"
+vst3        = "6d9b0805d8d4593f96630363d6f0dfb9"
+au_type     = "aufx"
+au_subtype  = "XTUw"
+aax_product = "XTUw"
+
+[ids.aax_native]
+mono   = "Fg4x"
+stereo = "KMD9"
+
+[[param]]
+n     = 1
+id    = "volund.bypass"
+kind  = "step"
+count = 2
+steps = ["Off", "On"]
+
+[[param]]
+n     = 2
+id    = "low"
+kind  = "range"
+min   = -18.0
+max   = 18.0
+curve = "lin"
+
+[[param]]
+n     = 3
+id    = "mid"
+kind  = "range"
+min   = -18.0
+max   = 18.0
+curve = "lin"
+
+[[param]]
+n     = 4
+id    = "high"
+kind  = "range"
+min   = -18.0
+max   = 18.0
+curve = "lin"
+
+[[param]]
+n     = 5
+id    = "frequency"
+kind  = "range"
+min   = 100.0
+max   = 12000.0
+curve = "log"
+
+[[param]]
+n     = 6
+id    = "width"
+kind  = "range"
+min   = 0.25
+max   = 8.0
+curve = "log"

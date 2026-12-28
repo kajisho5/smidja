@@ -1,0 +1,60 @@
+[plugin]
+id = "org.smidja.eq"
+name = "SMIDJA EQ"
+version = "0.1.0"
+summary = "Stereo equalizer for SMIDJA"
+features = ["equalizer"]
+
+[maker]
+name = "SMIDJA"
+code = "Smdj"
+
+[[param]]
+id = "low"
+name = "Low"
+help = "Adjust Low for the stereo signal"
+min = -18.0
+max = 18.0
+default = 0.0
+unit = "dB"
+
+[[param]]
+id = "mid"
+name = "Mid"
+help = "Adjust Mid for the stereo signal"
+min = -18.0
+max = 18.0
+default = 0.0
+unit = "dB"
+
+[[param]]
+id = "high"
+name = "High"
+help = "Adjust High for the stereo signal"
+min = -18.0
+max = 18.0
+default = 0.0
+unit = "dB"
+
+[[param]]
+id = "frequency"
+name = "Frequency"
+help = "Adjust Frequency for the stereo signal"
+min = 100.0
+max = 12000.0
+default = 1000.0
+unit = "Hz"
+curve = "log"
+
+[[param]]
+id = "width"
+name = "Q"
+help = "Adjust Q for the stereo signal"
+min = 0.25
+max = 8.0
+default = 1.0
+curve = "log"
+
+[[page]]
+name = "Main"
+params = ["low", "mid", "high", "frequency", "width"]

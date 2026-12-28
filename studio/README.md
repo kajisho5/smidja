@@ -15,6 +15,9 @@ for product in plain-gain first-blade; do
 done
 (cd studio/fixtures/late && "$v" check && "$v" forge) || exit 1
 (cd studio/fixtures/duck && "$v" check && "$v" forge) || exit 1
+for model in compressor eq; do
+  (cd "studio/plugins/$model" && "$v" check && "$v" forge) || exit 1
+done
 export VOLUND_ROOT
 (cd core && cargo test --locked)
 cd studio
@@ -22,7 +25,7 @@ cargo build --locked --release
 cargo test --locked --release -- --include-ignored
 ```
 
-VOLUNDがない環境でもstudioで通常のcargo testを実行できる。その場合は外部機材を使う9試験を除外する。全件試験ではFFmpegも用意する。外部のvolund listenを独立した比較対象として使う。
+VOLUNDがない環境でもstudioで通常のcargo testを実行できる。その場合は外部機材を使う11試験を除外する。全件試験ではFFmpegも用意する。外部のvolund listenを独立した比較対象として使う。
 
 ## 2　保存、変更、再読込
 
@@ -212,3 +215,23 @@ live-mixは素材を先にメモリへ読み、配線を処理順に並べてか
 "$s" mix-level mix.json quieter.json Echo 0.5
 "$s" studio quieter.json "$gain" "$late"
 ```
+
+## 15　VOLUNDのインサート交換
+
+1節で作った信頼済みのCLAPを明示する。7節のDryを例に、次の操作でトラックの機材を交換できる。
+
+```sh
+comp="plugins/compressor/build/SMIDJA Compressor.clap"
+eq="plugins/eq/build/SMIDJA EQ.clap"
+"$s" mix-insert mix.json comp.json Dry "$comp" threshold -24 ratio 4 attack 8
+"$s" mix-insert comp.json eq.json Dry "$eq" mid 3 frequency 1500 q 1.2
+"$s" mix eq.json equalized.wav "$eq" "$late"
+"$s" mix-insert eq.json restored.json Dry original
+"$s" mix restored.json restored.wav "$gain" "$late"
+```
+
+1トラック1枠。元のsong.jsonと指定版を保持し、別名保存したミックスに交換先の製品ID、バイナリのSHA-256、単位付き定義に対応する設定値を保存する。読込時に同じバイナリを指定する。同じ機材への変更では指定しない値を保持する。別の製品は既定値から始める。originalで元の版のCLAP状態を再使用する。検出入力の配線がある場合、対応しない交換先を拒否する。
+
+- Compressorは左右連動。threshold、ratio、knee、attack、release、makeupを調整できる。SMIDJAは検出入力の配線がない場合に主信号を検出側にも渡す。時間単位はms、音量はdB。
+- EQは120 Hzローシェルフ、可変ベル、8 kHzハイシェルフ。low、mid、highはdB、frequencyはHz、qはベルのQ。余韻は0.5秒確保する。
+- CLIの交換先は上記2つ、Plain Gain、First Blade、Late、Duckに限定する。First Bladeの交換先はSoft固定でmix、output、drive、toneを調整できる。旧形式のミックスも読み込める。インサート指定のあるミックスは対応版で開く。

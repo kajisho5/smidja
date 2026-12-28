@@ -196,7 +196,12 @@ impl Project {
         ensure!(
             matches!(
                 self.product.as_str(),
-                PRODUCT | BLADE | crate::host::LATE | crate::host::DUCK
+                PRODUCT
+                    | BLADE
+                    | crate::host::LATE
+                    | crate::host::DUCK
+                    | crate::host::COMP
+                    | crate::host::EQ
             ),
             "wrong product"
         );
@@ -427,15 +432,24 @@ impl Project {
     pub fn binary_digest(&self) -> &str {
         &self.plugin_sha256
     }
-    #[cfg(feature = "desktop")]
     pub fn live_input(
         &self,
         dir: &Path,
         plugin: &Path,
         rev: usize,
+        insert: Option<&crate::insert::Insert>,
+        keyed: bool,
     ) -> Result<(Vec<audio::Frame>, Effect)> {
         let input = self.timeline(dir, &self.state(rev)?)?;
-        Ok((input, self.open_effect(plugin, rev)?))
+        let effect = match insert {
+            Some(i) => i.open(plugin, keyed)?,
+            None => self.open_effect(plugin, rev)?,
+        };
+        ensure!(
+            !keyed || crate::host::accepts_key(effect.1),
+            "no sidechain input"
+        );
+        Ok((input, effect))
     }
     pub fn bounce(
         &self,

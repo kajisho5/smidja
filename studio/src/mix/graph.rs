@@ -2,7 +2,7 @@
 use super::{Mix, Source, folder, track};
 use crate::{
     audio::{self, Frame},
-    host::{BLOCK, DUCK, Effect, Stream},
+    host::{BLOCK, Effect, Stream},
     project,
 };
 use anyhow::{Context, Result, ensure};
@@ -137,15 +137,20 @@ impl Graph {
                         let p = track(&dir)?;
                         ensure!(p.id() == project, "project changed: {}", n.id);
                         let plugin = binaries
-                            .get(p.binary_digest())
+                            .get(
+                                n.insert
+                                    .as_ref()
+                                    .map_or(p.binary_digest(), |i| i.sha256.as_str()),
+                            )
                             .with_context(|| format!("supply matching CLAP for {}", n.id))?;
-                        let (mut input, mut effect) = p.live_input(&dir, plugin, revision)?;
+                        let (mut input, mut effect) = p.live_input(
+                            &dir,
+                            plugin,
+                            revision,
+                            n.insert.as_ref(),
+                            n.sidechain.is_some(),
+                        )?;
                         let key = n.sidechain.as_ref().map(|id| ids[id.as_str()]);
-                        ensure!(
-                            key.is_none() || effect.1 == DUCK,
-                            "missing sidechain input on {}",
-                            n.id
-                        );
                         let (stream, timing) = effect.start(RenderMode::Realtime, BLOCK)?;
                         effects.push(effect);
                         let latency = timing.latency_frames;

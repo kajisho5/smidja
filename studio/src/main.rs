@@ -2,6 +2,7 @@ mod audio;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod host;
+mod insert;
 #[cfg(feature = "desktop")]
 mod live;
 mod media;
@@ -25,6 +26,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja mix-new MIX.json TRACK [TRACK ...]
+  smidja mix-insert MIX.json COPY.json TRACK TRUSTED.clap|original [CONTROL VALUE ...]
   smidja mix-level MIX.json COPY.json NODE AMPLITUDE
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
   smidja live-mix MIX.json OUT.wav|- TRUSTED.clap [...]  (desktop)
@@ -86,7 +88,7 @@ fn main() -> Result<()> {
                 .map(|r| r.parse())
                 .transpose()?
                 .unwrap_or(p.head());
-            let (input, effect) = p.live_input(dir, Path::new(plugin), rev)?;
+            let (input, effect) = p.live_input(dir, Path::new(plugin), rev, None, false)?;
             live::play(input, effect, options.get(1).map(Path::new))?;
         }
         #[cfg(feature = "desktop")]
@@ -102,6 +104,10 @@ fn main() -> Result<()> {
             let m = mix::Mix::read(path)?;
             let result = m.render(path, plugins)?;
             desktop::run(&m, playback::Player::new(&m, result), Some((path, plugins)))?;
+        }
+        ["mix-insert", source, dest, id, plugin, params @ ..] => {
+            let path = Path::new(source);
+            mix::Mix::read(path)?.swap(path, Path::new(dest), id, plugin, params)?;
         }
         ["mix-level", path, dest, node, value] => {
             let path = Path::new(path);

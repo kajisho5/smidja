@@ -1,0 +1,72 @@
+[plugin]
+id = "org.smidja.compressor"
+name = "SMIDJA Compressor"
+version = "0.1.0"
+summary = "Stereo compressor for SMIDJA"
+features = ["compressor"]
+
+[maker]
+name = "SMIDJA"
+code = "Smdj"
+
+[audio]
+sidechain = true
+
+[[param]]
+id = "threshold"
+name = "Threshold"
+help = "Adjust Threshold for the stereo signal"
+min = -60.0
+max = 0.0
+default = -18.0
+unit = "dB"
+
+[[param]]
+id = "ratio"
+name = "Ratio"
+help = "Adjust Ratio for the stereo signal"
+min = 1.0
+max = 20.0
+default = 4.0
+
+[[param]]
+id = "knee"
+name = "Knee"
+help = "Adjust Knee for the stereo signal"
+min = 0.0
+max = 24.0
+default = 6.0
+unit = "dB"
+
+[[param]]
+id = "attack"
+name = "Attack"
+help = "Adjust Attack for the stereo signal"
+min = 0.1
+max = 200.0
+default = 10.0
+unit = "ms"
+curve = "log"
+
+[[param]]
+id = "release"
+name = "Release"
+help = "Adjust Release for the stereo signal"
+min = 5.0
+max = 1000.0
+default = 120.0
+unit = "ms"
+curve = "log"
+
+[[param]]
+id = "makeup"
+name = "Makeup"
+help = "Adjust Makeup for the stereo signal"
+min = -12.0
+max = 18.0
+default = 0.0
+unit = "dB"
+
+[[page]]
+name = "Main"
+params = ["threshold", "ratio", "knee", "attack", "release", "makeup"]

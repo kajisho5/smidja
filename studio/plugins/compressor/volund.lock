@@ -1,0 +1,69 @@
+# Written by volund. Do not edit it; commit it together with volund.toml
+format = 1
+
+[ids]
+plugin      = "org.smidja.compressor"
+maker       = "Smdj"
+vst3        = "2fdd0f04edfc5129ac6751ee1ed0e225"
+au_type     = "aufx"
+au_subtype  = "MMXy"
+aax_product = "MMXy"
+
+[ids.aax_native]
+mono   = "SZkE"
+stereo = "KgUW"
+
+[[param]]
+n     = 1
+id    = "volund.bypass"
+kind  = "step"
+count = 2
+steps = ["Off", "On"]
+
+[[param]]
+n     = 2
+id    = "threshold"
+kind  = "range"
+min   = -60.0
+max   = 0.0
+curve = "lin"
+
+[[param]]
+n     = 3
+id    = "ratio"
+kind  = "range"
+min   = 1.0
+max   = 20.0
+curve = "lin"
+
+[[param]]
+n     = 4
+id    = "knee"
+kind  = "range"
+min   = 0.0
+max   = 24.0
+curve = "lin"
+
+[[param]]
+n     = 5
+id    = "attack"
+kind  = "range"
+min   = 0.1
+max   = 200.0
+curve = "log"
+
+[[param]]
+n     = 6
+id    = "release"
+kind  = "range"
+min   = 5.0
+max   = 1000.0
+curve = "log"
+
+[[param]]
+n     = 7
+id    = "makeup"
+kind  = "range"
+min   = -12.0
+max   = 18.0
+curve = "lin"

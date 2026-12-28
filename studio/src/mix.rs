@@ -28,6 +28,8 @@ pub struct Node {
     pub output: Option<String>,
     pub sends: Vec<Send>,
     pub sidechain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert: Option<crate::insert::Insert>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
@@ -94,6 +96,7 @@ impl Mix {
                 output: Some("master".into()),
                 sends: vec![],
                 sidechain: None,
+                insert: None,
             });
         }
         mix.plan(path)?;
@@ -109,6 +112,14 @@ impl Mix {
         self.nodes.iter().map(|n| n.level).collect()
     }
     pub fn save_levels(&self, source: &Path, dest: &Path, levels: &[f32]) -> Result<()> {
+        ensure!(self.nodes.len() == levels.len(), "wrong level count");
+        let mut copy = self.clone();
+        for (node, &gain) in copy.nodes.iter_mut().zip(levels) {
+            node.level = gain;
+        }
+        self.save_copy(source, dest, &copy)
+    }
+    pub fn save_copy(&self, source: &Path, dest: &Path, copy: &Mix) -> Result<()> {
         fn parent(path: &Path) -> Result<PathBuf> {
             Ok(path
                 .parent()
@@ -124,14 +135,55 @@ impl Mix {
             serde_json::to_vec(&Self::read(source)?)? == serde_json::to_vec(self)?,
             "source mix changed"
         );
-        ensure!(self.nodes.len() == levels.len(), "wrong level count");
-        let mut copy = self.clone();
-        for (node, &gain) in copy.nodes.iter_mut().zip(levels) {
-            level(gain)?;
-            node.level = gain;
-        }
         copy.plan(dest)?;
         project::publish(dest, false, |f| Ok(serde_json::to_writer_pretty(f, &copy)?))
+    }
+    pub fn swap(
+        &self,
+        source: &Path,
+        dest: &Path,
+        id: &str,
+        plugin: &str,
+        params: &[&str],
+    ) -> Result<()> {
+        let mut copy = self.clone();
+        let n = copy
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == id)
+            .context("unknown track")?;
+        let Source::Track {
+            project, revision, ..
+        } = n.source
+        else {
+            anyhow::bail!("choose a track")
+        };
+        let dir = folder(source, id)?;
+        let song = track(&dir)?;
+        ensure!(
+            song.id() == project && revision <= song.head(),
+            "wrong track or revision"
+        );
+        if plugin == "original" {
+            ensure!(params.is_empty(), "original uses saved controls");
+            n.insert = None;
+        } else {
+            let path = Path::new(plugin);
+            let mut new = crate::insert::Insert::from_path(path)?;
+            if let Some(old) = &n.insert
+                && old.sha256 == new.sha256
+            {
+                new = old.clone();
+            }
+            let (pairs, rest) = params.as_chunks::<2>();
+            ensure!(rest.is_empty(), "expected control and value pairs");
+            for [k, v] in pairs {
+                *new.values.get_mut(*k).context("unknown parameter")? = v.parse()?;
+            }
+            new.open(path, n.sidechain.is_some())?;
+            n.insert = Some(new);
+        }
+        self.save_copy(source, dest, &copy)
     }
     // A fixed summation order makes display reordering inaudible.
     fn plan(&self, path: &Path) -> Result<(Vec<&Node>, Inputs<'_>)> {
@@ -145,6 +197,13 @@ impl Mix {
             folder(path, &n.id)?;
             level(n.level)?;
             ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
+            if let Some(i) = &n.insert {
+                ensure!(
+                    matches!(n.source, Source::Track { .. }),
+                    "bus insert unsupported"
+                );
+                i.validate(n.sidechain.is_some())?;
+            }
             match n.source {
                 Source::Bus => {
                     ensure!(n.sidechain.is_none(), "bus has no key input");
@@ -213,14 +272,19 @@ impl Mix {
                     let p = track(&dir)?;
                     ensure!(p.id() == project, "project changed: {}", n.id);
                     let plugin = binaries
-                        .get(p.binary_digest())
+                        .get(
+                            n.insert
+                                .as_ref()
+                                .map_or(p.binary_digest(), |i| i.sha256.as_str()),
+                        )
                         .with_context(|| format!("supply matching CLAP for {}", n.id))?;
                     let side = n
                         .sidechain
                         .as_ref()
                         .map(|k| stems[k].get(start..).unwrap_or_default());
-                    let (mut data, _) =
-                        p.bounce_keyed(&dir, plugin, revision, host::BLOCK, side)?;
+                    let (mut data, mut effect) =
+                        p.live_input(&dir, plugin, revision, n.insert.as_ref(), side.is_some())?;
+                    effect.process_keyed(&mut data, host::BLOCK, side)?;
                     ensure!(
                         start + data.len() <= audio::MAX_FRAMES + audio::MAX_TAIL,
                         "mix too long"
@@ -285,6 +349,7 @@ mod tests {
                         level: 1.,
                     }],
                     sidechain: None,
+                    insert: None,
                 },
                 Node {
                     id: "aux".into(),
@@ -293,6 +358,7 @@ mod tests {
                     output: Some("master".into()),
                     sends: vec![],
                     sidechain: None,
+                    insert: None,
                 },
             ],
         };

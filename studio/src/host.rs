@@ -11,6 +11,11 @@ use clack_extensions::{
 use clack_host::{events::event_types::ParamValueEvent, prelude::*, utils::ClapId};
 use std::path::Path;
 
+pub const COMP: &str = "org.smidja.compressor";
+pub const EQ: &str = "org.smidja.eq";
+pub fn accepts_key(id: &str) -> bool {
+    matches!(id, DUCK | COMP)
+}
 pub const DUCK: &str = "org.smidja.duck";
 pub const LATE: &str = "org.smidja.late";
 #[derive(Debug, serde::Serialize)]
@@ -73,11 +78,11 @@ impl Effect {
             .plugin_descriptors()
             .find_map(|d| {
                 let id = d.id()?;
-                [PRODUCT, BLADE, LATE, DUCK]
+                [PRODUCT, BLADE, LATE, DUCK, COMP, EQ]
                     .into_iter()
                     .find(|s| s.as_bytes() == id.to_bytes())
             })
-            .context("expected Plain Gain, First Blade or the SMIDJA test fixture")?;
+            .context("unsupported CLAP product")?;
         let plugin_id = std::ffi::CString::new(id)?;
         let mut plugin = PluginInstance::<Host>::new(|_| Host, |_| (), &entry, &plugin_id, &info)?;
         let handle = plugin.plugin_handle();
@@ -86,7 +91,7 @@ impl Effect {
             .context("missing audio ports")?;
         for input in [true, false] {
             let mut buf = AudioPortInfoBuffer::new();
-            let count = if input && id == DUCK { 2 } else { 1 };
+            let count = if input && accepts_key(id) { 2 } else { 1 };
             ensure!(
                 ports.count(&handle, input) == count,
                 "unexpected port count"
@@ -107,7 +112,8 @@ impl Effect {
             params.count(&handle)
                 == match id {
                     PRODUCT => 2,
-                    BLADE => 6,
+                    BLADE | EQ => 6,
+                    COMP => 7,
                     _ => 1,
                 },
             "unexpected parameter count"
@@ -193,7 +199,7 @@ impl Effect {
         side: Option<&[crate::audio::Frame]>,
     ) -> Result<Timing> {
         ensure!(
-            side.is_none() || self.1 == DUCK,
+            side.is_none() || accepts_key(self.1),
             "no sidechain input on {}",
             self.1
         );
@@ -206,7 +212,11 @@ impl Effect {
             .chunks_mut(block)
             .enumerate()
             .try_for_each(|(i, chunk)| {
-                stream.run(chunk, i * block, side.and_then(|s| s.get(i * block..)))
+                stream.run(
+                    chunk,
+                    i * block,
+                    side.map(|s| s.get(i * block..).unwrap_or_default()),
+                )
             });
         self.finish(stream);
         result.map_err(anyhow::Error::msg)?;
@@ -249,7 +259,8 @@ impl Effect {
         Ok((
             Stream {
                 processor,
-                keyed: self.1 == DUCK,
+                keyed: accepts_key(self.1),
+                use_main: self.1 == COMP,
                 ports_in: AudioPorts::with_capacity(4, 2),
                 ports_out: AudioPorts::with_capacity(2, 1),
                 input: [[0.; BLOCK]; 2],
@@ -268,6 +279,7 @@ impl Effect {
 pub struct Stream {
     processor: StartedPluginAudioProcessor<Host>,
     keyed: bool,
+    use_main: bool,
     ports_in: AudioPorts,
     ports_out: AudioPorts,
     input: [[f32; BLOCK]; 2],
@@ -303,7 +315,11 @@ impl Stream {
         output.fill([0.; BLOCK]);
         if keyed {
             for i in 0..n {
-                let [l, r] = side.and_then(|x| x.get(i)).copied().unwrap_or_default();
+                let [l, r] = if self.use_main && side.is_none() {
+                    chunk[i]
+                } else {
+                    side.and_then(|x| x.get(i)).copied().unwrap_or_default()
+                };
                 key[0][i] = l;
                 key[1][i] = r;
             }
