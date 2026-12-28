@@ -7,6 +7,7 @@ mod insert;
 #[cfg(feature = "desktop")]
 mod live;
 mod media;
+mod midi;
 mod mix;
 #[cfg(feature = "desktop")]
 mod monitor;
@@ -20,6 +21,9 @@ use project::Project;
 use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
+  smidja record-long PIPEWIRE_TARGET NEW_DIR SECONDS
+  smidja long-check DIR [PULSE_INTERVAL_FRAMES THRESHOLD [stereo]]
+  smidja long-extract DIR OUT.wav START_FRAME END_FRAME
   smidja record PIPEWIRE_TARGET TAKE_DIR FRAMES
   smidja calibration-pulse OUT.wav
   smidja calibrate REFERENCE.wav RETURN_TAKE PROFILE.json
@@ -28,7 +32,14 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
-  smidja session NEW.json INPUT.wav [MORE.wav ...]
+  smidja session NEW.json INPUT.wav|INPUT.mid [MORE ...]
+  smidja midi-new NEW.json NAME
+  smidja midi-add MIX.json COPY.json NAME
+  smidja midi-import MIX.json COPY.json INPUT.mid
+  smidja midi-edit MIX.json COPY.json NODE add START LENGTH KEY VELOCITY | set INDEX START LENGTH KEY VELOCITY
+  smidja midi-edit MIX.json COPY.json NODE delete INDEX | length TICKS | voice keys|bass|pad
+  smidja midi-edit MIX.json COPY.json NODE quantize | transpose SEMITONES
+  smidja midi-export MIX.json OUT.mid
   smidja mix-edit MIX.json COPY.json NODE split|move CLIP FRAME | trim CLIP START END
   smidja mix-edit MIX.json COPY.json NODE duplicate|delete CLIP | reset | mute on|off | pan -1..1
   smidja mix-edit MIX.json COPY.json NODE fade CLIP IN_FRAMES OUT_FRAMES | crossfade CLIP FRAMES
@@ -45,7 +56,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja live-mix MIX.json OUT.wav|- [TRUSTED.clap ...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio [MIX.json|INPUT.wav|--new [TRUSTED.clap ...]]  (build with --features desktop)
-  smidja snapshot MIX.json Timeline|Console|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png [TRUSTED.clap ...]  (desktop)
+  smidja snapshot MIX.json Timeline|Console|Piano[:NODE]|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png [TRUSTED.clap ...]  (desktop)
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
@@ -70,6 +81,26 @@ fn main() -> Result<()> {
         ["align-recording", dir, profile, out] => {
             record::alignment::align(Path::new(dir), Path::new(profile), Path::new(out))?
         }
+        ["record-long", target, dir, seconds] => {
+            record::long::record(target, Path::new(dir), seconds.parse()?)?
+        }
+        ["long-check", dir] => record::long::check(Path::new(dir), None)?,
+        ["long-check", dir, period, threshold, rest @ ..] if matches!(rest, [] | ["stereo"]) => {
+            record::long::check(
+                Path::new(dir),
+                Some(record::long::Probe {
+                    period: period.parse()?,
+                    threshold: threshold.parse()?,
+                    stereo: !rest.is_empty(),
+                }),
+            )?
+        }
+        ["long-extract", dir, file, start, end] => record::long::extract(
+            Path::new(dir),
+            Path::new(file),
+            start.parse()?,
+            end.parse()?,
+        )?,
         ["record", target, dir, frames] => record::record(target, Path::new(dir), frames.parse()?)?,
         ["media-engines"] => media::list()?,
         ["media-gain", engine, input, out, start, end, gain] => media::edit(
@@ -150,6 +181,30 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("unknown node"))?;
             levels[i] = value.parse()?;
             m.save_levels(path, Path::new(dest), &levels)?;
+        }
+        ["midi-new", dest, id] => {
+            let mut m = mix::Mix::empty();
+            m.grid.snap = 2;
+            m.midi_track(id)?;
+            m.publish_new(Path::new(dest))?;
+        }
+        ["midi-import", src, dest, id]
+        | ["midi-add", src, dest, id]
+        | ["midi-edit", src, dest, id, ..] => {
+            let path = Path::new(src);
+            let m = mix::Mix::read(path)?;
+            let mut copy = m.clone();
+            if args[0] == "midi-import" {
+                copy.import_midi(Path::new(id))?;
+            } else if args[0] == "midi-add" {
+                copy.midi_track(id)?;
+            } else {
+                copy.edit_midi(id, &args[4..])?;
+            }
+            m.save_copy(path, Path::new(dest), &copy)?;
+        }
+        ["midi-export", src, dest] => {
+            mix::Mix::read(Path::new(src))?.write_midi(Path::new(dest))?
         }
         ["session", path, files @ ..] => {
             mix::Mix::from_files(Path::new(path), files)?;

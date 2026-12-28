@@ -169,7 +169,7 @@ impl Bar {
             ),
             (888., "SCROLL", "<         >".into(), self.zoom != 0),
         ] {
-            if x >= 610. && view != 0 {
+            if x >= 610. && !matches!(view, 0 | 4) {
                 break;
             }
             to.text(caption, at(x, 640.), UNIT, SOFT, Side::Left);
@@ -212,7 +212,7 @@ fn control(e: &Event, view: usize) -> Option<Control> {
             249..=360 => Snap,
             361..=472 => Click,
             473..=590 => Count,
-            _ if view != 0 => return None,
+            _ if !matches!(view, 0 | 4) => return None,
             591..=714 => Loop,
             715..=777 => Zoom(-1),
             778..=868 => Zoom(1),
@@ -222,8 +222,17 @@ fn control(e: &Event, view: usize) -> Option<Control> {
         Event::KeyDown {
             keycode: Some(k),
             repeat,
+            keymod,
             ..
-        } if view == 0 => Some(match k {
+        } if matches!(view, 0 | 4) => Some(match k {
+            Keycode::Up | Keycode::Down
+                if view == 4
+                    && keymod.intersects(
+                        sdl2::keyboard::Mod::LSHIFTMOD | sdl2::keyboard::Mod::RSHIFTMOD,
+                    ) =>
+            {
+                return None;
+            }
             Keycode::PageUp => Tempo(10),
             Keycode::PageDown => Tempo(-10),
             Keycode::Up => Tempo(1),
@@ -333,7 +342,11 @@ pub fn handle(
                     .remove(&current.nodes[c.solo - 1].id)
                     .unwrap()
             };
-            let (a, b) = p.timeline.range().unwrap_or((0, p.len));
+            let (a, b) = if p.view == 4 {
+                (0, p.len)
+            } else {
+                p.timeline.range().unwrap_or((0, p.len))
+            };
             let end = b.min(p.len);
             ensure!(a < end, "Clip outside master");
             audio.resize(end, [0.; 2]);
@@ -355,6 +368,12 @@ pub fn handle(
             );
             return Ok(true);
         }
+    }
+    if m.grid.bpm != p.bar.grid.bpm && !p.roll.parts.is_empty() {
+        if p.bar.looping {
+            stop_loop(p, device);
+        }
+        return Ok(true);
     }
     if m.grid != p.bar.grid {
         m.grid = p.bar.grid;

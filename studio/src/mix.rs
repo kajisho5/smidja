@@ -106,6 +106,7 @@ pub enum Source {
         sha256: String,
         frames: usize,
     },
+    Midi(crate::midi::Part),
     Bus,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -175,7 +176,7 @@ impl Mix {
         project::publish(path, false, |f| Ok(serde_json::to_writer_pretty(f, &mix)?))
     }
     pub fn read(path: &Path) -> Result<Self> {
-        let mix: Self = serde_json::from_slice(&project::read_file(path, 256 * 1024)?)?;
+        let mix: Self = serde_json::from_slice(&project::read_file(path, 4 * 1024 * 1024)?)?;
         mix.grid.validate()?;
         Ok(mix)
     }
@@ -208,7 +209,7 @@ impl Mix {
         );
         copy.plan(dest)?;
         let data = serde_json::to_vec_pretty(copy)?;
-        ensure!(data.len() <= 256 * 1024, "mix exceeds file limit");
+        ensure!(data.len() <= 4 * 1024 * 1024, "mix exceeds file limit");
         project::publish(dest, false, |f| {
             use std::io::Write;
             Ok(f.write_all(&data)?)
@@ -266,6 +267,10 @@ impl Mix {
                 Source::Bus => {
                     ensure!(n.sidechain.is_none(), "bus has no key input");
                     inputs.insert(&n.id, vec![]);
+                }
+                Source::Midi(ref p) => {
+                    ensure!(n.arrangement.clips.is_none(), "MIDI uses notes");
+                    p.validate(self.grid)?;
                 }
                 Source::Audio { frames, .. } => ensure!(
                     (1..=audio::MAX_FRAMES).contains(&frames),
@@ -338,8 +343,8 @@ impl Mix {
                     );
                     data
                 }
-                Source::Track { .. } | Source::Audio { .. } => {
-                    let (mut data, first, start) = n.material(path, &binaries)?;
+                Source::Track { .. } | Source::Audio { .. } | Source::Midi(_) => {
+                    let (mut data, first, start) = n.material(path, &binaries, self.grid)?;
                     let side = n
                         .sidechain
                         .as_ref()

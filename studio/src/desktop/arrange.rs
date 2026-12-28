@@ -1,7 +1,9 @@
 //! Gestures only edit an in-memory candidate. Commit the history and display
 //! once both the waveform render and the device swap have succeeded.
 use super::*;
+use crate::midi::Part;
 use crate::mix::arrange::{Arrangement, Clip};
+use crate::mix::grid::Grid;
 use anyhow::{Context, ensure};
 use sdl2::event::WindowEvent;
 use std::path::PathBuf;
@@ -27,11 +29,14 @@ pub struct Timeline {
 }
 #[derive(Default)]
 pub struct History {
-    undo: Vec<(usize, Arrangement)>,
-    redo: Vec<(usize, Arrangement)>,
+    undo: Vec<(usize, Arrangement, Option<Part>)>,
+    redo: Vec<(usize, Arrangement, Option<Part>)>,
 }
 pub enum Edit {
     Command(usize, Vec<String>),
+    NewMidi,
+    Notes(usize, Part),
+    Tempo(Grid),
     Undo,
     Redo,
     Import(String),
@@ -320,6 +325,19 @@ impl History {
         let mut candidate = p.rack.apply(m, &p.levels);
         let mut selected = p.timeline.selected;
         let changed = match &edit {
+            Edit::NewMidi => {
+                candidate.midi_track("MIDI")?;
+                None
+            }
+            Edit::Notes(i, part) => {
+                part.validate(candidate.grid)?;
+                candidate.nodes[*i].source = Source::Midi(part.clone());
+                Some(*i)
+            }
+            Edit::Tempo(g) => {
+                candidate.grid = *g;
+                Some(0)
+            }
             Edit::Import(file) => {
                 candidate.import(path, Path::new(file), 0)?;
                 None
@@ -347,8 +365,11 @@ impl History {
                 } else {
                     &self.redo
                 };
-                let (i, a) = history.last().context("No more edits")?;
+                let (i, a, part) = history.last().context("No more edits")?;
                 candidate.nodes[*i].arrangement = a.clone();
+                if let Some(p) = part {
+                    candidate.nodes[*i].source = Source::Midi(p.clone());
+                }
                 selected = Some((*i, 0));
                 Some(*i)
             }
@@ -365,8 +386,17 @@ impl History {
         ensure!(next.len > 0, "empty timeline");
         engine.replace(&candidate, path, plugins, device)?;
         if let Some(i) = changed {
-            let previous = (i, m.nodes[i].arrangement.clone());
+            let previous = (
+                i,
+                m.nodes[i].arrangement.clone(),
+                if let Source::Midi(part) = &m.nodes[i].source {
+                    Some(part.clone())
+                } else {
+                    None
+                },
+            );
             match edit {
+                Edit::Tempo(_) => {}
                 Edit::Undo => {
                     self.undo.pop();
                     self.redo.push(previous);
@@ -386,12 +416,24 @@ impl History {
         } else {
             let i = candidate.nodes.len() - 1;
             timeline.selected = Some((i, 0));
-            p.view = 0;
+            p.view = if matches!(candidate.nodes[i].source, Source::Midi(_)) {
+                4
+            } else {
+                0
+            };
             p.top = next.rows.len().saturating_sub(VISIBLE);
             p.rack = next.rack;
             p.levels = next.levels;
             device.lock().cursor.solo = 0;
         }
+        let focus = match edit {
+            Edit::NewMidi | Edit::Import(_) => Some(m.nodes.len()),
+            Edit::Undo | Edit::Redo => changed,
+            _ => None,
+        };
+        p.roll.refresh(next.roll, focus);
+        p.bar.grid = candidate.grid;
+        device.lock().monitor.grid = candidate.grid;
         p.timeline = timeline;
         p.rows = next.rows;
         p.len = next.len;

@@ -155,13 +155,30 @@ impl Node {
                     })
                     .collect()
             }
-            Source::Bus => vec![],
+            Source::Bus | Source::Midi(_) => vec![],
         })
+    }
+    fn first_effect(&self, binaries: &BTreeMap<String, &Path>) -> Result<Option<host::Effect>> {
+        let effect = if let Some(insert) = &self.insert {
+            if insert.bypassed {
+                None
+            } else {
+                let bin = binaries
+                    .get(&insert.sha256)
+                    .context("supply matching insert")?;
+                Some(insert.open(bin, self.sidechain.is_some())?)
+            }
+        } else {
+            ensure!(self.sidechain.is_none(), "no sidechain input");
+            None
+        };
+        Ok(effect)
     }
     pub(super) fn material(
         &self,
         path: &Path,
         binaries: &BTreeMap<String, &Path>,
+        grid: super::grid::Grid,
     ) -> Result<(Vec<Frame>, Option<host::Effect>, usize)> {
         let (pcm, mut effect, origin) = match &self.source {
             Source::Track {
@@ -190,21 +207,10 @@ impl Node {
                 );
                 let pcm = audio::decode(&data)?;
                 ensure!(pcm.len() == *frames, "asset length mismatch");
-                let effect = if let Some(insert) = &self.insert {
-                    if insert.bypassed {
-                        None
-                    } else {
-                        let bin = binaries
-                            .get(&insert.sha256)
-                            .context("supply matching insert")?;
-                        Some(insert.open(bin, self.sidechain.is_some())?)
-                    }
-                } else {
-                    ensure!(self.sidechain.is_none(), "no sidechain input");
-                    None
-                };
+                let effect = self.first_effect(binaries)?;
                 (pcm, effect, 0)
             }
+            Source::Midi(part) => (part.render(grid)?, self.first_effect(binaries)?, 0),
             Source::Bus => bail!("bus has no source"),
         };
         let (pcm, start) = self.arrangement.assemble(pcm, origin)?;
@@ -316,6 +322,9 @@ impl Mix {
         }
     }
     pub fn import(&mut self, path: &Path, file: &Path, at: usize) -> Result<()> {
+        if crate::midi::is_midi(file) {
+            return self.import_midi(file);
+        }
         let pcm = media::import(file)?;
         self.add_audio(
             path,
@@ -329,26 +338,6 @@ impl Mix {
             self.nodes.len() < 64 && !pcm.is_empty() && at.saturating_add(pcm.len()) <= MAX_FRAMES,
             "session limit exceeded"
         );
-        let mut stem: String = name
-            .chars()
-            .take(18)
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        if stem.is_empty() || stem == "master" {
-            stem = "Audio".into();
-        }
-        let mut id = stem.clone();
-        let mut i = 1;
-        while self.nodes.iter().any(|n| n.id == id) {
-            i += 1;
-            id = format!("{stem}-{i}");
-        }
         let mut bytes = Cursor::new(Vec::new());
         audio::encode(&mut bytes, pcm)?;
         let bytes = bytes.into_inner();
@@ -374,9 +363,38 @@ impl Mix {
                 ..Default::default()
             }])
         };
+        self.append(name, Source::Audio { sha256, frames }, clips)
+    }
+    pub(crate) fn append(
+        &mut self,
+        name: &str,
+        source: Source,
+        clips: Option<Vec<Clip>>,
+    ) -> Result<()> {
+        ensure!(self.nodes.len() < 64, "Track limit");
+        let mut stem: String = name
+            .chars()
+            .take(18)
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if stem.is_empty() || stem == "master" {
+            stem = "Audio".into();
+        }
+        let mut id = stem.clone();
+        let mut i = 1;
+        while self.nodes.iter().any(|n| n.id == id) {
+            i += 1;
+            id = format!("{stem}-{i}");
+        }
         self.nodes.push(Node {
             id,
-            source: Source::Audio { sha256, frames },
+            source,
             level: 1.,
             output: Some("master".into()),
             trim: vec![],
@@ -408,14 +426,18 @@ impl Mix {
         self.plan(path)?;
         let mut total = 0;
         for n in &self.nodes {
-            if let Source::Audio { frames, .. } = n.source {
-                total += frames;
+            match &n.source {
+                Source::Audio { frames, .. } => total += *frames,
+                Source::Midi(p) => total += p.validate(self.grid)?,
+                _ => {}
             }
         }
         ensure!(
             total <= 4 * (MAX_FRAMES + audio::MAX_TAIL),
             "session exceeds buffer budget"
         );
-        project::publish(path, false, |f| Ok(serde_json::to_writer_pretty(f, self)?))
+        let data = serde_json::to_vec_pretty(self)?;
+        ensure!(data.len() <= 4 * 1024 * 1024, "mix exceeds file limit");
+        project::publish(path, false, |f| Ok(f.write_all(&data)?))
     }
 }

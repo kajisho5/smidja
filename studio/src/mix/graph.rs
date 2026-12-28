@@ -184,8 +184,8 @@ impl Graph {
                             chain.push((0, i.at(bin, origin)?));
                         }
                     }
-                    Source::Track { .. } | Source::Audio { .. } => {
-                        let (source, effect, start) = n.material(path, &binaries)?;
+                    Source::Track { .. } | Source::Audio { .. } | Source::Midi(_) => {
+                        let (source, effect, start) = n.material(path, &binaries, mix.grid)?;
                         input = source;
                         origin = start;
                         if let Some(effect) = effect {

@@ -113,6 +113,13 @@ fn open_file(file: &str) -> Result<PathBuf> {
     {
         return Ok(p.to_owned());
     }
+    if crate::midi::is_midi(p) {
+        let mut m = Mix::empty();
+        m.import_midi(p)?;
+        let path = new_path()?;
+        m.publish_new(&path)?;
+        return Ok(path);
+    }
     let pcm = crate::media::import(p)?;
     let path = new_path()?;
     let mut m = Mix::empty();
@@ -189,6 +196,28 @@ fn welcome() -> Result<Option<PathBuf>> {
             continue;
         };
         let result = (|| -> Result<Option<PathBuf>> {
+            if rec.is_none()
+                && matches!(
+                    event,
+                    Event::KeyDown {
+                        keycode: Some(Keycode::N),
+                        repeat: false,
+                        ..
+                    } | Event::MouseButtonDown {
+                        mouse_btn: MouseButton::Left,
+                        x: 190..=560,
+                        y: 150..=195,
+                        ..
+                    }
+                )
+            {
+                let path = new_path()?;
+                let mut m = Mix::empty();
+                m.grid.snap = 2;
+                m.midi_track("MIDI")?;
+                m.publish_new(&path)?;
+                return Ok(Some(path));
+            }
             if toggle(&event) || quit(&event) {
                 if let Some(r) = rec.take() {
                     let pcm = r.finish()?;

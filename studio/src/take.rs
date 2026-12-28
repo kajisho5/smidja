@@ -19,7 +19,7 @@ pub fn publish(dir: &Path, signal: &[Frame], receipt: &impl Serialize) -> Result
         .unwrap_or(Path::new("."));
     let tmp = tempfile::tempdir_in(parent)?;
     project::publish(&tmp.path().join("take.wav"), false, |f| {
-        audio::encode(f, signal)
+        audio::encode(std::io::BufWriter::new(f), signal)
     })?;
     project::publish(&tmp.path().join("receipt.json"), false, |f| {
         Ok(serde_json::to_writer_pretty(f, receipt)?)

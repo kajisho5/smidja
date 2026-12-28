@@ -15,10 +15,12 @@ pub struct Monitor {
     pub count_in: bool,
     pub audition: Option<Audition>,
     pub recording: Option<usize>,
+    pub preview: Option<(Vec<Frame>, usize)>,
     pub(crate) lead_left: usize,
 }
 impl Monitor {
     pub fn begin_take(&mut self, start: usize) -> usize {
+        self.preview = None;
         self.recording = Some(start);
         self.lead_left = if self.count_in {
             self.grid.at(self.grid.beats as usize, 1)
@@ -75,6 +77,13 @@ impl Monitor {
         } else {
             (transport, n)
         };
+        if let Some((samples, at)) = &mut self.preview {
+            let used = (samples.len() - *at).min(out.len() / 2);
+            for (dst, v) in out.iter_mut().zip(samples[*at..*at + used].as_flattened()) {
+                *dst = (*dst + v).clamp(-1., 1.);
+            }
+            *at += used;
+        }
         if self.click {
             ticks(self.grid, at, &mut out[..2 * n]);
         }

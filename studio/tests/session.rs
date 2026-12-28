@@ -1322,3 +1322,205 @@ fn fades_and_ripple_crossfade_are_reversible() {
         fs::read(l.file("back.json")).unwrap()
     );
 }
+
+#[test]
+fn midi_roundtrip_velocity_tempo_and_export() {
+    let l = Lab::new();
+    l.run(&["midi-new", "new.json", "Keys"], true);
+    l.run(
+        &[
+            "midi-edit",
+            "new.json",
+            "held.json",
+            "Keys",
+            "add",
+            "960",
+            "960",
+            "69",
+            "110",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "midi-edit",
+            "held.json",
+            "bad.json",
+            "Keys",
+            "add",
+            "1200",
+            "960",
+            "69",
+            "90",
+        ],
+        false,
+    );
+    l.run(
+        &[
+            "midi-edit",
+            "held.json",
+            "bad.json",
+            "Keys",
+            "set",
+            "1",
+            "1200",
+            "960",
+            "128",
+            "64",
+        ],
+        false,
+    );
+    assert!(!l.file("bad.json").exists());
+    l.run(&["midi-add", "held.json", "pair.json", "Low"], true);
+    l.run(
+        &[
+            "midi-edit",
+            "pair.json",
+            "bass.json",
+            "Low",
+            "voice",
+            "bass",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "midi-edit",
+            "bass.json",
+            "played.json",
+            "Low",
+            "add",
+            "960",
+            "480",
+            "45",
+            "89",
+        ],
+        true,
+    );
+    l.run(
+        &["mix-grid", "played.json", "final.json", "137", "7/8", "1"],
+        true,
+    );
+    l.run(&["midi-export", "final.json", "notes.mid"], true);
+    l.run(&["midi-export", "held.json", "notes.mid"], false);
+    l.run(&["session", "copy.json", "notes.mid"], true);
+    let json: Value = serde_json::from_slice(&fs::read(l.file("copy.json")).unwrap()).unwrap();
+    assert_eq!(json["grid"]["bpm"], 137);
+    assert_eq!(json["grid"]["beats"], 7);
+    assert_eq!(json["grid"]["unit"], 8);
+    assert_eq!(json["nodes"][1]["source"]["midi"]["voice"], "bass");
+    l.run(&["mix", "copy.json", "copy.wav"], true);
+    l.run(&["mix", "final.json", "final.wav"], true);
+    l.run(&["compare", "copy.wav", "final.wav"], true);
+    let pcm = samples(l.file("copy.wav"));
+    assert!(pcm[..2 * 21022].iter().all(|x| *x == 0.));
+    assert!(pcm[2 * 21022..2 * 42044].iter().any(|x| x.abs() > 0.1));
+    assert!(pcm[2 * 42044..].iter().all(|x| *x == 0.));
+    l.run(
+        &["midi-edit", "held.json", "gone.json", "Keys", "delete", "1"],
+        true,
+    );
+    l.run(&["mix", "gone.json", "empty.wav"], true);
+    assert!(samples(l.file("empty.wav")).iter().all(|x| *x == 0.));
+    #[cfg(feature = "desktop")]
+    l.run(&["seek-check", "copy.json", "24567"], true);
+}
+#[test]
+fn midi_rejects_broken_timing_and_truncated_input() {
+    let l = Lab::new();
+    // type 0, PPQ 96, two incompatible tempo events
+    let data=b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x1a\0\xff\x51\x03\x07\xa1\x20\0\x90\x3c\x40\x60\xff\x51\x03\x0f\x42\x40\0\x80\x3c\0\0\xff\x2f\0";
+    fs::write(l.file("bad.mid"), data).unwrap();
+    let o = l.run(&["session", "new.json", "bad.mid"], false);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("changes unsupported"));
+    fs::write(l.file("bad.mid"), &data[..18]).unwrap();
+    l.run(&["session", "new.json", "bad.mid"], false);
+    assert!(!l.file("new.json").exists());
+}
+
+#[test]
+fn midi_type_zero_ppq_conversion_velocity_zero_and_running_status() {
+    let l = Lab::new();
+    // Two attacks of the same key at PPQ 96, using velocity zero as note-off.
+    let smf=b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x11\0\x92\x45\x40\x60\x45\0\0\x45\x30\x30\x45\0\0\xff\x2f\0";
+    fs::write(l.file("test.mid"), smf).unwrap();
+    l.run(&["session", "song.json", "a.wav"], true);
+    l.run(
+        &["mix-grid", "song.json", "grid.json", "90", "3/4", "1"],
+        true,
+    );
+    l.run(&["midi-import", "grid.json", "plus.json", "test.mid"], true);
+    let data: Value = serde_json::from_slice(&fs::read(l.file("plus.json")).unwrap()).unwrap();
+    assert_eq!(data["grid"]["bpm"], 90);
+    let notes = &data["nodes"][1]["source"]["midi"]["notes"];
+    assert_eq!(notes[0]["channel"], 2);
+    assert_eq!(notes[0]["len"], 960);
+    assert_eq!(notes[1]["at"], 960);
+    assert_eq!(notes[1]["len"], 480);
+    l.run(&["mix", "plus.json", "out.wav"], true);
+    assert_eq!(samples(l.file("out.wav")).len(), 48000 * 2);
+}
+
+#[test]
+fn midi_quantize_and_transpose_keep_durations_and_reject_collisions() {
+    let l = Lab::new();
+    l.run(&["midi-new", "start.json", "M"], true);
+    l.run(
+        &[
+            "midi-edit",
+            "start.json",
+            "one.json",
+            "M",
+            "add",
+            "417",
+            "100",
+            "66",
+            "91",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "midi-edit",
+            "one.json",
+            "two.json",
+            "M",
+            "add",
+            "604",
+            "100",
+            "66",
+            "91",
+        ],
+        true,
+    );
+    l.run(
+        &["midi-edit", "two.json", "bad.json", "M", "quantize"],
+        false,
+    );
+    l.run(
+        &["midi-edit", "one.json", "bad.json", "M", "transpose", "62"],
+        false,
+    );
+    assert!(!l.file("bad.json").exists());
+    l.run(
+        &["midi-edit", "one.json", "snap.json", "M", "quantize"],
+        true,
+    );
+    l.run(
+        &[
+            "midi-edit",
+            "snap.json",
+            "lower.json",
+            "M",
+            "transpose",
+            "-12",
+        ],
+        true,
+    );
+    let data: Value = serde_json::from_slice(&fs::read(l.file("lower.json")).unwrap()).unwrap();
+    let note = &data["nodes"][0]["source"]["midi"]["notes"][0];
+    assert_eq!(note["key"], 54);
+    assert_eq!(note["at"], 480);
+    assert_eq!(note["len"], 100);
+    assert_eq!(note["velocity"], 91);
+}

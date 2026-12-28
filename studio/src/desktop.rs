@@ -3,7 +3,9 @@ mod arrange;
 pub mod capture;
 mod console;
 mod engine;
+mod piano;
 mod rack;
+mod recovery;
 mod seek;
 mod transport;
 use crate::{
@@ -35,7 +37,7 @@ const WIDTH: usize = W - X - 24;
 const TOP: usize = 116;
 const ROW: usize = 76;
 const VISIBLE: usize = 6;
-const VIEWS: [&str; 4] = ["Timeline", "Console", "Wire", "FX"];
+const VIEWS: [&str; 5] = ["Timeline", "Console", "Wire", "FX", "Piano"];
 
 struct Row {
     id: String,
@@ -70,6 +72,7 @@ fn rows(mix: &Mix, signals: &[Vec<Frame>]) -> Vec<Row> {
         let kind = match n.source {
             Source::Track { revision, .. } => format!("Track   /   r{revision}"),
             Source::Audio { .. } => "Audio".into(),
+            Source::Midi(ref p) => format!("MIDI   /   {:?}", p.voice),
             Source::Bus => "Bus".into(),
         };
         let mut routes = vec![format!("Out   {}", n.output.as_deref().unwrap_or("off"))];
@@ -102,6 +105,7 @@ struct Panel {
     live: bool,
     rack: rack::Rack,
     timeline: arrange::Timeline,
+    roll: piano::Roll,
     bar: transport::Bar,
     recording: bool,
 }
@@ -137,10 +141,17 @@ impl Piece for Panel {
                 Side::Left,
             );
             to.text(
-                "WAV    /    FLAC    /    MP3    /    OGG    /    JSON",
+                "WAV    /    FLAC    /    MP3    /    OGG    /    MIDI    /    JSON",
                 at(200., 300.),
                 NAME,
                 SOFT,
+                Side::Left,
+            );
+            to.text(
+                "N    New MIDI track and piano roll",
+                at(200., 180.),
+                NAME,
+                INK,
                 Side::Left,
             );
             to.line(at(200., 335.), at(824., 335.), 1., HINT);
@@ -168,11 +179,7 @@ impl Piece for Panel {
             return;
         }
         for (i, name) in VIEWS.iter().enumerate() {
-            let x = if i == 3 {
-                505.
-            } else {
-                X as f32 + i as f32 * 112.
-            };
+            let x = [208., 300., 445., 507., 383.][i];
             to.text(
                 name,
                 at(x, 43.),
@@ -208,6 +215,10 @@ impl Piece for Panel {
         to.text("Stop", at(915., 43.), TITLE, SOFT, Side::Left);
         to.line(at(0., 78.), at(W as f32, 78.), 1., HINT);
         self.bar.draw(to, self.view);
+        if self.view == 4 {
+            self.roll.draw(to, self);
+            return;
+        }
         if self.view == 3 {
             self.rack.draw(to, self);
             return;
@@ -348,6 +359,15 @@ impl Piece for Panel {
 }
 
 impl Panel {
+    fn saved(&self, base: &Option<Self>) -> bool {
+        base.as_ref().is_some_and(|s| {
+            self.levels == s.levels
+                && self.rack.slots == s.rack.slots
+                && self.timeline.layout == s.timeline.layout
+                && self.bar.grid == s.bar.grid
+                && self.roll.parts == s.roll.parts
+        })
+    }
     fn handle(&mut self, event: Event, c: &mut Cursor) -> bool {
         match event {
             Event::Quit { .. }
@@ -364,7 +384,8 @@ impl Panel {
                 Keycode::Home => c.stop(),
                 Keycode::Left => c.seek(c.frame.saturating_sub(RATE as usize), self.len),
                 Keycode::Right => c.seek(c.frame + RATE as usize, self.len),
-                Keycode::Tab => self.view = (self.view + 1) % VIEWS.len(),
+                Keycode::Tab => self.view = [1, 4, 3, 0, 2][self.view],
+                Keycode::P => self.view = 4,
                 _ => {}
             },
             Event::MouseWheel { y, .. } => {
@@ -382,13 +403,18 @@ impl Panel {
                 let (x, y) = (x as usize, y as usize);
                 if y < 78 {
                     match x {
-                        X..=489 => self.view = (x - X) / 112,
+                        X..=290 => self.view = 0,
+                        291..=374 => self.view = 1,
+                        375..=438 => self.view = 4,
+                        439..=489 => self.view = 2,
                         490..=543 => self.view = 3,
                         780..=883 => c.toggle(self.len),
                         884..=980 => c.stop(),
                         _ => {}
                     }
-                } else if self.view != 3 && y < TOP + ROW * VISIBLE {
+                } else if self.view == 4 && y < TOP && (X..=X + WIDTH).contains(&x) {
+                    c.seek(self.bar.scale(self.len).time(x), self.len);
+                } else if !matches!(self.view, 3 | 4) && y < TOP + ROW * VISIBLE {
                     if (X..=X + WIDTH).contains(&x)
                         && (self.view == 0 || (y < TOP && self.view == 2))
                     {
@@ -427,6 +453,7 @@ fn panel(mix: &Mix, player: &Player) -> Panel {
     bar.grid = mix.grid;
     Panel {
         bar,
+        roll: piano::Roll::load(mix),
         rows: Arc::new(rows(mix, &player.signals)),
         len: player.signals[0].len(),
         levels: mix.levels(),
@@ -443,7 +470,10 @@ pub fn snapshot(
 ) -> Result<()> {
     let mut panel = panel(mix, player);
     panel.timeline = arrange::Timeline::load(mix, path)?;
-    let view = if let Some(name) = view.strip_prefix("FX:") {
+    let view = if let Some(id) = view.strip_prefix("Piano:") {
+        panel.roll.focus(mix, id)?;
+        "Piano"
+    } else if let Some(name) = view.strip_prefix("FX:") {
         panel.rack.select(&panel.rows, name)?;
         "FX"
     } else {
@@ -470,15 +500,40 @@ pub fn snapshot(
     })
 }
 pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> Result<()> {
-    let mut panel = panel(mix, &player);
     let mut working = mix.clone();
+    let mut notice = String::new();
+    let mut recovery = None;
+    let mut restored = false;
+    if let Some((path, plugins)) = session {
+        let load = (|| -> Result<recovery::Recovery> {
+            let checkpoint = recovery::Recovery::open(path)?;
+            if let Some(copy) = checkpoint.load()? {
+                player = Player::new(&copy, copy.render(path, plugins)?);
+                working = copy;
+                notice = "Recovered / S save copy".into();
+                restored = true;
+            }
+            Ok(checkpoint)
+        })();
+        match load {
+            Ok(r) => recovery = Some(r),
+            Err(e) => {
+                eprintln!("Recovery unavailable: {e:#}");
+                notice = "Autosave unavailable".into();
+            }
+        }
+    }
+    let mut panel = panel(&working, &player);
+    panel.notice = notice;
     let mut edits = arrange::History::default();
     let mut rec: Option<capture::Recording> = None;
     if let Some((path, _)) = session {
-        panel.timeline = arrange::Timeline::load(mix, path)?;
+        panel.timeline = arrange::Timeline::load(&working, path)?;
     }
-    let mut saved_grid = mix.grid;
-    let mut saved_layout = panel.timeline.layout.clone();
+    if matches!(working.nodes[0].source, Source::Midi(_)) {
+        panel.view = 4;
+    }
+    let mut saved = (!restored).then(|| panel.clone());
     panel.live = session.is_some();
     if panel.live {
         player.signals.clear();
@@ -486,8 +541,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     let mut editor = Editor::default();
     let mut refresh = false;
     let mut history = rack::History::default();
-    let mut saved_slots = panel.rack.slots.clone();
-    let mut saved = panel.levels.clone();
+
     let mut warned = false;
     let mut meters = vec![0f32; panel.rows.len()];
     let mut peaks = meters.clone();
@@ -515,7 +569,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     let mut engine = engine::Engine::default();
     if let Some((path, plugins)) = session {
         panel.rack.discover(plugins)?;
-        let (graph, instances, spare) = engine::Engine::prepare(mix, path, plugins)?;
+        let (graph, instances, spare) = engine::Engine::prepare(&working, path, plugins)?;
         if graph.frames != panel.len {
             graph.finish(instances);
             anyhow::bail!("live and preview lengths differ");
@@ -577,6 +631,11 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                                 engine.seek.as_ref(),
                             )?
                         {
+                            if panel.bar.grid.bpm != working.grid.bpm {
+                                let g = panel.bar.grid;
+                                panel.bar.grid = working.grid;
+                                return Ok(Response::Apply(Edit::Tempo(g)));
+                            }
                             return Ok(Response::Redraw);
                         }
                         if capture::toggle(&event)
@@ -649,6 +708,42 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                                 format!("WAV {}", dest.file_name().unwrap().to_string_lossy());
                             return Ok(Response::Redraw);
                         }
+                        if panel.view == 4 {
+                            if matches!(
+                                event,
+                                Event::KeyDown {
+                                    keycode: Some(Keycode::I),
+                                    repeat: false,
+                                    ..
+                                } | Event::MouseButtonDown {
+                                    mouse_btn: MouseButton::Left,
+                                    x: 0..=145,
+                                    y: 518..=571,
+                                    ..
+                                }
+                            ) {
+                                let name = piano::export(&working, path)?;
+                                panel.notice = format!("MIDI {name}");
+                                return Ok(Response::Redraw);
+                            }
+                            return panel.roll.handle(
+                                &event,
+                                panel.bar.scale(panel.len),
+                                &mut device,
+                            );
+                        }
+                        if panel.view == 0
+                            && matches!(
+                                event,
+                                Event::KeyDown {
+                                    keycode: Some(Keycode::N),
+                                    repeat: false,
+                                    ..
+                                }
+                            )
+                        {
+                            return Ok(Response::Apply(Edit::NewMidi));
+                        }
                         if panel.view == 0 {
                             let current = device.lock().cursor;
                             let pos = engine.seek.as_ref().map_or(current, |s| s.cursor(current));
@@ -687,11 +782,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             refresh = false;
                             meters.resize(panel.rows.len(), 0.);
                             peaks.resize(panel.rows.len(), 0.);
-                            panel.notice = if panel.levels == saved
-                                && saved_slots == panel.rack.slots
-                                && panel.timeline.layout == saved_layout
-                                && saved_grid == working.grid
-                            {
+                            panel.notice = if panel.saved(&saved) {
                                 "Saved"
                             } else {
                                 "Unsaved"
@@ -708,6 +799,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             continue;
                         }
                         Err(e) => {
+                            panel.roll.cancel();
                             eprintln!("Studio: {e:#}");
                             panel.notice = e.to_string();
                             prev = None;
@@ -740,11 +832,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     match edit {
                         Ok(false) => {}
                         Ok(true) => {
-                            panel.notice = if panel.levels == saved
-                                && saved_slots == panel.rack.slots
-                                && panel.timeline.layout == saved_layout
-                                && saved_grid == working.grid
-                            {
+                            panel.notice = if panel.saved(&saved) {
                                 "Saved"
                             } else {
                                 "Unsaved"
@@ -776,11 +864,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                         if let Some(seek) = &mut engine.seek {
                             seek.level(i, panel.levels[i]);
                         }
-                        panel.notice = if panel.levels == saved
-                            && saved_slots == panel.rack.slots
-                            && panel.timeline.layout == saved_layout
-                            && saved_grid == working.grid
-                        {
+                        panel.notice = if panel.saved(&saved) {
                             "Saved levels"
                         } else {
                             "Unsaved"
@@ -796,10 +880,12 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                                 &panel.rack.apply(&working, &panel.levels),
                             ) {
                                 Ok(dest) => {
-                                    saved_grid = working.grid;
-                                    saved_layout.clone_from(&panel.timeline.layout);
-                                    saved.clone_from(&panel.levels);
-                                    saved_slots.clone_from(&panel.rack.slots);
+                                    saved = Some(panel.clone());
+                                    if let Some(r) = &mut recovery
+                                        && let Err(e) = r.clear()
+                                    {
+                                        eprintln!("Recovery cleanup: {e:#}");
+                                    }
                                     println!("saved {}", dest.display());
                                     format!("Saved {}", dest.file_name().unwrap().to_string_lossy())
                                 }
@@ -820,12 +906,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     .map_or(player.cursor, |s| s.cursor(player.cursor));
                 let old = proposed.frame;
                 if !panel.handle(event, &mut proposed) {
-                    if warned
-                        || (saved == panel.levels
-                            && saved_slots == panel.rack.slots
-                            && panel.timeline.layout == saved_layout
-                            && saved_grid == working.grid)
-                    {
+                    if warned || panel.saved(&saved) {
                         return Ok(());
                     }
                     player.cursor.playing = false;
@@ -840,6 +921,9 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     prev = None;
                     continue;
                 }
+                if panel.view != 4 {
+                    panel.roll.cancel();
+                }
                 if let Some(s) = &mut engine.seek
                     && (old != proposed.frame || s.target().is_some())
                 {
@@ -851,6 +935,21 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     s.request(proposed.frame, proposed.playing);
                 } else {
                     player.cursor = proposed;
+                }
+            }
+            if rec.is_none()
+                && let Some(r) = &mut recovery
+                && r.due()
+            {
+                let checkpoint = if panel.saved(&saved) {
+                    r.clear()
+                } else {
+                    r.write(&panel.rack.apply(&working, &panel.levels))
+                };
+                if let Err(e) = checkpoint {
+                    eprintln!("Autosave: {e:#}");
+                    panel.notice = "Autosave failed".into();
+                    prev = None;
                 }
             }
             if refresh
@@ -899,7 +998,10 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
             };
             let requested = engine.seek.as_ref().and_then(|s| s.target());
             let c = engine.seek.as_ref().map_or(c, |s| s.cursor(c));
-            if panel.view == 0 && c.playing && panel.bar.follow(last_frame, c.frame, panel.len) {
+            if matches!(panel.view, 0 | 4)
+                && c.playing
+                && panel.bar.follow(last_frame, c.frame, panel.len)
+            {
                 prev = None;
             }
             last_frame = c.frame;
@@ -942,15 +1044,20 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                     }
                 }
             }
-            let x = if panel.view == 0 {
+            let x = if matches!(panel.view, 0 | 4) {
                 panel.bar.scale(panel.len).pixel(c.frame)
             } else {
                 (X + WIDTH * c.frame / panel.len) as i32
             };
-            if matches!(panel.view, 0 | 2) && (X as i32..=(X + WIDTH) as i32).contains(&x) {
+            if matches!(panel.view, 0 | 2 | 4) && (X as i32..=(X + WIDTH) as i32).contains(&x) {
                 canvas.set_draw_color(Color::RGB(255, 160, 91));
                 canvas
-                    .fill_rect(Rect::new(x, 79, 2, if panel.view == 0 { 493 } else { 34 }))
+                    .fill_rect(Rect::new(
+                        x,
+                        79,
+                        2,
+                        if matches!(panel.view, 0 | 4) { 493 } else { 34 },
+                    ))
                     .map_err(Error::msg)?;
             }
             if panel.view == 3
@@ -972,6 +1079,11 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     device.pause();
     let mut player = device.close_and_get_callback();
     engine.finish(&mut player);
+    if result.is_ok()
+        && let Some(r) = &mut recovery
+    {
+        r.clear()?;
+    }
     result
 }
 
@@ -1605,5 +1717,90 @@ mod tests {
             let wav = std::fs::read(dir.join(name)).unwrap();
             assert_eq!(crate::audio::decode(&wav).unwrap(), reopened);
         }
+        // Draw, move, resize and export. The view must include uncommitted edits.
+        let path = dir.join("roll.json");
+        let mut m = Mix::empty();
+        m.grid.snap = 2;
+        m.midi_track("Keys").unwrap();
+        m.publish_new(&path).unwrap();
+        let player = Player::new(&m, m.render(&path, &[]).unwrap());
+        let sender = sdl.event().unwrap().event_sender();
+        let controller = std::thread::spawn(move || {
+            for e in [
+                click(258, 332),
+                motion(357, 332),
+                release(357, 332),
+                click(280, 332),
+                motion(329, 316),
+                release(329, 316),
+                click(403, 316),
+                motion(455, 316),
+                release(455, 316),
+                key(Keycode::RightBracket),
+                key(Keycode::V),
+                key(Keycode::Z),
+                key(Keycode::Y),
+                key(Keycode::PageUp),
+                key(Keycode::S),
+                key(Keycode::I),
+                key(Keycode::E),
+                Event::Quit { timestamp: 0 },
+                Event::Quit { timestamp: 0 },
+            ] {
+                std::thread::sleep(Duration::from_millis(95));
+                sender.push_event(e).unwrap();
+            }
+        });
+        run(&m, player, Some((&path, &[]))).unwrap();
+        controller.join().unwrap();
+        let copy = Mix::read(&dir.join("roll-001.json")).unwrap();
+        assert_eq!(copy.grid.bpm, 130);
+        let Source::Midi(part) = &copy.nodes[0].source else {
+            panic!("missing MIDI")
+        };
+        assert_eq!(part.voice, crate::midi::Voice::Bass);
+        assert_eq!(part.notes.len(), 1);
+        let n = part.notes[0];
+        assert_eq!((n.at, n.len, n.key, n.velocity), (1920, 2880, 61, 103));
+        let mut reopened = Mix::empty();
+        reopened.import_midi(&dir.join("roll-001.mid")).unwrap();
+        let wav = crate::audio::decode(&std::fs::read(dir.join("roll-001.wav")).unwrap()).unwrap();
+        assert_eq!(reopened.render(&path, &[]).unwrap().master, wav);
+        // A checkpoint must restore the active graph as well as the saved copy.
+        let mut recovered = m.clone();
+        recovered
+            .edit_midi("Keys", &["add", "480", "960", "65", "70"])
+            .unwrap();
+        recovery::Recovery::open(&path)
+            .unwrap()
+            .write(&recovered)
+            .unwrap();
+        let player = Player::new(&m, m.render(&path, &[]).unwrap());
+        let sender = sdl.event().unwrap().event_sender();
+        let controller = std::thread::spawn(move || {
+            for e in [
+                key(Keycode::Space),
+                key(Keycode::S),
+                key(Keycode::E),
+                Event::Quit { timestamp: 0 },
+                Event::Quit { timestamp: 0 },
+            ] {
+                std::thread::sleep(Duration::from_millis(100));
+                sender.push_event(e).unwrap();
+            }
+        });
+        run(&m, player, Some((&path, &[]))).unwrap();
+        controller.join().unwrap();
+        let restored = Mix::read(&dir.join("roll-002.json")).unwrap();
+        let wav = crate::audio::decode(&std::fs::read(dir.join("roll-002.wav")).unwrap()).unwrap();
+        assert_eq!(restored.render(&path, &[]).unwrap().master, wav);
+        assert_eq!(recovered.render(&path, &[]).unwrap().master, wav);
+        assert!(
+            recovery::Recovery::open(&path)
+                .unwrap()
+                .load()
+                .unwrap()
+                .is_none()
+        );
     }
 }

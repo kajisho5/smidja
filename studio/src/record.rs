@@ -1,5 +1,6 @@
 //! Bounded capture via the PipeWire CLI. Never monitor the input automatically.
 pub mod alignment;
+pub mod long;
 use crate::{
     audio::{Frame, MAX_FRAMES},
     host::{BLOCK, RATE},
@@ -61,7 +62,11 @@ impl Capture {
             if poll(&mut [PollFd::new(&input, PollFlags::IN)], Some(&timeout))? == 0 {
                 return Ok("timeout");
             }
-            let n = input.read(&mut bytes[rem..])?;
+            // The same continuous stream may feed the next segment.
+            let want = bytes
+                .len()
+                .min((self.requested_frames - self.audio.len()) * 8);
+            let n = input.read(&mut bytes[rem..want])?;
             if n == 0 {
                 return Ok("disconnected");
             }
@@ -111,11 +116,7 @@ impl Capture {
     }
 }
 
-pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
-    ensure!(
-        (1..=MAX_FRAMES).contains(&frames),
-        "recording must be between one frame and five minutes"
-    );
+fn validate_target(target: &str) -> Result<()> {
     ensure!(
         !target.is_empty()
             && target.len() <= 256
@@ -123,19 +124,14 @@ pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
             && !target.chars().any(char::is_control),
         "specify a PipeWire node name or serial"
     );
-    ensure!(!out.try_exists()?, "choose a new take folder");
-    let dir = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    // Verify we can stage a take here before opening the input.
-    let _probe = tempfile::tempdir_in(dir)?;
-    let mut capture = Capture::new(target, frames);
+    Ok(())
+}
+fn input_device(target: &str, frames: usize, latency: usize) -> Result<std::process::Child> {
     let name = format!("smidja-record-{}", std::process::id());
     let props = format!(
         "{{ node.name = {name} node.dont-fallback = true node.dont-reconnect = true adapter.auto-port-config = {{ mode = dsp monitor = false position = preserve }} }}"
     );
-    let mut child = Command::new("pw-record")
+    let child = Command::new("pw-record")
         .args([
             "--raw",
             "--target",
@@ -149,7 +145,7 @@ pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
             "--channel-map",
             "stereo",
             "--latency",
-            &BLOCK.to_string(),
+            &latency.to_string(),
             "-P",
             &props,
             "-",
@@ -159,6 +155,24 @@ pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
         .spawn()
         .context("start PipeWire pw-record")?;
     eprintln!("REC {name} • {frames} frames • {target}");
+    Ok(child)
+}
+
+pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
+    ensure!(
+        (1..=MAX_FRAMES).contains(&frames),
+        "recording must be between one frame and five minutes"
+    );
+    validate_target(target)?;
+    ensure!(!out.try_exists()?, "choose a new take folder");
+    let dir = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Verify we can stage a take here before opening the input.
+    let _probe = tempfile::tempdir_in(dir)?;
+    let mut capture = Capture::new(target, frames);
+    let mut child = input_device(target, frames, BLOCK)?;
     let result = capture.receive(child.stdout.take().expect("piped stdout"));
     let _ = child.kill();
     let _ = child.wait();

@@ -20,6 +20,7 @@ rustix = { version = "1", features = ["fs", "event"] }
 sdl2 = { version = "0.38", optional = true }
 png = { version = "0.18", optional = true }
 volund = { git = "https://github.com/kajisho5/volund", rev = "afdc4ca5699f507e753d9b36fca50eb5db9c49af", optional = true }
+midly = { version = "0.5.3", default-features = false, features = ["std", "strict"] }
 
 [features]
 desktop = ["dep:sdl2", "dep:volund", "dep:png"]
