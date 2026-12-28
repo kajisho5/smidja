@@ -14,10 +14,10 @@ use std::{
 };
 use tempfile::NamedTempFile;
 const MANIFEST: &str = "song.json";
-const MAX_WAV: u64 = 128 * 1024 * 1024;
+pub const MAX_WAV: u64 = 128 * 1024 * 1024;
 const MAX_HISTORY: usize = 512;
 
-fn hash(data: &[u8]) -> String {
+pub fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 pub fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {

@@ -22,7 +22,7 @@ cargo build --locked --release
 cargo test --locked --release -- --include-ignored
 ```
 
-VOLUNDがない環境でもstudioで通常のcargo testを実行できる。その場合は実機材を使う8試験を除外する。全件試験では外部のvolund listenを独立した比較対象として使う。
+VOLUNDがない環境でもstudioで通常のcargo testを実行できる。その場合は外部機材を使う9試験を除外する。全件試験ではFFmpegも用意する。外部のvolund listenを独立した比較対象として使う。
 
 ## 2　保存、変更、再読込
 
@@ -127,3 +127,20 @@ SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy cargo test --locked --release --feat
 - 行の名前をクリックして単独試聴。もう一度押すかMasterを押すと戻る。表示は6行ずつでホイールで移動。再生範囲はマスターの長さに固定。
 - Tabまたは上のタブでTimeline、Console、Wireを切り替える。Consoleは保存済み倍率と区間ピーク、Wireは経路の概要を表示。画面からの編集は未対応。snapshotは最初の6行のPNGを生成する。長い名前や配線は省略される。
 - 再生前に全トラックを処理し、48 kHzステレオを512フレーム単位でデバイスに要求する。試聴時だけ±1を超える値をクリップする。シークと単独試聴の切替は即時でクリック音が出る場合がある。ヘッド位置に実機出力の遅れは含めない。
+
+## 9　処理エンジンを交換して編集する
+
+```sh
+s=./target/release/smidja
+"$s" media-engines
+"$s" media-gain ffmpeg input.wav first 67200 134400 0.5
+"$s" media-replay native input.wav first checked
+"$s" compare first/take.wav checked/take.wav
+```
+
+上の例には2.8秒以上の48 kHz WAVを使う。開始を含み終了を含まない区間の振幅を0.5倍にする。倍率は0〜4。単位は素材先頭からのフレーム。出力は元と同じ長さのステレオ32 bit float WAV。モノは左右に複製する。FFmpegがない場合は最初からnativeで処理できる。ffmpegは信頼したPATHの実行ファイルを使用する。
+
+- 出力は新しいフォルダのtake.wavとreceipt.json。編集の指示と実行したエンジンを分けて保存する。範囲外のデータは処理エンジンに渡さない。
+- media-replayは明示したエンジンで再計算する。入力、前回のテイク、再計算した全フレームの一致を確認する。差があれば出力を確定しない。前回の実行エンジンは不要。
+- 採用する場合は入力と同じ長さのクリップを選び、4節のreplaceにchecked/take.wavを渡す。復元にはrestoreで交換前の版を指定する。配線とmix.jsonの指定版は自動更新しない。
+- 実装を追加するときはsrc/mediaでEngineを実装し、ENGINESに登録する。現在の共通操作はゲインのみ。新規操作の追加時は対応可否・時間単位・出力条件・差分試験を定義する。動画・字幕・非可逆形式の移行は設計段階。

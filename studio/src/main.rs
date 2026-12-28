@@ -2,15 +2,20 @@ mod audio;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod host;
+mod media;
 mod mix;
 #[cfg(feature = "desktop")]
 mod playback;
 mod project;
+mod take;
 use anyhow::{Result, bail, ensure};
 use project::Project;
 use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
+  smidja media-engines
+  smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
+  smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
   smidja mix-new MIX.json TRACK [TRACK ...]
   smidja mix MIX.json OUT.wav TRUSTED.clap [...]
@@ -29,6 +34,20 @@ fn main() -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         [] | ["--help"] | ["help"] => println!("{HELP}"),
+        ["media-engines"] => media::list()?,
+        ["media-gain", engine, input, out, start, end, gain] => media::edit(
+            engine,
+            Path::new(input),
+            Path::new(out),
+            media::Gain {
+                start: start.parse()?,
+                end: end.parse()?,
+                amplitude: gain.parse()?,
+            },
+        )?,
+        ["media-replay", engine, input, old, out] => {
+            media::replay(engine, Path::new(input), Path::new(old), Path::new(out))?
+        }
         ["new", dir, plugin, files @ ..] => {
             let paths: Vec<_> = files.iter().map(Path::new).collect();
             Project::create(Path::new(dir), Path::new(plugin), &paths)?;

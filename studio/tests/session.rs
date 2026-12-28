@@ -412,3 +412,82 @@ fn native_screens_leave_real_mix_unchanged() {
     l.run(&["mix", "mix.json", "b-out.wav", g], true);
     l.run(&["compare", "a-out.wav", "b-out.wav"], true);
 }
+
+#[test]
+fn media_replay_guards_source_reference_and_plan() {
+    let l = Lab::new();
+    let original = fs::read(l.file("b.wav")).unwrap();
+    let args = [
+        "media-gain",
+        "native",
+        "b.wav",
+        "take",
+        "1024",
+        "1025",
+        "0.5",
+    ];
+    let receipt = l.json(&args, true);
+    assert_eq!(receipt["plan"]["gain"]["start"], 1024);
+    assert_eq!(samples(l.file("take/take.wav"))[2048], 500000. / 8388608.);
+    l.run(&args, false);
+    assert_eq!(original, fs::read(l.file("b.wav")).unwrap());
+    for (engine, start, end, gain) in [
+        ("unknown", "0", "1", "1"),
+        ("native", "1", "0", "1"),
+        ("native", "0", "1026", "1"),
+        ("native", "0", "1", "NaN"),
+    ] {
+        l.run(
+            &["media-gain", engine, "b.wav", "bad", start, end, gain],
+            false,
+        );
+    }
+    l.run(&["media-replay", "native", "a.wav", "take", "bad"], false);
+    let replay = ["media-replay", "native", "b.wav", "take", "bad"];
+    let mut changed = receipt.clone();
+    changed["plan"]["gain"]["amplitude"] = 0.25.into();
+    fs::write(l.file("take/receipt.json"), changed.to_string()).unwrap();
+    let err = l.run(&replay, false);
+    assert!(String::from_utf8_lossy(&err.stderr).contains("changed PCM"));
+    fs::write(l.file("take/receipt.json"), receipt.to_string()).unwrap();
+    fs::copy(l.file("a.wav"), l.file("take/take.wav")).unwrap();
+    l.run(&replay, false);
+    assert!(!l.file("bad").exists());
+}
+
+#[test]
+#[ignore = "requires FFmpeg and VOLUND Plain Gain"]
+fn swap_media_engine_then_adopt_and_restore_take() {
+    let l = Lab::new();
+    let g = &gain();
+    let original = fs::read(l.file("b.wav")).unwrap();
+    let ff = l.json(
+        &["media-gain", "ffmpeg", "b.wav", "ff", "101", "1025", "0.5"],
+        true,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_smidja"))
+        .current_dir(l.dir.path())
+        .env("PATH", "")
+        .args(["media-replay", "native", "b.wav", "ff", "rust"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let built_in: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(ff["plan"], built_in["plan"]);
+    assert_eq!(ff["output_pcm_sha256"], built_in["output_pcm_sha256"]);
+    assert_ne!(ff["engine"], built_in["engine"]);
+    l.run(&["compare", "ff/take.wav", "rust/take.wav"], true);
+    l.run(&["new", "song", g, "b.wav"], true);
+    l.run(&["mix-new", "mix.json", "song"], true);
+    let routes = fs::read(l.file("mix.json")).unwrap();
+    l.run(&["render", "song", g, "before.wav"], true);
+    l.run(&["replace", "song", "0", g, "1", "rust/take.wav"], true);
+    l.run(&["render", "song", g, "after.wav"], true);
+    let diff = l.json(&["compare", "before.wav", "after.wav", "101", "1025"], true);
+    assert_eq!(diff["different_frames"], 1);
+    l.run(&["restore", "song", "1", "0"], true);
+    l.run(&["render", "song", g, "restored.wav"], true);
+    l.run(&["compare", "before.wav", "restored.wav"], true);
+    assert_eq!(original, fs::read(l.file("b.wav")).unwrap());
+    assert_eq!(routes, fs::read(l.file("mix.json")).unwrap());
+}
