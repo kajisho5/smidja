@@ -1,0 +1,217 @@
+//! Linux end-to-end benchmark. Both binaries use the same project and X server.
+mod report;
+
+use anyhow::{Context, Result, bail, ensure};
+use report::{RUNS, Sample};
+use std::{
+    env, fs,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+const RATE: u32 = 48_000;
+const SAMPLES: usize = RATE as usize * 30 * 2;
+const PROJECT: &str = "mix.json";
+
+fn project(reference: &Path) -> Result<Vec<f32>> {
+    let mut create = Command::new(reference);
+    create.args(["session-disk", PROJECT]);
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: RATE,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut sum = vec![0.0; SAMPLES];
+    let mut state = 91u32;
+    for i in 0..8 {
+        let name = format!("track{i}.wav");
+        let mut file = hound::WavWriter::create(&name, spec)?;
+        // Distinct, deterministic noise. Powers of two keep the sum exact.
+        for sample in &mut sum {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let v = ((state >> 22) as i32 - 512) as f32 / 65536.;
+            file.write_sample(v)?;
+            *sample += v;
+        }
+        file.finalize()?;
+        create.arg(name);
+    }
+    ensure!(create.status()?.success(), "session-disk failed");
+    Ok(sum)
+}
+
+fn export(exe: &Path, sum: &[f32]) -> Result<f64> {
+    let start = Instant::now();
+    let status = Command::new(exe)
+        .args(["mix", PROJECT, "output.wav"])
+        .status()?;
+    let ms = start.elapsed().as_secs_f64() * 1000.;
+    ensure!(status.success(), "mix failed");
+    let mut file = hound::WavReader::open("output.wav")?;
+    let spec = file.spec();
+    ensure!(
+        spec.sample_rate == RATE && spec.channels == 2 && file.len() as usize == sum.len(),
+        "unexpected output shape"
+    );
+    for (i, (actual, expected)) in file.samples::<f32>().zip(sum).enumerate() {
+        ensure!(
+            actual?.to_bits() == expected.to_bits(),
+            "PCM differs at sample {i}"
+        );
+    }
+    drop(file);
+    fs::remove_file("output.wav")?;
+    Ok(ms)
+}
+
+fn tool(program: &str, args: &[&str]) -> Result<Vec<u8>> {
+    let out = Command::new(program).args(args).output()?;
+    ensure!(
+        out.status.success(),
+        "{program} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(out.stdout)
+}
+
+// Read a single row crossing the orange playhead in the disk editor.
+// Measuring window creation alone misses the cost of drawing the timeline.
+fn cursor() -> Result<Option<usize>> {
+    let row = tool(
+        "import",
+        &[
+            "-silent",
+            "-window",
+            "root",
+            "-crop",
+            "1280x1+0+400",
+            "-depth",
+            "8",
+            "rgb:-",
+        ],
+    )?;
+    ensure!(row.len() == 1280 * 3, "expected 1280x900 Xvfb screen");
+    Ok(row
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .position(|p| *p == [255, 100, 65]))
+}
+
+fn ticks(pid: u32) -> Result<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    // comm may contain spaces or ')'. The remaining fields start at #3.
+    let mut fields = stat
+        .rsplit_once(')')
+        .context("missing comm")?
+        .1
+        .split_whitespace();
+    let user: u64 = fields.nth(11).context("missing utime")?.parse()?;
+    Ok(user + fields.next().context("missing stime")?.parse::<u64>()?)
+}
+
+fn usage(pid: u32, hz: f64, seconds: u64) -> Result<(f64, f64)> {
+    let start = Instant::now();
+    let t = ticks(pid)?;
+    sleep(Duration::from_secs(seconds));
+    let cpu = 100. * (ticks(pid)? - t) as f64 / hz / start.elapsed().as_secs_f64();
+    let maps = fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))?;
+    let rss = maps
+        .lines()
+        .find_map(|s| s.strip_prefix("Rss:"))
+        .and_then(|s| s.split_whitespace().next())
+        .context("missing RSS")?
+        .parse::<f64>()?;
+    Ok((cpu, rss / 1024.))
+}
+
+struct Editor(Child);
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn measure(exe: &Path, hz: f64, sum: &[f32]) -> Result<Sample> {
+    let start = Instant::now();
+    let mut editor = Editor(
+        Command::new(exe)
+            .args(["studio", PROJECT])
+            .stdin(Stdio::null())
+            .spawn()?,
+    );
+    let pid = editor.0.id();
+    while cursor()?.is_none() {
+        ensure!(
+            editor.0.try_wait()?.is_none(),
+            "editor exited before drawing"
+        );
+        ensure!(start.elapsed().as_secs() < 20, "no playhead after 20s");
+        sleep(Duration::from_millis(15));
+    }
+    let ready = start.elapsed().as_secs_f64() * 1000.;
+    tool(
+        "xdotool",
+        &[
+            "search",
+            "--onlyvisible",
+            "--pid",
+            &pid.to_string(),
+            "windowfocus",
+        ],
+    )?;
+    sleep(Duration::from_millis(600));
+    let (idle, idle_rss) = usage(pid, hz, 3)?;
+    tool("xdotool", &["key", "space"])?;
+    sleep(Duration::from_millis(600));
+    let from = cursor()?.context("missing playhead at start")?;
+    let (play, play_rss) = usage(pid, hz, 5)?;
+    ensure!(cursor()?.is_some_and(|x| x > from + 80), "playhead stalled");
+    tool("xdotool", &["key", "space", "Escape"])?;
+    let stop = Instant::now();
+    loop {
+        if let Some(status) = editor.0.try_wait()? {
+            ensure!(status.success(), "editor failed to close");
+            break;
+        }
+        ensure!(stop.elapsed().as_secs() < 5, "editor did not exit");
+        sleep(Duration::from_millis(25));
+    }
+    Ok([ready, idle_rss, play_rss, idle, play, export(exe, sum)?])
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let [base, head, dest] = args.as_slice() else {
+        bail!("performance BASE_EXE HEAD_EXE OUTPUT_DIR")
+    };
+    let binaries = [fs::canonicalize(base)?, fs::canonicalize(head)?];
+    fs::create_dir_all(dest)?;
+    let dest = fs::canonicalize(dest)?;
+    let hz: f64 = String::from_utf8(tool("getconf", &["CLK_TCK"])?)?
+        .trim()
+        .parse()?;
+    ensure!(hz > 0., "invalid clock rate");
+    let scratch = tempfile::tempdir()?;
+    env::set_current_dir(scratch.path())?;
+    let sum = project(&binaries[0])?;
+    let mut rounds = [[[0.; 6]; 2]; RUNS];
+    for exe in &binaries {
+        export(exe, &sum).context("warm-up export")?;
+    }
+    for (i, pair) in rounds.iter_mut().enumerate() {
+        for j in [i % 2, 1 - i % 2] {
+            let sample = measure(&binaries[j], hz, &sum)
+                .with_context(|| format!("round {} binary {j}", i + 1))?;
+            println!("round {} binary {j} {sample:?}", i + 1);
+            pair[j] = sample;
+        }
+    }
+    report::write(&dest, &rounds.map(|r| r[0]), &rounds.map(|r| r[1]))
+}

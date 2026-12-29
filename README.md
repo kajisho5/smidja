@@ -2,7 +2,7 @@
 
 Linux向けのRust製DAWとヘッドレス編集ツール。録音、MIDI・MusicXMLの取り込み、テイク編集、ミックスから、ブラウザーで聴ける静的ページの書き出しまでをひとつの制作環境で試せます。現在は開発版です。
 
-[操作ガイド](studio/README.md) · [仕様](docs/spec.md) · [開発状況](docs/todo.md) · [REAPERとの比較](docs/reaper.md)
+[操作ガイド](studio/README.md) · [仕様](docs/spec.md) · [開発状況](docs/todo.md) · [性能の自動計測](docs/performance-ci.md) · [REAPERとの比較](docs/reaper.md)
 
 ## Linux開発版 0.31.0
 
