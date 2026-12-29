@@ -14,6 +14,8 @@ permissions:
 env:
   # Keep the reference fixed so small slowdowns cannot accumulate unnoticed.
   BASELINE: 9a0b71c9db9f3d324587fdf303a1376626f3efec
+  # First 256-track build, before the disk and waveform optimizations.
+  SCALE_BASELINE: 81c0f4233b6657738f7d6be1c771b01431590692
 
 jobs:
   build:
@@ -31,21 +33,30 @@ jobs:
           ref: ${{ env.BASELINE }}
           path: reference
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SCALE_BASELINE }}
+          path: scale
+          persist-credentials: false
       - name: Install build tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y sccache libsdl2-dev
-      - name: Test regression detection and build both editors
+      - name: Test regression detection and build the editors
         run: |
           (cd candidate/studio && cargo test --locked --release --features desktop --example performance)
           (cd reference/studio && cargo build --locked --release --features desktop --bin smidja)
           (cd candidate/studio && cargo build --locked --release --features desktop --bin smidja --example performance)
+          (cd candidate/studio && cargo test --locked --release --features desktop --test session full_)
+          (cd scale/studio && cargo build --locked --release --features desktop --bin smidja)
           mkdir tools
+          cp scale/studio/target/release/smidja tools/scale
           cp reference/studio/target/release/smidja tools/base
           cp candidate/studio/target/release/smidja tools/head
           cp candidate/studio/target/release/examples/performance tools/bench
           {
             echo "reference=$(git -C reference rev-parse HEAD)"
+            echo "scale=$(git -C scale rev-parse HEAD)"
             echo "candidate=$(git -C candidate rev-parse HEAD)"
             rustc -Vv
           } | tee tools/build.txt
@@ -66,7 +77,7 @@ jobs:
           cp 'candidate/studio/plugins/compressor/build/SMIDJA Compressor.clap' tools/
           echo "volund=$rev" >> tools/build.txt
           (cd tools && sha256sum *.clap) >> tools/build.txt
-          for revision in reference candidate; do
+          for revision in reference candidate scale; do
             (cd "$revision/studio"
              cargo metadata --format-version 1 --locked --features desktop --filter-platform x86_64-unknown-linux-gnu > "$RUNNER_TEMP/meta.json"
              cargo run --locked --release --features desktop --example distribution -- \
@@ -89,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [standard, wide, fx, soak]
+        case: [standard, wide, tracks128, tracks256, fx, soak]
     env:
       CASE: ${{ matrix.case }}
       SOAK_SECONDS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1800' || '100' }}
@@ -102,7 +113,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libsdl2-2.0-0 xvfb xauth xdotool imagemagick
-          chmod +x tools/{base,head,bench}
+          chmod +x tools/{base,scale,head,bench}
           mkdir results
           cat tools/build.txt > results/environment.txt
           lscpu >> results/environment.txt
@@ -114,17 +125,22 @@ jobs:
         run: |
           export HOME="$(mktemp -d)"
           args=("$CASE")
+          ref=tools/base
           limit=600
           case "$CASE" in
+            tracks128|tracks256) ref=tools/scale ;;
             fx) args+=("tools/SMIDJA EQ.clap" "tools/SMIDJA Compressor.clap") ;;
             soak) args+=("$SOAK_SECONDS"); limit=$((SOAK_SECONDS + 180)) ;;
           esac
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-            timeout "$limit" tools/bench tools/base tools/head results "${args[@]}" \
+            timeout "$limit" tools/bench "$ref" tools/head results "${args[@]}" \
             2>&1 | tee results/run.log
       - name: Show results even on regression
         if: always()
         run: |
+          case "$CASE" in
+            tracks128|tracks256) BASELINE="$SCALE_BASELINE" ;;
+          esac
           {
             printf 'Reference `%s` · Candidate `%s` · %s\n\n' "$BASELINE" "$GITHUB_SHA" "$CASE"
             if test -s results/summary.md; then

@@ -41,6 +41,14 @@ impl Scenario {
                 case.tracks = 64;
                 case.seconds = 12;
             }
+            [kind] if kind == "tracks128" || kind == "tracks256" => {
+                (case.title, case.tracks) = if kind == "tracks128" {
+                    ("128 stereo tracks · 12 s", 128)
+                } else {
+                    ("256 stereo tracks · 12 s", 256)
+                };
+                case.seconds = 12;
+            }
             [kind, eq, comp] if kind == "fx" => {
                 case.title = "8 stereo tracks × 4 CLAP inserts · 12 s";
                 case.seconds = 12;
@@ -55,7 +63,9 @@ impl Scenario {
                 case.seconds = 65;
                 case.soak = Some(duration);
             }
-            _ => bail!("expected standard, wide, fx EQ.clap COMP.clap or soak SECONDS"),
+            _ => bail!(
+                "expected standard, wide, tracks128, tracks256, fx EQ.clap COMP.clap or soak SECONDS"
+            ),
         }
         Ok(case)
     }
@@ -72,13 +82,15 @@ fn project(reference: &Path, case: &Scenario) -> Result<Vec<f32>> {
     };
     let mut sum = vec![0.0; RATE as usize * case.seconds * 2];
     let mut state = 91u32;
+    // Keep even the worst-case sum below unity, with a power-of-two divisor.
+    let divisor = 65536. * (case.tracks.max(64) / 64) as f32;
     for i in 0..case.tracks {
         let name = format!("track{i}.wav");
         let mut file = hound::WavWriter::create(&name, spec)?;
         // Distinct, deterministic noise. Powers of two keep the sum exact.
         for sample in &mut sum {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            let v = ((state >> 22) as i32 - 512) as f32 / 65536.;
+            let v = ((state >> 22) as i32 - 512) as f32 / divisor;
             file.write_sample(v)?;
             *sample += v;
         }
@@ -303,8 +315,13 @@ fn measure(exe: &Path, hz: f64, sum: &[f32], case: &Scenario) -> Result<Sample> 
     ])
 }
 
-fn stop(mut editor: Editor) -> Result<()> {
-    tool("xdotool", &["key", "space", "Escape"])?;
+fn stop(editor: Editor) -> Result<()> {
+    tool("xdotool", &["key", "space"])?;
+    close(editor)
+}
+
+fn close(mut editor: Editor) -> Result<()> {
+    tool("xdotool", &["key", "Escape"])?;
     let stop = Instant::now();
     loop {
         if let Some(status) = editor.0.try_wait()? {
@@ -314,6 +331,40 @@ fn stop(mut editor: Editor) -> Result<()> {
         ensure!(stop.elapsed().as_secs() < 5, "editor did not exit");
         sleep(Duration::from_millis(25));
     }
+    Ok(())
+}
+
+// This is outside the timing windows. Only the candidate has track navigation.
+fn check_last_track(exe: &Path, case: &Scenario) -> Result<()> {
+    let (editor, _) = open(exe, case)?;
+    let original = fs::read(PROJECT)?;
+    tool(
+        "xdotool",
+        &["key", "--delay", "80", "ctrl+End", "Down", "z", "y", "s"],
+    )?;
+    let copy = Path::new("mix-001.json");
+    let start = Instant::now();
+    while !copy.is_file() {
+        ensure!(
+            start.elapsed().as_secs() < 20,
+            "last-track edit was not saved"
+        );
+        sleep(Duration::from_millis(50));
+    }
+    close(editor)?;
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(copy)?)?;
+    let rows = doc["nodes"].as_array().context("missing tracks")?;
+    ensure!(
+        rows.len() == case.tracks
+            && rows[..rows.len() - 1].iter().all(|n| n["level"] == 1.)
+            && rows[rows.len() - 1]["level"] == 0.95,
+        "wrong track or level after edit"
+    );
+    ensure!(
+        fs::read(PROJECT)? == original,
+        "edit changed original session"
+    );
+    println!("Verified edit and save at track {}", case.tracks);
     Ok(())
 }
 
@@ -335,6 +386,9 @@ fn main() -> Result<()> {
     let sum = project(&binaries[0], &case)?;
     if let Some(seconds) = case.soak {
         return soak::run(&binaries[1], hz, &case, &sum, seconds, &dest);
+    }
+    if case.tracks > 64 {
+        check_last_track(&binaries[1], &case)?;
     }
     let mut rounds = [[[0.; 6]; 2]; RUNS];
     for exe in &binaries {

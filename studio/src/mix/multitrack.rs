@@ -202,6 +202,22 @@ impl Media {
                         continue;
                     }
                     let input = inputs.get_mut(&c.asset).expect("open clip source");
+                    // A unity clip with no overlap can fill its output slice
+                    // directly. Keep fades, clip gain and crossfades on the
+                    // summing path, including either side of an overlap.
+                    if c.gain.is_none()
+                        && c.fade_in == 0
+                        && c.fade_out == 0
+                        && c.cross_in == 0
+                        && clips.get(i + 1).is_none_or(|next| next.cross_in == 0)
+                    {
+                        let dest = &mut stem[start - at..start - at + frames];
+                        input.read_into(c.offset_for(start, start + frames), dest)?;
+                        if c.reverse {
+                            dest.reverse();
+                        }
+                        continue;
+                    }
                     let mut pcm = input.read(c.offset_for(start, start + frames), frames)?;
                     if c.reverse {
                         pcm.reverse();
@@ -233,16 +249,21 @@ impl Media {
     }
 }
 #[cfg(feature = "desktop")]
-pub fn overview(path: &Path, asset: Asset, bins: usize) -> Result<(usize, Vec<f32>)> {
+pub fn overview(
+    path: &Path,
+    asset: Asset,
+    bins: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<(usize, Vec<f32>)> {
     let mut input = file_source(path, &asset.key(), asset.frames, false)?;
     let step = input.len().div_ceil(bins);
     let mut peaks = vec![0f32; input.len().div_ceil(step)];
+    let mut buf = vec![[0.; 2]; BLOCK.min(input.len())];
     for at in (0..input.len()).step_by(BLOCK) {
-        for (i, pair) in input
-            .read(at, BLOCK.min(input.len() - at))?
-            .iter()
-            .enumerate()
-        {
+        ensure!(!cancelled(), "waveform cancelled");
+        let chunk = &mut buf[..BLOCK.min(input.len() - at)];
+        input.read_into(at, chunk)?;
+        for (i, pair) in chunk.iter().enumerate() {
             let v = &mut peaks[(at + i) / step];
             *v = v.max(pair[0].abs()).max(pair[1].abs());
         }

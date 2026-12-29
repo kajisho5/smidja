@@ -10,11 +10,19 @@ use anyhow::{Result, ensure};
 use hound::{SampleFormat, WavReader};
 use std::{
     fs::File,
-    io::{BufReader, BufWriter},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom},
     path::Path,
 };
 
 pub enum Source {
+    // Imported assets use interleaved little-endian stereo f32. Read them
+    // by the block instead of dispatching a decoder for each sample.
+    Stereo {
+        reader: BufReader<File>,
+        start: u64,
+        frames: usize,
+        next: usize,
+    },
     Wav {
         reader: WavReader<BufReader<File>>,
         next: usize,
@@ -49,7 +57,7 @@ impl Source {
             path.metadata()?.is_file(),
             "need WAV or recording directory"
         );
-        let reader = WavReader::open(path)?;
+        let mut reader = WavReader::open(path)?;
         let s = reader.spec();
         ensure!(
             reader.duration() > 0
@@ -61,14 +69,71 @@ impl Source {
                 ),
             "Disk playback requires a 48 kHz mono/stereo WAV (16/24-bit PCM or float32)"
         );
+        if s.channels == 2 && s.sample_format == SampleFormat::Float {
+            // Let hound validate the storage width (including padded WAVs).
+            // Use the position after that sample, never assume a header size.
+            let frames = reader.duration() as usize;
+            reader
+                .samples::<f32>()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("empty WAV"))??;
+            let mut reader = reader.into_inner();
+            let start = reader.stream_position()? - 4;
+            reader.seek_relative(-4)?;
+            return Ok(Self::Stereo {
+                reader,
+                start,
+                frames,
+                next: 0,
+            });
+        }
         Ok(Self::Wav { reader, next: 0 })
     }
     pub fn len(&self) -> usize {
         match self {
+            Self::Stereo { frames, .. } => *frames,
             Self::Wav { reader, .. } => reader.duration() as usize,
             Self::Recording(r) => r.len(),
             Self::Tracks(m) => m.len,
         }
+    }
+    pub fn read_into(&mut self, at: usize, out: &mut [Frame]) -> Result<()> {
+        let n = out.len();
+        ensure!(
+            at < self.len() && (1..=MAX_FRAMES).contains(&n) && n <= self.len() - at,
+            "invalid disk range"
+        );
+        let Self::Stereo {
+            reader,
+            start,
+            next,
+            ..
+        } = self
+        else {
+            out.copy_from_slice(&self.read(at, n)?);
+            return Ok(());
+        };
+        let sequential = at == *next;
+        *next = usize::MAX; // Short reads and invalid samples must force a new seek.
+        if !sequential {
+            reader.seek(SeekFrom::Start(*start + at as u64 * 8))?;
+        }
+        let mut bytes = [0u8; 4096];
+        for chunk in out.chunks_mut(512) {
+            let data = &mut bytes[..chunk.len() * 8];
+            reader.read_exact(data)?;
+            for (pair, raw) in chunk.iter_mut().zip(data.as_chunks::<8>().0) {
+                let [a, b] = raw.as_chunks::<4>().0 else {
+                    unreachable!()
+                };
+                let l = f32::from_le_bytes(*a);
+                let r = f32::from_le_bytes(*b);
+                ensure!(l.is_finite() && r.is_finite(), "nonfinite WAV sample");
+                *pair = [l, r];
+            }
+        }
+        *next = at + n;
+        Ok(())
     }
     pub fn read(&mut self, at: usize, n: usize) -> Result<Vec<Frame>> {
         ensure!(
@@ -76,6 +141,11 @@ impl Source {
             "invalid disk range"
         );
         match self {
+            Self::Stereo { .. } => {
+                let mut data = vec![[0.; 2]; n];
+                self.read_into(at, &mut data)?;
+                Ok(data)
+            }
             Self::Wav { reader, next } => {
                 if at != *next {
                     reader.seek(at.try_into()?)?;
@@ -161,4 +231,29 @@ mod tests {
         assert!(Source::open(&p)?.read(0, 1).is_err());
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn stereo_blocks_seek_and_recover_from_nonfinite_samples() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let wav = dir.path().join("stereo.wav");
+    let mut pcm: Vec<Frame> = (0..8193).map(|i| [i as f32 / 8192., -(i as f32)]).collect();
+    pcm[4096][0] = f32::INFINITY;
+    audio::encode(File::create(&wav)?, &pcm)?;
+    let mut input = Source::media(&wav)?;
+    assert_eq!(input.read(0, 513)?, pcm[..513]);
+    assert_eq!(input.read(513, 1024)?, pcm[513..1537]);
+    assert!(input.read(4095, 3).is_err());
+    assert_eq!(input.read(4097, 4096)?, pcm[4097..]);
+    assert!(input.read(4096, 1).is_err());
+    assert_eq!(input.read(1, 4)?, pcm[1..5]);
+    assert!(input.read_into(8193, &mut [[0.; 2]; 1]).is_err());
+    assert!(input.read_into(0, &mut []).is_err());
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&wav)?
+        .set_len(512)?;
+    assert!(input.read(8000, 32).is_err());
+    Ok(())
 }

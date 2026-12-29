@@ -1,4 +1,5 @@
 //! The disk editor uses the same clip gestures and mutation rules as Timeline.
+mod waves;
 use super::*;
 use crate::mix::items::Asset;
 use crate::mix::multitrack::Mixer;
@@ -43,27 +44,8 @@ impl View {
         plugins: &[&str],
     ) -> Result<Self> {
         let len = mixer.len;
-        let mut peaks = Peaks::new();
-        let mut bases = vec![];
-        for node in &m.nodes {
-            let base = node.asset().ok();
-            bases.push(base);
-            for asset in base
-                .into_iter()
-                .chain(node.arrangement.all_clips().filter_map(|c| c.asset))
-            {
-                if let std::collections::btree_map::Entry::Vacant(e) = peaks.entry(asset) {
-                    e.insert(match old.and_then(|v| v.peaks.get(&asset)) {
-                        Some(p) => p.clone(),
-                        None => Arc::new(crate::mix::multitrack::overview(
-                            path,
-                            asset,
-                            transport::BINS,
-                        )?),
-                    });
-                }
-            }
-        }
+        let peaks = old.map(|v| v.peaks.clone()).unwrap_or_default();
+        let bases = m.nodes.iter().map(|n| n.asset().ok()).collect();
         let mut rack = if let Some(prev) = old.filter(|v| {
             v.panel.rack.slots.len() == m.nodes.len()
                 && v.panel
@@ -175,7 +157,10 @@ impl View {
                     60.,
                     HINT.times(shade),
                 );
-                let (step, peaks) = self.peaks[&c.asset.or(self.bases[i]).unwrap()].as_ref();
+                let Some(wave) = c.asset.or(self.bases[i]).and_then(|a| self.peaks.get(&a)) else {
+                    continue;
+                };
+                let (step, peaks) = wave.as_ref();
                 for x in (l as usize + 1)..r as usize {
                     let source = |px: usize| {
                         (scale.start + (px - X) * scale.span / super::super::WIDTH)
@@ -497,7 +482,12 @@ impl Piece for View {
             return;
         }
         to.text(
-            &format!("{} tracks   /   48 kHz", self.labels.len()),
+            &format!(
+                "{}-{} / {}   48 kHz",
+                self.top + 1,
+                (self.top + VISIBLE).min(self.labels.len()),
+                self.labels.len()
+            ),
             at(24., 103.),
             UNIT,
             SOFT,
@@ -681,6 +671,7 @@ pub fn snapshot(path: &Path, m: &Mix, out: &Path, view: &str, plugins: &[&str]) 
         }
         _ => bail!("expected Timeline, Shortcuts, Piano or FX"),
     };
+    v.prepare_page(path)?;
     png_file(out, v.pixels(), W, H)
 }
 fn export(m: &Mix, path: &Path, plugins: &[&str]) -> Result<PathBuf> {
@@ -835,6 +826,8 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut dirty = m.document()? != saved;
     let mixer = Mixer::open(path, &m, true, plugins)?;
     let mut v = View::load(&m, path, &mixer, None, plugins)?;
+    v.prepare_page(path)?;
+    let mut waveforms = waves::Loader::default();
     if !recovery.notice().is_empty() {
         v.notice = recovery.notice().into()
     }
@@ -924,6 +917,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         previous = pos;
         let x = v.bar.scale(v.len).pixel(pos);
         let cursor = (!v.help && v.panel.view != 3 && (X as i32..=1000).contains(&x)).then_some(x);
+        repaint = waveforms.update(&mut v, path, repaint)?;
         let redraw = repaint;
         if repaint {
             let pixels = Arc::new(v.pixels());
@@ -1676,6 +1670,24 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             let id = candidate.add_cue(start, end, "")?;
                             cue_notice = Some(format!("{kind} {id} / S save"));
                         }
+                    }
+                    Some(
+                        k @ (Keycode::Home | Keycode::End | Keycode::PageUp | Keycode::PageDown),
+                    ) if ctrl && focus == 0 && v.lanes.is_none() => {
+                        let last = v.labels.len() - 1;
+                        let current = selected.map_or(v.top, |(i, _)| i);
+                        let i = match k {
+                            Keycode::Home => 0,
+                            Keycode::End => last,
+                            Keycode::PageUp => current.saturating_sub(VISIBLE),
+                            _ => (current + VISIBLE).min(last),
+                        };
+                        v.top = i.min(v.labels.len().saturating_sub(VISIBLE));
+                        v.selection.clear();
+                        v.timeline.selected = Some((i, 0));
+                        v.insert_here = None;
+                        v.notice = format!("Track {} / {}", i + 1, v.labels[i].0);
+                        return Ok(());
                     }
                     Some(k @ (Keycode::PageUp | Keycode::PageDown)) => {
                         let mut targets: Vec<_> = m
