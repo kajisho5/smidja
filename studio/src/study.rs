@@ -47,6 +47,10 @@ fn track<'a>(m: &'a Mix, id: &str) -> Result<&'a Part> {
     p.validate(m.grid)?;
     Ok(p)
 }
+struct Preview {
+    info: Value,
+    pcm: [Vec<audio::Frame>; 2],
+}
 struct Section<'a> {
     project: &'a Mix,
     node: &'a str,
@@ -143,10 +147,10 @@ impl<'a> Section<'a> {
         p.validate(copy.grid)?;
         Ok(copy)
     }
-    fn preview(&self, out: &Path, op: &[&str]) -> Result<Value> {
+    fn preview(&self, out: &Path, op: &[&str]) -> Result<Preview> {
         self.recipe(out, &[op.iter().map(|v| v.to_string()).collect()])
     }
-    fn recipe(&self, out: &Path, ops: &[Vec<String>]) -> Result<Value> {
+    fn recipe(&self, out: &Path, ops: &[Vec<String>]) -> Result<Preview> {
         let part = self.simulate(ops)?;
         let (op, following) = ops.split_first().context("empty recipe")?;
         ensure!(
@@ -176,7 +180,7 @@ impl<'a> Section<'a> {
         save(out, "patch.json", &patch)?;
         save(out, "recipe.json", &ops)?;
         preview_page(out, &patch)?;
-        Ok(info)
+        Ok(Preview { info, pcm: [a, b] })
     }
     // Recipes are data. No path, scripting, network or plugin access.
     fn simulate(&self, ops: &[Vec<String>]) -> Result<Part> {
@@ -352,16 +356,17 @@ pub fn run(
     match (op, args) {
         ("practice", [memo]) => section.practice(out, memo),
         ("score-preview", _) => {
-            println!("{}", section.preview(out, args)?);
+            println!("{}", section.preview(out, args)?.info);
             Ok(())
         }
         ("score-recipe", [file]) => {
             let ops: Vec<Vec<String>> =
                 serde_json::from_slice(&project::read_file(Path::new(file), 8192)?)?;
-            println!("{}", section.recipe(out, &ops)?);
+            println!("{}", section.recipe(out, &ops)?.info);
             Ok(())
         }
-        ("score-mcp", []) => mcp::serve(&section, out),
+        ("score-mcp", []) => mcp::serve(&section, out, false),
+        ("score-mcp", ["--audio"]) => mcp::serve(&section, out, true),
         _ => bail!("invalid score command"),
     }
 }

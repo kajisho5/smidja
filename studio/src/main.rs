@@ -55,7 +55,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja practice MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR MEMO
   smidja score-recipe MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR RECIPE.json
   smidja score-preview MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR OP ARG ...
-  smidja score-mcp MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR
+  smidja score-mcp MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR [--audio]
   smidja score-apply|score-revert MIX.json PATCH.json COPY.json
   smidja session-disk NEW.json WAV_OR_TAKE_DIR_OR_MIDI_OR_SCORE ...
   smidja session NEW.json INPUT.wav|INPUT.mid|INPUT.musicxml|INPUT.mxl [MORE ...]

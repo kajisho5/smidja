@@ -95,7 +95,7 @@ impl View {
             bar: Bar::default(),
             len,
             top: 0,
-            notice: "Drop WAV, MIDI, MusicXML or a recording folder".into(),
+            notice: "Drop WAV, MIDI, MusicXML or takes".into(),
             playing: false,
             marks: old.map_or(
                 Cycle {

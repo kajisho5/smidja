@@ -23,6 +23,7 @@ volund = { git = "https://github.com/kajisho5/volund", rev = "afdc4ca5699f507e75
 midly = { version = "0.5.3", default-features = false, features = ["std", "strict"] }
 roxmltree = "0.21"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+base64 = "0.22.1"
 
 [features]
 desktop = ["dep:sdl2", "dep:volund", "dep:png"]

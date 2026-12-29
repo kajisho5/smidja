@@ -3,57 +3,122 @@
 use super::*;
 use std::io::{self, BufRead, Read};
 const MAX_LINE: u64 = 65536;
-fn tools() -> Value {
-    json!({"tools":[
+fn tools(audio: bool) -> Value {
+    let mut tools = json!({"tools":[
         {"name":"score_read","description":"Return complete notes and controller events in the allowed measures. Positions start at zero in this selection, 960 ticks per quarter. Indices start at 1.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"score_recipe","description":"Simulate 1 to 16 score_preview operations on a private copy in order. Pass an array of arrays of strings, each starting with the operation name. No installation or direct apply.","inputSchema":{"type":"object","required":["steps"],"properties":{"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string","maxLength":16}}}},"additionalProperties":false}},
         {"name":"score_preview","description":"Preview one edit in a new local folder. Use add START LENGTH KEY VELOCITY, set INDEX START LENGTH KEY VELOCITY, delete INDEX, quantize, or transpose SEMITONES. Numeric arguments are decimal strings. The user chooses whether to apply the patch.","inputSchema":{"type":"object","required":["operation","args"],"properties":{"operation":{"type":"string","enum":["add","set","delete","quantize","transpose"]},"args":{"type":"array","items":{"type":"string","maxLength":16},"maxItems":5}},"additionalProperties":false}}
-    ]})
+    ]});
+    if audio {
+        tools["tools"].as_array_mut().unwrap().push(json!({
+            "name":"score_listen",
+            "description":"Listen to the most recent successful preview only. Use its folder ID, side and optional start_frame. Returns up to 2 seconds of WAV audio at 48000 Hz and a next_frame cursor, null at the end.",
+            "inputSchema":{"type":"object","required":["folder","side"],"properties":{
+                "folder":{"type":"string","pattern":"^proposal-[0-9]{2}$"},
+                "side":{"type":"string","enum":["before","after"]},
+                "start_frame":{"type":"integer","minimum":0}
+            },"additionalProperties":false}
+        }));
+    }
+    tools
 }
-
-fn call(section: &Section<'_>, dir: &Path, count: &mut usize, p: &Value) -> Result<Value> {
-    let args = &p["arguments"];
-    match p["name"].as_str() {
-        Some("score_read") if args.is_null() || args == &json!({}) => {
-            Ok(json!({"grid":section.grid,"part":section.part,"ppq":midi::PPQ}))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listen {
+    folder: String,
+    side: String,
+    #[serde(default)]
+    start_frame: usize,
+}
+struct Session {
+    audio: bool,
+    count: usize,
+    latest: Option<(String, Preview)>,
+}
+fn text(v: Value) -> Value {
+    json!({"content":[{"type":"text","text":v.to_string()}],"isError":false})
+}
+impl Session {
+    fn listen(&self, request: Listen) -> Result<Value> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        // Never resolve a client-supplied path or read a mutable preview file.
+        let (name, preview) = self.latest.as_ref().context("preview first")?;
+        ensure!(self.audio && name == &request.folder, "preview unavailable");
+        let pcm = &preview.pcm[match request.side.as_str() {
+            "before" => 0,
+            "after" => 1,
+            _ => bail!("unknown side"),
+        }];
+        let start = request.start_frame;
+        ensure!(start < pcm.len(), "outside preview");
+        let end = pcm.len().min(start + RATE as usize * 2);
+        let mut bytes = Vec::new();
+        let mut wav = hound::WavWriter::new(
+            io::Cursor::new(&mut bytes),
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: RATE,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        for s in pcm[start..end].as_flattened() {
+            wav.write_sample((s.clamp(-1., 1.) * 32767.).round() as i16)?;
         }
-        Some("score_recipe") => {
-            ensure!(
-                *count < 16 && args.as_object().is_some_and(|o| o.len() == 1),
-                "preview limit or invalid arguments"
-            );
-            let steps: Vec<Vec<String>> = serde_json::from_value(args["steps"].clone())?;
-            *count += 1;
-            let name = format!("proposal-{:02}", *count);
-            let info = section.recipe(&dir.join(&name), &steps)?;
-            Ok(
-                json!({"folder":name,"levels":info,"files":["index.html","recipe.json","patch.json","before.wav","after.wav","levels.json"]}),
-            )
-        }
-        Some("score_preview") => {
-            ensure!(
-                *count < 16 && args.as_object().is_some_and(|o| o.len() == 2),
-                "preview limit or invalid arguments"
-            );
-            let mut op = vec![args["operation"].as_str().context("need operation")?];
-            for a in args["args"].as_array().context("need args")? {
-                op.push(a.as_str().context("use decimal strings")?)
+        wav.finalize()?;
+        let meta = json!({"folder":name,"side":request.side,"start_frame":start,"frames":end-start,"next_frame":(end<pcm.len()).then_some(end),"rate":RATE});
+        Ok(
+            json!({"content":[{"type":"text","text":meta.to_string()},{"type":"audio","mimeType":"audio/wav","data":STANDARD.encode(bytes)}],"isError":false}),
+        )
+    }
+    fn call(&mut self, section: &Section<'_>, dir: &Path, p: &Value) -> Result<Value> {
+        let args = &p["arguments"];
+        let steps: Vec<Vec<String>> = match p["name"].as_str() {
+            Some("score_read") if args.is_null() || args == &json!({}) => {
+                return Ok(text(
+                    json!({"grid":section.grid,"part":section.part,"ppq":midi::PPQ}),
+                ));
             }
-            *count += 1;
-            let name = format!("proposal-{:02}", *count);
-            let info = section.preview(&dir.join(&name), &op)?;
-            Ok(
-                json!({"folder":name,"levels":info,"files":["before.wav","after.wav","patch.json","levels.json"]}),
-            )
+            Some("score_listen") if self.audio => {
+                return self.listen(serde_json::from_value(args.clone())?);
+            }
+            Some("score_recipe") if args.as_object().is_some_and(|o| o.len() == 1) => {
+                serde_json::from_value(args["steps"].clone())?
+            }
+            Some("score_preview") if args.as_object().is_some_and(|o| o.len() == 2) => {
+                let mut op = vec![
+                    args["operation"]
+                        .as_str()
+                        .context("need operation")?
+                        .to_owned(),
+                ];
+                op.extend(serde_json::from_value::<Vec<String>>(args["args"].clone())?);
+                vec![op]
+            }
+            _ => bail!("unsupported tool or parameters"),
+        };
+        ensure!(self.count < 16, "preview limit");
+        self.count += 1;
+        let name = format!("proposal-{:02}", self.count);
+        let preview = section.recipe(&dir.join(&name), &steps)?;
+        let answer = text(
+            json!({"folder":name,"levels":preview.info,"files":["index.html","recipe.json","patch.json","before.wav","after.wav","levels.json"]}),
+        );
+        if self.audio {
+            self.latest = Some((name, preview));
         }
-        _ => bail!("unsupported tool or parameters"),
+        Ok(answer)
     }
 }
-pub(super) fn serve(section: &Section<'_>, dir: &Path) -> Result<()> {
+pub(super) fn serve(section: &Section<'_>, dir: &Path, audio: bool) -> Result<()> {
     fs::create_dir(dir)?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    let mut count = 0;
+    let mut session = Session {
+        audio,
+        count: 0,
+        latest: None,
+    };
     let mut line = vec![];
     loop {
         line.clear();
@@ -90,19 +155,12 @@ pub(super) fn serve(section: &Section<'_>, dir: &Path) -> Result<()> {
                         reply["result"] = json!({"protocolVersion":version,"serverInfo":{"name":"smidja-score","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{}}});
                     }
                     "ping" => reply["result"] = json!({}),
-                    "tools/list" => reply["result"] = tools(),
+                    "tools/list" => reply["result"] = tools(audio),
                     "tools/call" => {
-                        let result = call(section, dir, &mut count, p);
-                        let error = result.is_err();
-                        let text = match result {
-                            Ok(data) => data.to_string(),
-                            Err(e) => {
-                                eprintln!("score tool: {e:#}");
-                                "Request rejected. Check the selection, note bounds, operation and preview limit.".into()
-                            }
-                        };
-                        reply["result"] =
-                            json!({"content":[{"type":"text","text":text}],"isError":error});
+                        reply["result"]=session.call(section,dir,p).unwrap_or_else(|e|{
+                            eprintln!("score tool: {e:#}");
+                            json!({"content":[{"type":"text","text":"Request rejected. Check the selection, note bounds, operation, preview ID and permissions."}],"isError":true})
+                        });
                     }
                     _ => reply["error"] = json!({"code":-32601,"message":"Method not found"}),
                 }
@@ -112,4 +170,63 @@ pub(super) fn serve(section: &Section<'_>, dir: &Path) -> Result<()> {
         output.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn audio_is_opt_in_bounded_and_never_reads_the_output_folder() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut mix = Mix::empty();
+        mix.import_midi(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/tempo.musicxml"
+        )))?;
+        let section = Section::new(&mix, "Keys", 2, 2)?;
+        let mut session = Session {
+            audio: false,
+            count: 0,
+            latest: None,
+        };
+        let preview = json!({"name":"score_preview","arguments":{"operation":"set","args":["1","0","1920","60","60"]}});
+        let listen = |id: &str, side: &str, start: usize| json!({"name":"score_listen","arguments":{"folder":id,"side":side,"start_frame":start}});
+        let call = |s: &mut Session, p: &Value| s.call(&section, dir.path(), p);
+        call(&mut session, &preview)?;
+        assert!(session.latest.is_none());
+        assert!(call(&mut session, &listen("proposal-01", "after", 0)).is_err());
+        session.audio = true;
+        call(&mut session, &preview)?;
+        let req = listen("proposal-02", "after", 0);
+        let first = call(&mut session, &req)?;
+        assert_eq!(first["content"][1]["type"], "audio");
+        let bytes = STANDARD.decode(first["content"][1]["data"].as_str().unwrap())?;
+        let pcm = audio::decode(&bytes)?;
+        assert_eq!(pcm.len(), 96000);
+        let path = dir.path().join("proposal-02/after.wav");
+        let stored = audio::decode(&fs::read(&path)?)?;
+        assert!(
+            pcm.iter()
+                .zip(&stored)
+                .all(|(a, b)| (a[0] - b[0]).abs() < 0.00005)
+        );
+        fs::write(path, b"replaced")?;
+        assert_eq!(first, call(&mut session, &req)?);
+        let last = call(&mut session, &listen("proposal-02", "after", 96000))?;
+        let details: Value = serde_json::from_str(last["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(details["frames"], 48000);
+        assert!(details["next_frame"].is_null());
+        for invalid in [
+            listen("../proposal-02", "after", 0),
+            listen("proposal-02", "other", 0),
+            listen("proposal-02", "before", 144000),
+        ] {
+            assert!(call(&mut session, &invalid).is_err());
+        }
+        call(&mut session, &preview)?;
+        assert!(call(&mut session, &req).is_err());
+        Ok(())
+    }
 }
