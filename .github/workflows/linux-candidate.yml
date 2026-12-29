@@ -1,0 +1,44 @@
+name: Linux release candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: studio
+    env:
+      RUSTC_WRAPPER: sccache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y sccache libsdl2-dev desktop-file-utils zip unzip openssh-client
+          rustc -Vv
+          echo "VOLUND_ROOT=$RUNNER_TEMP/volund" >> "$GITHUB_ENV"
+      - name: Check out the pinned VOLUND tools
+        run: |
+          git init -q "$VOLUND_ROOT"
+          git -C "$VOLUND_ROOT" fetch --depth=1 https://github.com/kajisho5/volund.git "$(cat release/volund-rev)"
+          git -C "$VOLUND_ROOT" checkout --detach FETCH_HEAD
+      - name: Test update checks and build twice
+        run: |
+          cargo test --locked --release --features desktop --test session release_
+          release/from-source.sh "$RUNNER_TEMP/site"
+          release/smoke.sh "$RUNNER_TEMP/site"
+          release/check-signing.sh "$RUNNER_TEMP/site"
+          release/from-source.sh "$RUNNER_TEMP/rebuilt"
+          diff -qr "$RUNNER_TEMP/site" "$RUNNER_TEMP/rebuilt"
+          sccache --show-stats
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SMIDJA-linux-x86_64-unsigned
+          path: ${{ runner.temp }}/site/
+          if-no-files-found: error
+          retention-days: 7

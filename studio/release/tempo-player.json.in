@@ -1,0 +1,11 @@
+{
+  "title": "テンポの練習",
+  "credit": "SMIDJA",
+  "terms": "同梱の練習譜を使った試聴と機材設定の確認用です。",
+  "session_sha256": "@SESSION@",
+  "mix_distribution": true,
+  "web_distribution": true,
+  "recipe_distribution": true,
+  "project_distribution": false,
+  "complete_wav_files": {}
+}

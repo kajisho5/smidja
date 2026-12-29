@@ -29,6 +29,7 @@ use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja --version | doctor | bug-report NEW.md
+  smidja update-verify RELEASE.json RELEASE.json.sig TRUSTED.pub DOWNLOADED_PACKAGE
   smidja update-check RELEASE.json [DOWNLOADED.deb|DOWNLOADED.tar.gz]
   smidja start [TRUSTED.clap ...]  (desktop, new sessions in ~/Music/SMIDJA)
   smidja welcome-snapshot NEW.png  (desktop)
@@ -153,6 +154,17 @@ fn main() -> Result<()> {
         ["--version" | "-V"] => println!("SMIDJA {}", release::VERSION),
         ["doctor"] => println!("{}", serde_json::to_string_pretty(&release::diagnostics())?),
         ["bug-report", out] => release::report(Path::new(out))?,
+        ["update-verify", manifest, signature, key, package] => {
+            println!(
+                "{}",
+                release::verify(
+                    Path::new(manifest),
+                    Path::new(signature),
+                    Path::new(key),
+                    Path::new(package)
+                )?
+            );
+        }
         ["update-check", manifest, rest @ ..] if rest.len() <= 1 => {
             println!(
                 "{}",

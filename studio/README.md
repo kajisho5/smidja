@@ -4,7 +4,7 @@ desktop構成では、外部プラグインを用意せずに録音、音声の�
 
 15分を超えるWAVや分割録音は起動画面にドロップするとディスクプレイヤーで開く。操作は27・28節を参照。MusicXMLやMXLの譜面はそのままドロップすると、Pianoで音符を編集できる（31節）。
 
-0.29.0のインストールと更新、不具合報告は63節を参照。展開版では `./ShareWeb 曲.json 作品.zip` で試聴ページを書き出せる（62節）。固定レーンは `./LanesDemo` で開き、Oで切り替える（57〜61節）。複数素材の編集は `./ItemsDemo` で試せる。操作一覧はTracks画面で `/` を押す。MIDIと機材の例は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の録音とループは37節、画面録画は38節、AIと音の照合は39節を参照。
+0.30.0のインストールと更新、不具合報告は63節、署名の検証は64節を参照。展開版では `./ShareWeb 曲.json 作品.zip` で試聴ページを書き出せる（62節）。固定レーンは `./LanesDemo` で開き、Oで切り替える（57〜61節）。複数素材の編集は `./ItemsDemo` で試せる。操作一覧はTracks画面で `/` を押す。MIDIと機材の例は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の録音とループは37節、画面録画は38節、AIと音の照合は39節を参照。
 
 ## まず1曲を編集する
 
@@ -1099,11 +1099,11 @@ shareは手元の確認用。Web用の最終確認はshare-webのZIPで行う。
 
 ### インストール
 
-信頼できる配布元から.debとSHA256SUMSを取得する。同じフォルダーで次を実行し、対象の.debがOKと出たことを確認してから導入する。展開版だけを取得した場合は、そのファイルがOKであればよい。
+署名付きの場合は先に64節の手順で確認する。未署名の開発用ファイルは配布元を別に確認できる場合に限り、.debとSHA256SUMSを取得する。同じフォルダーで次を実行し、対象の.debがOKと出たことを確認してから導入する。展開版だけを取得した場合は、そのファイルがOKであればよい。
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./smidja_0.29.0_amd64.deb
+sudo apt install ./smidja_0.30.0_amd64.deb
 ```
 
 アプリ一覧でSMIDJAを選択する。デスクトップ用ランチャーは同梱EQとコンプレッサーを使えるようにする。端末からは次の指定で同じ環境になる。
@@ -1112,7 +1112,7 @@ sudo apt install ./smidja_0.29.0_amd64.deb
 smidja start "/usr/lib/smidja/FX/SMIDJA Compressor.clap" "/usr/lib/smidja/FX/SMIDJA EQ.clap"
 ```
 
-管理者権限を使わずに試す場合は、チェック済みのtar.gzを新しいフォルダーに展開し、展開先で `./Start` を実行する。過去のガイドにある `Example/` やデモ用スクリプトはこの展開版に入っている。インストール版には新規起動用の譜面デモ、機材2種、CLI、`/usr/lib/smidja/ShareWeb`、同じ場所のManual.mdとライセンスを収録している。
+管理者権限を使わずに試す場合は、チェック済みのtar.gzを新しいフォルダーに展開し、展開先で `./Start` を実行する。展開版には `Example/` とデモ用スクリプトがある。0.30.0では同梱の練習譜からデモを再作成しているため、過去のガイドに登場する一部の音声素材や曲名は異なる。インストール版には新規起動用の譜面デモ、機材2種、CLI、`/usr/lib/smidja/ShareWeb`、同じ場所のManual.mdとライセンスを収録している。
 
 ### 起動画面
 
@@ -1131,7 +1131,7 @@ smidja start "/usr/lib/smidja/FX/SMIDJA Compressor.clap" "/usr/lib/smidja/FX/SMI
 ```sh
 smidja --version
 smidja update-check release.json
-smidja update-check release.json smidja_0.29.0_amd64.deb
+smidja update-check release.json smidja_0.30.0_amd64.deb
 ```
 
 配布ページからrelease.jsonと該当するパッケージを取得する。上記は今回のファイル名の例。次版ではその版の名前を指定する。比較結果はupdate_available（新版）、same_version（同版）、older_version（旧版）のいずれか。release.jsonだけならpackage_verifiedはfalse。パッケージ指定時は配布名とSHA-256も確認する。照合は配布元の署名確認を代替しない。
@@ -1148,3 +1148,32 @@ smidja bug-report report.md
 ```
 
 引数のないdoctorは版、OS種別、CPUアーキテクチャ、SDLの版、補助コマンドの有無を表示する。録音デバイスを開かず、外部コマンドを実行しない。bug-reportは同じ情報を含む新規Markdownファイルを作成する。既存ファイルには上書きしない。F8なら `SMIDJA-report-001.md` から空いている番号になる。内容を確認し、再現手順と期待した動作を書き足してから、必要な箇所だけを[GitHubのIssue](https://github.com/kajisho5/smidja/issues/new)に転記する。Issueは公開されるため、録音、個人情報や秘密情報は載せない。
+
+## 64　署名付きの配布物を確認する
+
+署名付きの版では、同じ版の `release.json`、`release.json.sig` と導入したいパッケージを保存する。別の信頼できる経路で入手した配布者のEd25519公開鍵を `trusted.pub` として用意する。OpenSSHの `ssh-keygen -lf trusted.pub` で鍵の指紋を照合する。同じ配布ページの鍵だけを根拠にしない。OpenSSHクライアントが必要。
+
+信頼済みのSMIDJA 0.30.0以降を持っていれば、次を実行する。展開版でも末尾のパッケージ名を置き換えて使える。
+
+```sh
+smidja update-verify release.json release.json.sig trusted.pub smidja_0.30.0_amd64.deb
+```
+
+署名とファイルの両方が正しければ `signature_verified` と `package_verified` がtrueになる。インストール済みより古い版は拒否する。同じ版は再照合できる。新版の導入には `update_available` の表示も確認する。署名付きのはずのファイルで署名や鍵が欠けている場合、失敗した場合は導入を中止する。通常の `update-check` は署名を検証しない。
+
+### 初回導入と0.29以前の利用者
+
+ダウンロードしたプログラムを実行する前に、信頼済み公開鍵とOpenSSH、Python 3、sha256sumを使う。空の作業フォルダーに4ファイルだけを置く。次は0.30.0の.debを確認する例。成功時に表示された対象ファイルがOKであることを確認する。
+
+```sh
+(
+  set -eu
+  printf 'smidja %s\n' "$(cat trusted.pub)" > allowed_signers
+  ssh-keygen -Y verify -f allowed_signers -I smidja -n smidja-release -s release.json.sig < release.json
+  file=smidja_0.30.0_amd64.deb
+  hash=$(python3 -c 'import json,sys; print(json.load(open("release.json"))["files"][sys.argv[1]])' "$file")
+  printf '%s  %s\n' "$hash" "$file" | sha256sum --check -
+)
+```
+
+署名の対象はrelease.jsonの全バイトで、そこに含まれるファイル名とSHA-256を通じて2種類のパッケージを検証する。サイトの文章や試聴音声、配布時刻、最新版であること、鍵の失効状況までは保証しない。依存関係の一覧は各パッケージ内の `Licenses/dependencies.json` にある。配布ページからも同じ一覧を入手できる。

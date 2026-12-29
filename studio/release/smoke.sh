@@ -27,4 +27,13 @@ cmp smidja "$app"
 export HOME="$tmp/test home" SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy
 timeout 2 ./Start || test "$?" -eq 124
 test -d "$HOME/Music/SMIDJA"
+if [ -e "$site/dependencies.json" ]; then
+    cmp Licenses/dependencies.json "$site/dependencies.json"
+    diff -qr Licenses "$tmp/installed/usr/lib/smidja/Licenses"
+    test -s Licenses/volund-fx/third_party/geist/OFL.txt
+    test -s Licenses/volund-fx/NOTICE
+    ./smidja mix-proof Example/tempo.json "$tmp/tempo.json" Example/tempo.proof.json
+    ./smidja mix Example/disk-fx.json "$tmp/audition.wav" FX/*.clap
+    cmp "$tmp/audition.wav" "$site/listen/mix.wav"
+fi
 echo "Verified SMIDJA $version"

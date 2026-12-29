@@ -3989,3 +3989,57 @@ fn report_is_local_redacted_and_never_overwrites_a_draft() {
     l.run(&["bug-report", "draft.md"], false);
     assert_eq!(fs::read(l.file("draft.md")).unwrap(), b"private notes");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn release_signature_binds_manifest_namespace_key_and_download() {
+    use sha2::{Digest, Sha256};
+    let l = Lab::new();
+    let ssh = |args: &[&str]| {
+        assert!(
+            Command::new("ssh-keygen")
+                .args(args)
+                .current_dir(l.dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    for key in ["release", "other"] {
+        ssh(&["-q", "-t", "ed25519", "-N", "", "-f", key]);
+    }
+    let signed = |v: &str, namespace: &str, ok| {
+        let name = format!("smidja_{v}_amd64.deb");
+        fs::write(l.file(&name), b"checked").unwrap();
+        let data = serde_json::json!({"product":"smidja","version":v,"target":"linux-x86_64",
+            "files":{name.clone(): format!("{:x}",Sha256::digest(b"checked"))}})
+        .to_string();
+        fs::write(l.file("index"), &data).unwrap();
+        ssh(&[
+            "-q", "-Y", "sign", "-n", namespace, "-f", "release", "index",
+        ]);
+        let verify =
+            |key: &str, pass| l.run(&["update-verify", "index", "index.sig", key, &name], pass);
+        let result = verify("release.pub", ok);
+        if ok {
+            let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(report["signature_verified"], true);
+            assert_eq!(report["package_verified"], true);
+            assert_eq!(
+                l.json(&["update-check", "index", &name], true)["signature_verified"],
+                false
+            );
+            verify("other.pub", false);
+            fs::write(l.file("index"), format!("{data}\n")).unwrap();
+            verify("release.pub", false);
+            fs::write(l.file("index"), data).unwrap();
+            fs::write(l.file(&name), b"changed").unwrap();
+            verify("release.pub", false);
+        }
+        fs::remove_file(l.file("index.sig")).unwrap();
+        verify("release.pub", false);
+    };
+    signed(env!("CARGO_PKG_VERSION"), "smidja-release", true);
+    signed("0.1.0", "smidja-release", false);
+    signed("99.0.0", "other-product", false);
+}

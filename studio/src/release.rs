@@ -27,6 +27,7 @@ pub fn diagnostics() -> Value {
     let tools: BTreeMap<_, _> = [
         "ffmpeg",
         "ffprobe",
+        "ssh-keygen",
         "pw-play",
         "pw-record",
         "pw-link",
@@ -68,7 +69,57 @@ fn numbers(input: &str) -> Result<[u32; 3]> {
 }
 
 pub fn check(path: &Path, package: Option<&Path>) -> Result<Value> {
-    let release: Release = serde_json::from_slice(&project::read_file(path, 16384)?)?;
+    inspect(&project::read_file(path, 16384)?, package, false)
+}
+
+/// OpenSSH verifies exactly the bytes parsed below. Do not reopen the manifest
+/// after verification, or let the download choose its own trust anchor.
+pub fn verify(manifest: &Path, sig: &Path, public_key: &Path, package: &Path) -> Result<Value> {
+    use std::process::{Command, Stdio};
+    for file in [manifest, sig, public_key] {
+        ensure!(
+            file.symlink_metadata()?.is_file(),
+            "expected a regular file"
+        );
+    }
+    let bytes = project::read_file(manifest, 16384)?;
+    let signature = project::read_file(sig, 8192)?;
+    let key = project::read_file(public_key, 8192)?;
+    let key = std::str::from_utf8(&key)?.trim();
+    let mut fields = key.split_ascii_whitespace();
+    ensure!(
+        !key.contains(['\n', '\r']) && fields.next() == Some("ssh-ed25519"),
+        "expected one trusted Ed25519 public key"
+    );
+    let encoded = fields.next().context("missing public key")?;
+    ensure!(
+        encoded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)),
+        "invalid public key"
+    );
+    let tmp = tempfile::tempdir()?;
+    let allowed = tmp.path().join("signers");
+    let signed = tmp.path().join("signature");
+    let input = tmp.path().join("manifest");
+    fs::write(&allowed, format!("smidja ssh-ed25519 {encoded}\n"))?;
+    fs::write(&signed, signature)?;
+    fs::write(&input, &bytes)?;
+    let result = Command::new("ssh-keygen")
+        .args(["-Y", "verify", "-I", "smidja", "-n", "smidja-release", "-f"])
+        .arg(allowed)
+        .arg("-s")
+        .arg(signed)
+        .stdin(fs::File::open(input)?)
+        .stdout(Stdio::null())
+        .status()
+        .context("OpenSSH ssh-keygen is required for release verification")?;
+    ensure!(result.success(), "release signature verification failed");
+    inspect(&bytes, Some(package), true)
+}
+
+fn inspect(bytes: &[u8], package: Option<&Path>, signed: bool) -> Result<Value> {
+    let release: Release = serde_json::from_slice(bytes)?;
     let system = format!("{}-{}", env::consts::OS, env::consts::ARCH);
     ensure!(
         release.product == "smidja" && release.target == system && system == "linux-x86_64",
@@ -93,6 +144,10 @@ pub fn check(path: &Path, package: Option<&Path>) -> Result<Value> {
         std::cmp::Ordering::Equal => "same_version",
         std::cmp::Ordering::Less => "older_version",
     };
+    ensure!(
+        !signed || candidate >= installed,
+        "signed release is older than installed version"
+    );
     if let Some(file) = package {
         ensure!(
             file.symlink_metadata()?.is_file(),
@@ -113,6 +168,6 @@ pub fn check(path: &Path, package: Option<&Path>) -> Result<Value> {
         );
     }
     Ok(
-        json!({"installed":VERSION,"candidate":v,"status":status,"package_verified":package.is_some()}),
+        json!({"installed":VERSION,"candidate":v,"status":status,"signature_verified":signed,"package_verified":package.is_some()}),
     )
 }

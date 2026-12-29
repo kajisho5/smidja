@@ -1,18 +1,38 @@
 # Linuxパッケージと配布サイトを作る
 
-`studio/` から実行する。前提はLinux x86-64、Rustとsccache、SDL2開発パッケージ、Bash、GNU coreutils、tar、dpkg-deb、desktop-file-validate。既存の配布物を入力にする作業で、Gitチェックアウトだけでは完結しない。
+## Gitから作成する
+
+Linux x86-64で `studio/` から実行する。Rust 1.91以上、sccache、Git、SDL2開発パッケージ、Bash、GNU coreutils、tar、zip、unzip、dpkg-deb、desktop-file-validate、OpenSSHクライアントを用意する。作業用に空のフォルダーを選ぶ。公式ビルドの作業中に個人の曲や手元の機材を入力にしない。
 
 ```sh
-release/build.sh /path/to/SMIDJA-0.28 /path/to/approved-player /path/to/new-site
+export VOLUND_ROOT="$PWD/../../volund-build"
+git clone https://github.com/kajisho5/volund.git "$VOLUND_ROOT"
+git -C "$VOLUND_ROOT" checkout --detach "$(cat release/volund-rev)"
+release/from-source.sh ../candidate
+release/smoke.sh ../candidate
+release/check-signing.sh ../candidate
+release/from-source.sh ../repeat
+diff -qr ../candidate ../repeat
 ```
 
-1. 第一引数は既存の信頼できる展開版を、検査後に空の作業場所に展開したフォルダー。新しい実行ファイルをビルドし、同じ版の機材、ライセンス、作例、デモ起動スクリプトと比較表を再利用する。機材は検証中に実行される。使い込んだ個人の作業フォルダーを指定しない。第三者の素材や編集履歴、追加ファイルが含まれていないことを確認する。機材、依存関係を変えたときはライセンス一式と作例のバイナリ参照も更新する。
-2. 第二引数は配布許可を確認した試聴用サイトの展開先。share-webの出力をshare-checkで照合してから使う。プロジェクトを共有しない音声と、任意の設定値の公開に対応。使用する公式デモの配布条件を確認する。
-3. 第三引数は存在しない出力先。アーカイブ、更新情報、ハッシュ一覧、Webページ、操作ガイド、試聴ページを作成する。自動公開はしない。公式ページの画像は波形の実画面とRustで描くSVG。サイトの更新とアプリのバージョンはCargo.tomlで揃える。
+- VOLUNDのコミットと未変更の状態を確認し、コンプレッサーとEQをforgeで生成する。画面側のVOLUNDは別の固定版。機材のIDとロックはそのまま使う。
+- CargoのLinux用メタデータからビルド用を含む外部依存一覧を作り、ライセンス本文とNOTICEを収集する。対象はCargo依存とVOLUNDの機材生成用ソース。OS、外部コマンド、コンパイラーと標準ライブラリの監査は別に行う。midlyとcom-scrape-typesには宣言があるが本文がないため同じ標準ライセンスの本文を同梱し、sdl2-sysにはバインディングのMITとSDLのZlib両方を付ける。未知のローカル依存や本文不足はビルドエラーにする。
+- 練習譜と基準PCMを照合し、デモセッション、固定レーンの実画面、試聴ページを生成する。試聴用テンプレートは同梱練習譜の既知の音声だけが対象。音が変わった場合は由来と結果を確認する。個人のプロジェクトには `./ShareWeb` を使う。
+- 最後のコミットの時刻をSOURCE_DATE_EPOCHの初期値とし、パッケージ内の日時、権限、ファイル順をそろえる。比較するのは同じOS、パス、ツールチェーンと入力での反復ビルド。異なる環境で同じバイナリができるとは限らない。
+- GitHub Actionsの「Linux release candidate」は手動実行。Ubuntu 24.04で2回作り、結果が一致したときに未署名の候補だけを7日間保存する。リポジトリの閲覧者が取得できるため、公開を許可した素材だけを使用する。秘密鍵は不要で、タグやReleaseは作成しない。
 
-## 配布前の確認
+## 署名
 
-- `release/smoke.sh /path/to/new-site` で配布物を一時フォルダーに展開し、版、チェックサム、アプリ一覧の定義、標準機材を通した出力を確認する。
-- 新しいOS環境で動作、依存関係、旧版との入れ替え、個人データの保持、音声とMIDIの実機動作を確認する。名称や依存パッケージを変えた場合は、デスクトップ定義と操作ガイドも見直す。
-- 配布内容とライセンス、公開先、ダウンロードと問い合わせ経路を確認する。正規の配布元であることを保証する署名は未実装。SHA-256とrelease.jsonは信頼できる経路から渡す。
-- 静的サイトでは出力フォルダーだけを配置する。ZIP配布、application/json、SVG、WAVのContent-TypeとHTTP Range、HTTPS、サブパスの相対リンクを検査する。初回起動で案内する保存場所はユーザーのホーム以下。サーバーの鍵や発行用の資格情報は一切含めない。
+`check-signing.sh` は使い捨ての鍵とコピーだけを使う。署名する前に、配布予定のコミットとライセンス、素材の権利、インストール、更新、削除、設定と曲の保持を確認する。新たな依存の条件や実機の入出力も確認する。承認済みのEd25519署名鍵をサイトと作業ツリーの外に保管し、対応する公開鍵と指紋を独立した経路で利用者に知らせる。
+
+```sh
+release/sign.sh ../candidate /secure/smidja-release /secure/smidja-release.pub
+```
+
+署名は信頼済みのローカルビルドで2パッケージと版を確認した後に行う。両ファイルがその公開鍵で検証できた場合だけrelease.json.sigを追加し、サイトの手順を切り替える。既に署名済みの場合は新しい候補を作る。更新情報の署名はサイト全体、試聴ページや作品の署名を兼ねない。利用者の検証は操作ガイド64節を参照。
+
+## 配布前
+
+- GitHub Releasesの下書きには同じ候補の.deb、tar.gz、release.json、release.json.sig、SHA256SUMS、dependencies.jsonをまとめる。署名後に生成し直さない。利用者と同じ手順でダウンロード、指紋と署名、ファイル照合を試す。
+- 静的ホストには出力フォルダーの内容だけを配置する。HTTPS、サブパス、JSON、SVG、WAVとHTTP Range、サポート窓口を確認する。スクリプトは公開や配信先の設定を行わない。
+- 従来の `release/build.sh TRUSTED_PORTABLE_ASSETS REVIEWED_PLAYER_DIR NEW_SITE_DIR` は信頼済みの旧教材を再構成する用途に限る。この経路は渡した機材を実行し、Example、ScoreReview、Licensesをコピーする。個人の作業フォルダーを渡さない。現行ビルドの機材、依存関係、許諾と一致するか別に確認する。

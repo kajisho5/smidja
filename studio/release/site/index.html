@@ -51,7 +51,8 @@
         <li><h2>保存して終了</h2><p>制作フォルダーをバックアップし、SMIDJAを終了してから更新します。</p></li>
       </ol>
       <div class="instructions"><h2>Ubuntuで更新する</h2>
-        <p>0.29.0以降は、保存先で次のコマンドを実行。照合に失敗したら中止してください。</p>
+        <p id="signature">この開発版は未署名です。SHA-256でファイルの破損を確認できます。配布元の本人確認はできません。</p>
+        <p>0.29.0以降は保存先で次を実行します。照合に失敗したら更新を中止してください。</p>
         <pre><code>smidja update-check release.json smidja_@VERSION@_amd64.deb</code></pre>
         <p><code>update_available</code> と <code>package_verified: true</code> を確認したら更新します。</p>
         <pre><code>sudo apt install ./smidja_@VERSION@_amd64.deb</code></pre>
@@ -69,7 +70,8 @@
         <pre><code>smidja doctor
 smidja bug-report report.md</code></pre>
         <p>起きたことと再現手順を追記し、個人情報や曲名がないことを確認してください。GitHubのIssueは一般に公開されます。</p>
-        <p><a href="https://github.com/kajisho5/smidja/issues/new">GitHubで報告を書く ↗</a></p>
+        <p><a href="dependencies.json" download>同梱ライブラリとライセンスの一覧</a></p>
+        <p><a href="https://github.com/kajisho5/smidja/issues/new?template=bug.yml">GitHubで報告を書く ↗</a></p>
       </div>
     </section>
   </div>
