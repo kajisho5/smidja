@@ -61,6 +61,7 @@ pub struct Graph {
     // Display order and processing order are independent.
     display: Vec<usize>,
     master_peak: f32,
+    meter: bool,
     pub frames: usize,
     position: usize,
     edited: bool,
@@ -75,6 +76,22 @@ impl Track {
                 .map_err(|_| "disk source read failed")?;
         } else if !self.input.is_empty() {
             chunk.copy_from_slice(&self.input[at..at + chunk.len()]);
+        }
+        // Fall back at latency, tail and automation boundaries so every
+        // processor still sees exactly its own span and sample clock.
+        if self.units.len() > 1
+            && self
+                .units
+                .iter()
+                .all(|u| u.begin <= at && at + chunk.len() <= u.end && u.stream.unscheduled())
+        {
+            return Stream::cascade(
+                self.units
+                    .iter_mut()
+                    .map(|u| (u.stream.as_mut(), at - u.begin)),
+                chunk,
+                side,
+            );
         }
         for (slot, unit) in self.units.iter_mut().enumerate() {
             let a = unit.begin.saturating_sub(at).min(chunk.len());
@@ -161,6 +178,7 @@ impl Graph {
             master: vec![],
             display: vec![],
             master_peak: 0.,
+            meter: !mix.on_disk(),
             frames: 0,
             position: 0,
             edited: false,
@@ -478,7 +496,7 @@ impl Graph {
                     s.prefader.copy_within(n..n + delay - s.lag, 0);
                 }
             }
-            if !WARM && tick >= delay {
+            if self.meter && !WARM && tick >= delay {
                 for v in s.signal[..n].iter().flatten() {
                     s.peak = s.peak.max(v.abs());
                 }
@@ -494,8 +512,10 @@ impl Graph {
         }
         out.fill([0.; 2]);
         sum(&self.master, &self.stages, offset, out)?;
-        for v in out.iter().flatten() {
-            self.master_peak = self.master_peak.max(v.abs());
+        if self.meter {
+            for v in out.iter().flatten() {
+                self.master_peak = self.master_peak.max(v.abs());
+            }
         }
         Ok(())
     }

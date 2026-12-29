@@ -377,11 +377,50 @@ impl Stream {
         }
         Ok(())
     }
+    pub fn unscheduled(&self) -> bool {
+        self.schedule.changes.is_empty()
+    }
+
+    // Adjacent full-block inserts can lend their planar output to the next
+    // processor. Keep all CLAP ports distinct, including the detector port.
+    pub fn cascade<'a>(
+        mut chain: impl Iterator<Item = (&'a mut Self, usize)>,
+        chunk: &mut [crate::audio::Frame],
+        side: Option<&[crate::audio::Frame]>,
+    ) -> std::result::Result<(), &'static str> {
+        let Some((mut last, offset)) = chain.next() else {
+            return Ok(());
+        };
+        let n = chunk.len();
+        for (i, frame) in chunk.iter().enumerate() {
+            last.input[0][i] = frame[0];
+            last.input[1][i] = frame[1];
+        }
+        last.planar(n, offset, side, None)?;
+        for (next, offset) in chain {
+            next.planar(n, offset, None, Some(&mut last.output))?;
+            last = next;
+        }
+        for (i, frame) in chunk.iter_mut().enumerate() {
+            *frame = [last.output[0][i], last.output[1][i]];
+        }
+        Ok(())
+    }
+
     fn part(
         &mut self,
         chunk: &mut [crate::audio::Frame],
         offset: usize,
         side: Option<&[crate::audio::Frame]>,
+    ) -> std::result::Result<(), &'static str> {
+        Self::cascade(std::iter::once((self, offset)), chunk, side)
+    }
+    fn planar(
+        &mut self,
+        n: usize,
+        offset: usize,
+        side: Option<&[crate::audio::Frame]>,
+        previous: Option<&mut [[f32; BLOCK]; 2]>,
     ) -> std::result::Result<(), &'static str> {
         let Self {
             processor,
@@ -393,21 +432,25 @@ impl Stream {
             ..
         } = self;
         let keyed = self.keyed;
-        let n = chunk.len();
-        for (i, frame) in chunk.iter().enumerate() {
-            input[0][i] = frame[0];
-            input[1][i] = frame[1];
+        let input = previous.unwrap_or(input);
+        for channel in output.iter_mut() {
+            channel[..n].fill(0.);
         }
-        output.fill([0.; BLOCK]);
         if keyed {
-            for i in 0..n {
-                let [l, r] = if self.use_main && side.is_none() {
-                    chunk[i]
-                } else {
-                    side.and_then(|x| x.get(i)).copied().unwrap_or_default()
-                };
-                key[0][i] = l;
-                key[1][i] = r;
+            if self.use_main && side.is_none() {
+                for (dst, src) in key.iter_mut().zip(input.iter()) {
+                    dst[..n].copy_from_slice(&src[..n]);
+                }
+            } else {
+                let src = side.unwrap_or_default();
+                let count = n.min(src.len());
+                for (i, &[l, r]) in src[..count].iter().enumerate() {
+                    key[0][i] = l;
+                    key[1][i] = r;
+                }
+                for channel in key.iter_mut() {
+                    channel[count..n].fill(0.);
+                }
             }
         }
         let buffers = ports_in.with_input_buffers(
@@ -445,13 +488,11 @@ impl Stream {
                 None,
             )
             .map_err(|_| "CLAP processing failed")?;
-        for (i, frame) in chunk.iter_mut().enumerate() {
-            *frame = [output[0][i], output[1][i]];
-            if !frame.iter().all(|v| v.is_finite()) {
+        for channel in output.iter() {
+            if !channel[..n].iter().all(|v| v.is_finite()) {
                 return Err("nonfinite plugin output");
             }
         }
-
         Ok(())
     }
 }
