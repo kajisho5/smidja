@@ -5,12 +5,11 @@ use crate::mix::{
     arrange::Clip,
     multitrack::{LIMIT, digest},
 };
-use crate::record::meter::{Meter, mic_spec};
+use crate::record::meter::Meter;
 use anyhow::Context;
+use partial::{PACKET, Packet};
 use sdl2::audio::{AudioCallback, AudioDevice};
-use std::{io::BufWriter, time::Instant};
-const PACKET: usize = 512;
-type Packet = ([f32; PACKET], usize);
+use std::time::Instant;
 struct Input {
     send: SyncSender<Packet>,
     phones: Option<headphones::Return>,
@@ -54,52 +53,24 @@ fn writer(
     path: &Path,
     rx: Receiver<Packet>,
 ) -> Result<thread::JoinHandle<Result<(String, usize)>>> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let (mut file, temp) = tempfile::Builder::new()
-        .prefix("Mic-partial-")
-        .suffix(".wav")
-        .tempfile_in(dir)?
-        .keep()?;
-    file.try_lock().context("lock microphone file")?;
-    let mut wav = hound::WavWriter::new(BufWriter::new(file.try_clone()?), mic_spec())?;
-    wav.flush()?;
-    Ok(thread::Builder::new()
-        .name("smidja-take".into())
-        .spawn(move || {
-            let mut n = 0;
-            for (packet, count) in rx {
-                for &s in &packet[..count] {
-                    wav.write_sample(s)?;
-                    wav.write_sample(s)?;
-                }
-                n += count;
-                if n % SECOND < count {
-                    wav.flush()?;
-                }
-            }
-            wav.finalize()?;
-            if n == 0 {
-                std::fs::remove_file(temp)?;
-                bail!("No microphone samples")
-            }
-            file.sync_all()?;
-            let sha256 = digest(&mut file)?;
-            let asset = temp.with_file_name(format!("asset-{sha256}.wav"));
-            drop(file);
-            if let Err(e) = std::fs::hard_link(&temp, &asset) {
-                ensure!(
-                    e.kind() == std::io::ErrorKind::AlreadyExists
-                        && asset.symlink_metadata()?.is_file()
-                        && digest(&mut std::fs::File::open(asset)?)? == sha256,
-                    "Mic asset not saved, check partial WAV"
-                );
-            }
-            std::fs::remove_file(temp)?;
-            Ok((sha256, n))
-        })?)
+    partial::writer(path, rx, |partial| {
+        let temp = &partial.path;
+        let n = partial.frames;
+        let mut file = partial.file.try_clone()?;
+        let sha256 = digest(&mut file)?;
+        let asset = temp.with_file_name(format!("asset-{sha256}.wav"));
+        drop(file);
+        if let Err(e) = std::fs::hard_link(temp, &asset) {
+            ensure!(
+                e.kind() == std::io::ErrorKind::AlreadyExists
+                    && asset.symlink_metadata()?.is_file()
+                    && digest(&mut std::fs::File::open(asset)?)? == sha256,
+                "Mic asset not saved, check partial WAV"
+            );
+        }
+        partial.discard()?;
+        Ok((sha256, n))
+    })
 }
 fn place(m: &mut Mix, start: usize, span: usize, sha256: String, frames: usize) -> Result<usize> {
     let count = frames.div_ceil(span);

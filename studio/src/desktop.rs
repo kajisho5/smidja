@@ -1,5 +1,6 @@
 //! Native views of the same mix. Edited levels are saved to a separate file.
 mod arrange;
+mod browser;
 pub mod capture;
 mod console;
 mod engine;
@@ -7,6 +8,7 @@ mod engine;
 mod input_test;
 mod keyboard;
 pub mod latency;
+mod partial;
 mod piano;
 mod rack;
 mod recovery;
@@ -99,6 +101,7 @@ fn rows(mix: &Mix, signals: &[Vec<Frame>]) -> Vec<Row> {
 }
 #[derive(Clone, Default)]
 struct Panel {
+    browser: Option<browser::Browser>,
     rows: Arc<Vec<Row>>,
     len: usize,
     view: usize,
@@ -114,6 +117,25 @@ struct Panel {
     bar: transport::Bar,
     recording: bool,
 }
+// Our views already rasterize on the CPU. SDL's X11 emulated framebuffer
+// can additionally load a software OpenGL stack just to copy those pixels.
+fn video_output(sdl: &sdl2::Sdl) -> Result<sdl2::VideoSubsystem> {
+    let video = sdl.video().map_err(Error::msg)?;
+    if video.current_video_driver() == "x11" {
+        sdl2::hint::set_with_priority(
+            "SDL_FRAMEBUFFER_ACCELERATION",
+            "0",
+            &sdl2::hint::Hint::Default,
+        );
+    }
+    Ok(video)
+}
+fn invalidates_view(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Window { .. } | Event::RenderTargetsReset { .. } | Event::RenderDeviceReset { .. }
+    )
+}
 fn short(s: &str, n: usize) -> String {
     if s.chars().count() > n {
         format!("{}...", s.chars().take(n - 3).collect::<String>())
@@ -128,6 +150,10 @@ impl Piece for Panel {
     fn draw(&self, to: &mut Sheet) {
         to.text("SMIDJA", at(24., 38.), TITLE, INK, Side::Left);
         to.text("48 kHz   /   Stereo", at(24., 60.), UNIT, SOFT, Side::Left);
+        if let Some(list) = &self.browser {
+            list.draw(to, &self.notice);
+            return;
+        }
         to.text(
             if self.recording { "End R" } else { "Rec R" },
             at(130., 36.),
@@ -422,6 +448,13 @@ fn panel(mix: &Mix, player: &Player) -> Panel {
         ..Panel::default()
     }
 }
+pub fn sessions_snapshot(out: &Path) -> Result<()> {
+    let panel = Panel {
+        browser: Some(browser::Browser::scan()?),
+        ..Panel::default()
+    };
+    png_file(out, panel.pixels(), W, H)
+}
 pub fn welcome_snapshot(out: &Path) -> Result<()> {
     png_file(out, Panel::default().pixels(), W, H)
 }
@@ -476,9 +509,10 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
             if let Some(copy) = checkpoint.load()? {
                 player = Player::new(&copy, copy.render(path, plugins)?);
                 working = copy;
-                notice = "Recovered / S save copy".into();
+
                 restored = true;
             }
+            notice = checkpoint.notice().into();
             Ok(checkpoint)
         })();
         match load {
@@ -514,7 +548,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
     let mut peaks = meters.clone();
     let sdl = sdl2::init().map_err(Error::msg)?;
     let mut device = player.open(&sdl)?;
-    let video = sdl.video().map_err(Error::msg)?;
+    let video = video_output(&sdl)?;
     let window = video
         .window(
             &session.map_or_else(
@@ -558,7 +592,9 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 done
             } else if let Some(r) = &mut rec {
                 let frames = r.frames();
-                let notice = if device.lock().monitor.counting() {
+                let notice = if r.backup_stopped() {
+                    "REC / backup stopped / R stop".into()
+                } else if device.lock().monitor.counting() {
                     "Count in / R cancel".into()
                 } else {
                     format!("REC {}s  -{}fr / R stop", frames / RATE as usize, r.delay)
@@ -576,6 +612,9 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 .into_iter()
                 .chain(pump.poll_iter())
             {
+                if invalidates_view(&event) {
+                    prev = None;
+                }
                 if matches!(
                     event,
                     Event::MouseButtonDown { .. }
@@ -595,6 +634,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 if let Some((path, plugins)) = session {
                     use arrange::{Edit, Response};
                     let mut midi_stop = None;
+                    let mut mic_backup = None;
                     let action = (|| -> Result<Response> {
                         if keys.is_some() {
                             if keyboard::toggle(&event)
@@ -680,14 +720,16 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                                     return Ok(Response::Redraw);
                                 }
                                 let start = r.start;
-                                return Ok(Response::Apply(Edit::Take(start, r.finish()?)));
+                                let (pcm, backup) = r.finish()?;
+                                mic_backup = backup;
+                                return Ok(Response::Apply(Edit::Take(start, pcm)));
                             }
                             anyhow::ensure!(working.nodes.len() < 64, "Track limit reached");
                             anyhow::ensure!(
                                 engine.seek.as_ref().and_then(|s| s.target()).is_none(),
                                 "Wait for seek"
                             );
-                            rec = Some(capture::Recording::open(&sdl, Some(&mut device))?);
+                            rec = Some(capture::Recording::open(&sdl, Some(&mut device), path)?);
                             panel.recording = true;
                             panel.notice = "Recording / R to stop".into();
                             return Ok(Response::Redraw);
@@ -787,6 +829,19 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                                 &mut device,
                                 &mut engine,
                             )?;
+                            let mut mic_kept = false;
+                            if let Some(temp) = mic_backup {
+                                mic_kept = true;
+                                if let Some(checkpoint) = recovery.as_mut() {
+                                    match checkpoint
+                                        .write(&panel.rack.apply(&working, &panel.levels))
+                                        .and_then(|()| temp.discard())
+                                    {
+                                        Ok(()) => mic_kept = false,
+                                        Err(e) => eprintln!("Mic checkpoint retained: {e:#}"),
+                                    }
+                                }
+                            }
                             if let Some(start) = rewind
                                 && let Some(seek) = &mut engine.seek
                             {
@@ -795,7 +850,9 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             refresh = false;
                             meters.resize(panel.rows.len(), 0.);
                             peaks.resize(panel.rows.len(), 0.);
-                            panel.notice = if midi_stop.is_some_and(|(_, lost)| lost) {
+                            panel.notice = if mic_kept {
+                                "Mic checkpoint kept / S save"
+                            } else if midi_stop.is_some_and(|(_, lost)| lost) {
                                 "MIDI stopped / partial"
                             } else if panel.saved(&saved) {
                                 "Saved"
@@ -1020,6 +1077,7 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
             {
                 prev = None;
             }
+            let moved = last_frame != c.frame;
             last_frame = c.frame;
             panel.solo = c.solo;
             panel.playing = c.playing;
@@ -1031,7 +1089,8 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 panel.bar.looping,
                 requested.is_some(),
             );
-            if prev != Some(state) {
+            let changed = prev != Some(state);
+            if changed {
                 if requested.is_some() {
                     let mut busy = panel.clone();
                     busy.notice = "Seeking...".into();
@@ -1041,50 +1100,55 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                 }
                 prev = Some(state);
             }
-            canvas.copy(&texture, None, None).map_err(Error::msg)?;
+            let mut meters_changed = false;
             for (m, &peak) in meters.iter_mut().zip(&peaks) {
+                let old = *m;
                 *m = peak.max(*m * 0.91);
+                meters_changed |= old != *m && old.max(*m) > 0.00001;
             }
-            if panel.view == 1 && panel.live {
-                for (i, &v) in meters.iter().skip(panel.top).take(VISIBLE).enumerate() {
-                    let width = (v.sqrt().min(1.) * 184.) as u32;
-                    if width > 0 {
-                        canvas.set_draw_color(if v > 1. {
-                            Color::RGB(240, 98, 68)
-                        } else {
-                            Color::RGB(152, 223, 194)
-                        });
-                        canvas
-                            .fill_rect(Rect::new(800, (TOP + ROW * i + 36) as i32, width, 5))
-                            .map_err(Error::msg)?;
+            if changed || moved || (panel.view == 1 && meters_changed) {
+                canvas.copy(&texture, None, None).map_err(Error::msg)?;
+                if panel.view == 1 && panel.live {
+                    for (i, &v) in meters.iter().skip(panel.top).take(VISIBLE).enumerate() {
+                        let width = (v.sqrt().min(1.) * 184.) as u32;
+                        if width > 0 {
+                            canvas.set_draw_color(if v > 1. {
+                                Color::RGB(240, 98, 68)
+                            } else {
+                                Color::RGB(152, 223, 194)
+                            });
+                            canvas
+                                .fill_rect(Rect::new(800, (TOP + ROW * i + 36) as i32, width, 5))
+                                .map_err(Error::msg)?;
+                        }
                     }
                 }
+                let x = if matches!(panel.view, 0 | 4) {
+                    panel.bar.scale(panel.len).pixel(c.frame)
+                } else {
+                    (X + WIDTH * c.frame / panel.len) as i32
+                };
+                if matches!(panel.view, 0 | 2 | 4) && (X as i32..=(X + WIDTH) as i32).contains(&x) {
+                    canvas.set_draw_color(Color::RGB(255, 160, 91));
+                    canvas
+                        .fill_rect(Rect::new(
+                            x,
+                            79,
+                            2,
+                            if matches!(panel.view, 0 | 4) { 493 } else { 34 },
+                        ))
+                        .map_err(Error::msg)?;
+                }
+                if panel.view == 3
+                    && let Some((x, y, h)) = panel.rack.marker(c.frame)
+                {
+                    canvas.set_draw_color(Color::RGB(255, 160, 91));
+                    canvas
+                        .fill_rect(Rect::new(x, y, 2, h))
+                        .map_err(Error::msg)?;
+                }
+                canvas.present();
             }
-            let x = if matches!(panel.view, 0 | 4) {
-                panel.bar.scale(panel.len).pixel(c.frame)
-            } else {
-                (X + WIDTH * c.frame / panel.len) as i32
-            };
-            if matches!(panel.view, 0 | 2 | 4) && (X as i32..=(X + WIDTH) as i32).contains(&x) {
-                canvas.set_draw_color(Color::RGB(255, 160, 91));
-                canvas
-                    .fill_rect(Rect::new(
-                        x,
-                        79,
-                        2,
-                        if matches!(panel.view, 0 | 4) { 493 } else { 34 },
-                    ))
-                    .map_err(Error::msg)?;
-            }
-            if panel.view == 3
-                && let Some((x, y, h)) = panel.rack.marker(c.frame)
-            {
-                canvas.set_draw_color(Color::RGB(255, 160, 91));
-                canvas
-                    .fill_rect(Rect::new(x, y, 2, h))
-                    .map_err(Error::msg)?;
-            }
-            canvas.present();
             std::thread::sleep(Duration::from_millis(
                 if requested.is_some() || keys.is_some() {
                     2

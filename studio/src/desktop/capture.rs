@@ -6,6 +6,7 @@ use sdl2::audio::{AudioCallback, AudioDevice, AudioSpecDesired};
 use std::path::PathBuf;
 
 struct Capture {
+    mirror: Option<std::sync::mpsc::SyncSender<partial::Packet>>,
     samples: Vec<f32>,
     limit: usize,
     skip: usize,
@@ -18,15 +19,33 @@ impl AudioCallback for Capture {
         let input = &input[skip..];
         let count = (self.limit - self.samples.len()).min(input.len());
         self.samples.extend_from_slice(&input[..count]);
+        // Keep recording in RAM even if the backup device stalls. Stop
+        // mirroring after the first missed packet so timing never jumps.
+        if let Some(tx) = &self.mirror {
+            for part in input[..count].chunks(partial::PACKET) {
+                let mut packet = [0.; partial::PACKET];
+                packet[..part.len()].copy_from_slice(part);
+                if !part.iter().all(|s| s.is_finite()) || tx.try_send((packet, part.len())).is_err()
+                {
+                    self.mirror = None;
+                    break;
+                }
+            }
+        }
     }
 }
 pub struct Recording {
+    backup: std::thread::JoinHandle<Result<partial::Partial>>,
     device: AudioDevice<Capture>,
     pub start: usize,
     pub delay: usize,
 }
 impl Recording {
-    pub fn open(sdl: &sdl2::Sdl, playback: Option<&mut AudioDevice<Player>>) -> Result<Self> {
+    pub fn open(
+        sdl: &sdl2::Sdl,
+        playback: Option<&mut AudioDevice<Player>>,
+        path: &Path,
+    ) -> Result<Self> {
         let limit = MAX_FRAMES;
         let spec = AudioSpecDesired {
             freq: Some(RATE as i32),
@@ -37,6 +56,7 @@ impl Recording {
             .audio()
             .map_err(Error::msg)?
             .open_capture(None, &spec, move |_| Capture {
+                mirror: None,
                 samples: Vec::with_capacity(limit),
                 skip: 0,
                 limit,
@@ -53,6 +73,9 @@ impl Recording {
         } else {
             0
         };
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
+        let backup = partial::writer(path, rx, Ok)?;
+        device.lock().mirror = Some(tx);
         let mut player = playback.map(|p| p.lock());
         let start = player.as_ref().map_or(0, |p| p.cursor.frame);
         ensure!(start < MAX_FRAMES, "Record before 15:00");
@@ -63,6 +86,7 @@ impl Recording {
         }
         device.resume();
         Ok(Self {
+            backup,
             device,
             start,
             delay,
@@ -71,7 +95,10 @@ impl Recording {
     pub fn frames(&mut self) -> usize {
         self.device.lock().samples.len()
     }
-    pub fn finish(mut self) -> Result<Vec<Frame>> {
+    pub fn backup_stopped(&mut self) -> bool {
+        self.device.lock().mirror.is_none()
+    }
+    pub fn finish(mut self) -> Result<(Vec<Frame>, Option<partial::Partial>)> {
         if self.delay > 0 {
             let target = (self.frames() + self.delay).min(MAX_FRAMES - self.start);
             let now = std::time::Instant::now();
@@ -87,11 +114,24 @@ impl Recording {
             capture.samples.truncate(target);
         }
         let data = self.device.close_and_get_callback().samples;
+        let backup = match self.backup.join() {
+            Ok(Ok(part)) => Some(part),
+            other => {
+                eprintln!(
+                    "Mic checkpoint unavailable, keeping memory take: {}",
+                    match other {
+                        Ok(Err(e)) => e.to_string(),
+                        _ => "writer stopped".into(),
+                    }
+                );
+                None
+            }
+        };
         ensure!(
             !data.is_empty() && data.iter().all(|s| s.is_finite()),
             "empty or invalid take"
         );
-        Ok(data.into_iter().map(|s| [s, s]).collect())
+        Ok((data.into_iter().map(|s| [s, s]).collect(), backup))
     }
 }
 pub fn toggle(event: &Event) -> bool {
@@ -237,7 +277,7 @@ pub fn home(plugins: &[&str]) -> Result<()> {
     launch(None, &paths.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-const CHOICES: [(Keycode, &str, &str, &str); 5] = [
+const CHOICES: [(Keycode, &str, &str, &str); 6] = [
     (
         Keycode::D,
         "D",
@@ -257,6 +297,12 @@ const CHOICES: [(Keycode, &str, &str, &str); 5] = [
         "Use the default microphone. Press R again to finish.",
     ),
     (
+        Keycode::F2,
+        "F2",
+        "Open sessions",
+        "Browse saved edits, autosaves and partial recordings.",
+    ),
+    (
         Keycode::F1,
         "F1",
         "Quick guide",
@@ -270,7 +316,7 @@ const CHOICES: [(Keycode, &str, &str, &str); 5] = [
     ),
 ];
 const FIRST: i32 = 210;
-const STEP: i32 = 63;
+const STEP: i32 = 53;
 
 pub(super) fn draw_welcome(to: &mut Sheet, p: &Panel) {
     use volund::view::sheet::ALARM;
@@ -326,7 +372,7 @@ pub(super) fn draw_welcome(to: &mut Sheet, p: &Panel) {
             Side::Left,
         );
     }
-    to.line(at(106., 525.), at(918., 525.), 1., HINT);
+    to.line(at(106., 528.), at(918., 528.), 1., HINT);
     let location = std::env::current_dir()
         .ok()
         .map(|p| p.display().to_string())
@@ -386,7 +432,7 @@ fn draft() -> Result<String> {
 }
 pub(super) fn welcome() -> Result<Option<PathBuf>> {
     let sdl = sdl2::init().map_err(Error::msg)?;
-    let video = sdl.video().map_err(Error::msg)?;
+    let video = video_output(&sdl)?;
     let window = video
         .window("SMIDJA   /   New session", W as u32, H as u32)
         .position_centered()
@@ -403,14 +449,18 @@ pub(super) fn welcome() -> Result<Option<PathBuf>> {
         let seconds = rec.as_mut().map(|r| r.frames() / RATE as usize);
         if prev != Some(seconds) {
             if let Some(t) = seconds {
-                p.notice = format!("REC  {t}s  /  R to finish");
+                p.notice = if rec.as_mut().is_some_and(Recording::backup_stopped) {
+                    format!("REC {t}s / backup stopped / R to finish")
+                } else {
+                    format!("REC  {t}s  /  R to finish")
+                };
             }
             p.recording = rec.is_some();
             texture.update(None, &p.pixels(), W * 4)?;
             prev = Some(seconds);
+            canvas.copy(&texture, None, None).map_err(Error::msg)?;
+            canvas.present();
         }
-        canvas.copy(&texture, None, None).map_err(Error::msg)?;
-        canvas.present();
         let event = if seconds == Some(MAX_FRAMES / RATE as usize) {
             Event::Quit { timestamp: 0 }
         } else if let Some(e) = pump.wait_event_timeout(100) {
@@ -418,16 +468,55 @@ pub(super) fn welcome() -> Result<Option<PathBuf>> {
         } else {
             continue;
         };
+        if invalidates_view(&event) {
+            prev = None;
+        }
+        if p.browser.is_some() {
+            match event {
+                Event::Quit { .. } => return Ok(None),
+                Event::KeyDown {
+                    keycode: Some(Keycode::Escape | Keycode::F2),
+                    ..
+                }
+                | Event::MouseButtonDown {
+                    mouse_btn: MouseButton::Left,
+                    x: 822..=950,
+                    y: 85..=148,
+                    ..
+                } => {
+                    p.browser = None;
+                    p.notice.clear();
+                }
+                _ => {
+                    let list = p.browser.as_mut().unwrap();
+                    if matches!(event, Event::KeyDown { .. } | Event::MouseButtonDown { .. }) {
+                        p.notice.clear();
+                    }
+                    match list.handle(&event) {
+                        Ok(Some(path)) => return Ok(Some(path)),
+                        Ok(None) => {}
+                        Err(e) => p.notice = e.to_string(),
+                    }
+                }
+            }
+            prev = None;
+            continue;
+        }
         let result = (|| -> Result<Option<PathBuf>> {
             let action = choice(&event);
             if rec.is_none() {
                 match action {
                     Some(Keycode::D) => return demo().map(Some),
+                    Some(Keycode::F2) => {
+                        p.browser = Some(browser::Browser::scan()?);
+                        p.notice.clear();
+                        prev = None;
+                    }
                     Some(Keycode::F1) => {
                         sdl2::messagebox::show_simple_message_box(
                             sdl2::messagebox::MessageBoxFlag::INFORMATION,
                             "SMIDJA / First session",
-                            "D opens a fresh copy of the demo. Press Space to play or pause.\nP opens the piano roll. T returns to the tracks.\nZ undoes an edit. Y redoes it.\nS saves a new session file. E exports a WAV beside the session.\nPress Esc to close. See Manual.md for more shortcuts.",
+                            "F2 opens sessions and recovery.\nD opens a fresh copy of the demo. Press Space to play or pause.\nP opens the piano roll. T returns to the tracks.\nZ undoes an edit. Y redoes it.\nS saves a new session file. E exports a WAV beside the session.\nPress Esc to close. See Manual.md for more shortcuts.",
                             Some(canvas.window()),
                         )?;
                     }
@@ -448,15 +537,20 @@ pub(super) fn welcome() -> Result<Option<PathBuf>> {
             }
             if action == Some(Keycode::R) || toggle(&event) || quit(&event) {
                 if let Some(r) = rec.take() {
-                    let pcm = r.finish()?;
+                    let (pcm, backup) = r.finish()?;
                     let path = new_path()?;
                     let mut m = Mix::empty();
                     m.add_audio(&path, "Take", &pcm, 0)?;
                     m.publish_new(&path)?;
+                    if let Some(temp) = backup
+                        && let Err(e) = temp.discard()
+                    {
+                        eprintln!("Mic checkpoint: {e}");
+                    }
                     return Ok(Some(path));
                 }
                 if !quit(&event) {
-                    rec = Some(Recording::open(&sdl, None)?);
+                    rec = Some(Recording::open(&sdl, None, Path::new("mix.json"))?);
                 }
             } else if rec.is_none()
                 && let Event::DropFile { ref filename, .. } = event
@@ -484,6 +578,7 @@ mod tests {
     #[test]
     fn count_in_is_excluded_even_across_input_boundaries() {
         let mut c = Capture {
+            mirror: None,
             samples: Vec::with_capacity(4),
             limit: 4,
             skip: 5,

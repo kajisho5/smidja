@@ -2689,8 +2689,17 @@ fn recover_only_complete_dual_mono_frames_after_checkpoint() {
     let lock = fs::File::open(&p).unwrap();
     lock.try_lock().unwrap();
     l.run(&args, false);
+    l.run(&["recover-session", name], false);
     drop(lock);
+    let list = l.json(&["sessions", "."], true);
+    assert_eq!(list[0]["kind"], "microphone");
+    l.run(&["recover-session", name], true);
+    l.run(&["mix", "Recovered-001.json", "reopened.wav"], true);
     let receipt = l.json(&args, true);
+    assert_eq!(
+        samples(l.file("rescued.wav")),
+        samples(l.file("reopened.wav"))
+    );
     assert_eq!(receipt["discarded_tail_bytes"], 3);
     assert_eq!(receipt["frames"], 9000);
     assert_eq!(receipt["full_scale_frames"], 1);
@@ -3750,6 +3759,9 @@ fn native_print_preserves_track_and_replays_explicit_settings() {
     let mut bundles = vec![("vst", vst, "2=0.75", "2=1.25")];
     if let Some(path) = env::var_os("SMIDJA_TEST_LV2") {
         bundles.push(("lv", path.into(), "gain=-6", "gain=1000"));
+    }
+    if let Some(path) = env::var_os("SMIDJA_TEST_SPLIT_VST3") {
+        bundles.push(("split", path.into(), "0=0.5011872", "0=1.1"));
     }
     input(&l.file("signal.wav"), 48000, true);
     l.run(&["session-disk", "base.json", "signal.wav"], true);

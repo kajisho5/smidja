@@ -125,39 +125,141 @@ pub fn worker(plugin: &Path, settings: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn launch(bundle: &Path, dir: &Path, settings: &[&str]) -> Result<Profile> {
-    let bundle = bundle.canonicalize()?;
-    ensure!(
-        bundle.is_dir() && settings.len() <= 256,
-        "expected plugin bundle"
-    );
-    let mut child = Command::new(std::env::current_exe()?)
-        .arg("--external-worker")
-        .arg(bundle)
-        .args(settings)
+// Every invocation owns its process group. On timeout include helper processes
+// in the stop request, before reaping the group leader and releasing its PID.
+fn supervise(command: &mut Command, dir: &Path, idle: Duration, total: Duration) -> Result<()> {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let mut child = command
         .current_dir(dir)
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()?;
     let start = Instant::now();
-    let frames = hound::WavReader::open(dir.join("input.wav")).map_or(0, |w| w.duration());
+    let output = dir.join("output.wav");
+    let mut last = start;
+    let mut bytes = 0;
     loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(
-                status.success(),
-                "plugin worker failed ({status}), session unchanged"
-            );
-            break;
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if let Some(signal) = status.signal() {
+                    bail!("plugin worker crashed (signal {signal}), session unchanged")
+                }
+                ensure!(
+                    status.success(),
+                    "plugin worker failed ({status}), session unchanged"
+                );
+                return Ok(());
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.into());
+            }
         }
-        if start.elapsed() > Duration::from_secs(15 + u64::from(frames / RATE)) {
-            let _ = child.kill();
+        if let Ok(meta) = output.symlink_metadata()
+            && meta.is_file()
+            && meta.len() > bytes
+        {
+            bytes = meta.len();
+            last = Instant::now();
+        }
+        if last.elapsed() > idle || start.elapsed() > total {
+            let group = Pid::from_child(&child);
+            if group == Pid::INIT || kill_process_group(group, Signal::KILL).is_err() {
+                let _ = child.kill();
+            }
             child.wait()?;
-            bail!("plugin timeout");
+            bail!(
+                "plugin timeout after {}s, session unchanged",
+                start.elapsed().as_secs()
+            );
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(20));
     }
-    Ok(serde_json::from_slice(&project::read_file(
-        &dir.join("report.json"),
-        1024 * 1024,
-    )?)?)
+}
+
+pub fn launch(bundle: &Path, dir: &Path, settings: &[&str]) -> Result<Profile> {
+    let bundle = bundle.canonicalize()?;
+    let format = bundle.extension().and_then(|s| s.to_str()).unwrap_or("");
+    ensure!(
+        bundle.is_dir() && matches!(format, "vst3" | "lv2") && settings.len() <= 256,
+        "expected plugin bundle"
+    );
+    let input = dir.join("input.wav");
+    let frames = if input.try_exists()? {
+        hound::WavReader::open(&input)?.duration()
+    } else {
+        0
+    };
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("--external-worker").arg(&bundle).args(settings);
+    supervise(
+        &mut command,
+        dir,
+        Duration::from_secs(15),
+        Duration::from_secs(30 + 3 * u64::from(frames / RATE)),
+    )?;
+    let report = dir.join("report.json");
+    ensure!(
+        report.symlink_metadata()?.is_file(),
+        "missing plugin report"
+    );
+    let profile: Profile = serde_json::from_slice(&project::read_file(&report, 1024 * 1024)?)?;
+    ensure!(
+        profile.format == format
+            && !profile.id.is_empty()
+            && profile.binary_sha256.len() == 64
+            && profile.binary_sha256.bytes().all(|c| c.is_ascii_hexdigit())
+            && profile.settings.len() == settings.len()
+            && settings.iter().all(|arg| {
+                arg.split_once('=').is_some_and(|(k, v)| {
+                    v.parse::<f64>()
+                        .is_ok_and(|n| n.is_finite() && profile.settings.get(k) == Some(&n))
+                })
+            }),
+        "unexpected plugin report"
+    );
+    if frames > 0 {
+        let path = dir.join("output.wav");
+        ensure!(path.symlink_metadata()?.is_file(), "missing plugin output");
+        let wav = hound::WavReader::open(&path)?;
+        ensure!(
+            wav.spec() == crate::record::meter::mic_spec()
+                && profile.latency <= RATE as usize
+                && profile.tail <= crate::audio::MAX_TAIL
+                && wav.duration() as usize == frames as usize + profile.tail,
+            "unexpected plugin output"
+        );
+    }
+    Ok(profile)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn child_failure_and_stall_do_not_affect_the_next_worker() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let run = |script: &str| {
+            supervise(
+                Command::new("sh").args(["-c", script]),
+                dir.path(),
+                Duration::from_millis(250),
+                Duration::from_secs(3),
+            )
+        };
+        assert!(
+            run("kill -TERM $$")
+                .unwrap_err()
+                .to_string()
+                .contains("signal")
+        );
+        assert!(run("sleep 8").unwrap_err().to_string().contains("timeout"));
+        run("for i in 1 2 3 4; do printf x >>output.wav; sleep 0.1; done")?;
+        assert_eq!(fs::read(dir.path().join("output.wav"))?, b"xxxx");
+        Ok(())
+    }
 }

@@ -605,5 +605,31 @@ fn installed_first_run_uses_private_copy_and_keeps_existing_work() -> Result<()>
     let wav = hound::WavReader::open(demo.join("mix-001.wav"))?;
     assert_eq!(wav.duration(), 240000);
     assert!(wav.into_samples::<f32>().any(|v| v.unwrap().abs() > 0.001));
+    let path = demo.join("mix.json");
+    let mut changed = Mix::read(&path)?;
+    // The first launcher sends an extra Escape for the unsaved-edit dialog.
+    events.flush_event(sdl2::event::EventType::KeyDown);
+    changed.nodes[0].level = 0.5;
+    std::thread::sleep(Duration::from_millis(40));
+    recovery::Recovery::open(&path)?.write(&changed)?;
+    let sender = events.event_sender();
+    let controls = std::thread::spawn(move || {
+        for k in [
+            Keycode::F2,
+            Keycode::Down,
+            Keycode::Home,
+            Keycode::Return,
+            Keycode::Escape,
+            Keycode::Escape,
+        ] {
+            std::thread::sleep(Duration::from_millis(190));
+            sender.push_event(key(k)).unwrap();
+        }
+    });
+    let picked = capture::welcome()?.unwrap();
+    controls.join().unwrap();
+    assert_eq!(picked.file_name().unwrap(), "Recovered-001.json");
+    assert_eq!(Mix::read(&picked)?.document()?, changed.document()?);
+    assert!(recovery::Recovery::open(&path)?.load()?.is_some());
     Ok(())
 }

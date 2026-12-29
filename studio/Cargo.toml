@@ -1,6 +1,6 @@
 [package]
 name = "smidja"
-version = "0.30.0"
+version = "0.31.0"
 edition = "2024"
 rust-version = "1.91"
 publish = false
@@ -16,7 +16,7 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 getrandom = { version = "0.4", features = ["std"] }
-rustix = { version = "1", features = ["fs", "event"] }
+rustix = { version = "1", features = ["fs", "event", "process"] }
 sdl2 = { version = "0.38", optional = true }
 png = "0.18"
 volund = { git = "https://github.com/kajisho5/volund", rev = "afdc4ca5699f507e753d9b36fca50eb5db9c49af", optional = true }

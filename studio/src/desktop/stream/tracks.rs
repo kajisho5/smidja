@@ -835,13 +835,11 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut dirty = m.document()? != saved;
     let mixer = Mixer::open(path, &m, true, plugins)?;
     let mut v = View::load(&m, path, &mixer, None, plugins)?;
-    if dirty {
-        v.notice = "Recovered / S save copy".into()
+    if !recovery.notice().is_empty() {
+        v.notice = recovery.notice().into()
     }
     let mut player = Stream::new(Source::Tracks(mixer), &sdl, 0, v.len)?;
-    let window = sdl
-        .video()
-        .map_err(Error::msg)?
+    let window = video_output(&sdl)?
         .window(
             &format!("SMIDJA   /   {}", path.display()),
             W as u32,
@@ -858,6 +856,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut redo: Vec<Mix> = vec![];
     let mut fx = rack::History::default();
     let mut repaint = true;
+    let mut shown_cursor = None;
     let mut warned = false;
     let mut previous = 0;
     let mut take: Option<Take> = None;
@@ -923,6 +922,9 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         }
         v.playing = player.playing;
         previous = pos;
+        let x = v.bar.scale(v.len).pixel(pos);
+        let cursor = (!v.help && v.panel.view != 3 && (X as i32..=1000).contains(&x)).then_some(x);
+        let redraw = repaint;
         if repaint {
             let pixels = Arc::new(v.pixels());
             texture.update(None, &pixels, W * 4)?;
@@ -931,21 +933,27 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 .view(pixels, v.bar.scale(v.len), v.panel.view == 3 || v.help);
             repaint = false;
         }
-        canvas.copy(&texture, None, None).map_err(Error::msg)?;
-        let x = v.bar.scale(v.len).pixel(pos);
-        if !v.help && v.panel.view != 3 && (X as i32..=1000).contains(&x) {
-            canvas.set_draw_color(Color::RGB(255, 100, 65));
-            canvas
-                .fill_rect(Rect::new(x, 109, 2, 463))
-                .map_err(Error::msg)?;
+        if redraw || shown_cursor != Some(cursor) {
+            canvas.copy(&texture, None, None).map_err(Error::msg)?;
+
+            if let Some(x) = cursor {
+                canvas.set_draw_color(Color::RGB(255, 100, 65));
+                canvas
+                    .fill_rect(Rect::new(x, 109, 2, 463))
+                    .map_err(Error::msg)?;
+            }
+            canvas.present();
+            shown_cursor = Some(cursor);
         }
-        canvas.present();
         // Keep edits frozen until the complete take is validated and committed.
         for e in (auto_stop || (writing.is_some() && !player.playing))
             .then_some(Event::Quit { timestamp: 0 })
             .into_iter()
             .chain(events.poll_iter())
         {
+            if invalidates_view(&e) {
+                repaint = true;
+            }
             let mut completed = None;
             if let Some(pass) = &mut writing {
                 let frame = player.pos().min(v.len - 1);

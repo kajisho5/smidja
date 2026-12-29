@@ -4,6 +4,10 @@ Linux向けのRust製DAWとヘッドレス編集ツール。録音、MIDI・Musi
 
 [操作ガイド](studio/README.md) · [仕様](docs/spec.md) · [開発状況](docs/todo.md) · [REAPERとの比較](docs/reaper.md)
 
+## Linux開発版 0.31.0
+
+起動画面の **F2** から保存済みの曲、自動保存の直近2世代、中断したマイク録音を開けます。[復旧の手順](studio/README.md#65セッション一覧と録音の復旧)と[Ardourとの負荷比較](docs/performance-031.md)を参照してください。
+
 ## Linux版 0.30.0
 
 配布ファイルがある場合は[操作ガイド63〜64節](studio/README.md)で照合・導入手順を確認してください。Linux x86-64、glibc 2.39以上、SDL2が対象です。インストール後はアプリ一覧のSMIDJAから、展開版は `./Start` から起動します。

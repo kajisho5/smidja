@@ -6,6 +6,7 @@ mod disk;
 mod external;
 mod host;
 mod insert;
+mod library;
 #[cfg(feature = "desktop")]
 mod live;
 mod media;
@@ -32,7 +33,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja update-verify RELEASE.json RELEASE.json.sig TRUSTED.pub DOWNLOADED_PACKAGE
   smidja update-check RELEASE.json [DOWNLOADED.deb|DOWNLOADED.tar.gz]
   smidja start [TRUSTED.clap ...]  (desktop, new sessions in ~/Music/SMIDJA)
-  smidja welcome-snapshot NEW.png  (desktop)
+  smidja welcome-snapshot|sessions-snapshot NEW.png  (desktop)
   smidja fx-probe TRUSTED.vst3|TRUSTED.lv2
   smidja fx-replay MIX.json COPY.json TRACK BUNDLE [TRUSTED.clap ...]
   smidja fx-print MIX.json COPY.json TRACK BUNDLE [KEY=VALUE ...] [-- TRUSTED.clap ...]
@@ -47,6 +48,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja render-matrix MIX.json NEW_DIR JOBS.json [TRUSTED.clap ...]
   smidja render-regions MIX.json NEW_DIR [TRUSTED.clap ...]
   smidja take-check INPUT.wav
+  smidja sessions DIRECTORY | recover-session CHECKPOINT.json|Mic-partial-*.wav
   smidja recover-mic Mic-partial-*.wav NEW.wav
   smidja record-retry PIPEWIRE_TARGET NEW_DIR FRAMES ATTEMPTS
   smidja record-long PIPEWIRE_TARGET NEW_DIR SECONDS
@@ -174,6 +176,8 @@ fn main() -> Result<()> {
         #[cfg(feature = "desktop")]
         ["start", plugins @ ..] => desktop::capture::home(plugins)?,
         #[cfg(feature = "desktop")]
+        ["sessions-snapshot", out] => desktop::sessions_snapshot(Path::new(out))?,
+        #[cfg(feature = "desktop")]
         ["welcome-snapshot", out] => desktop::welcome_snapshot(Path::new(out))?,
         ["--external-worker", path, settings @ ..] => external::worker(Path::new(path), settings)?,
         ["fx-replay", src, dest, id, bundle, plugins @ ..] => {
@@ -225,6 +229,13 @@ fn main() -> Result<()> {
             mix::Mix::read(Path::new(path))?.regions(Path::new(path), Path::new(out), plugins)?
         }
         ["take-check", path] => println!("{}", record::meter::inspect(Path::new(path))?.stats()),
+        ["sessions", dir] => println!(
+            "{}",
+            serde_json::to_string_pretty(&library::scan(Path::new(dir))?)?
+        ),
+        ["recover-session", path] => {
+            println!("Saved {}", library::rescue(Path::new(path))?.display())
+        }
         ["recover-mic", src, out] => record::meter::recover(Path::new(src), Path::new(out))?,
         ["--help"] | ["help"] => println!("{HELP}"),
         #[cfg(feature = "desktop")]

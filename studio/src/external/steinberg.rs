@@ -85,6 +85,82 @@ fn bus(data: &mut [*mut f32; 2]) -> AudioBusBuffers {
         },
     }
 }
+// The host application and library outlive this guard. Combined controllers
+// share the component's lifetime. A separate controller needs its own pair
+// of initialize/terminate calls, even on failed setup or parameter validation.
+struct Instance<'a> {
+    component: &'a ComPtr<IComponent>,
+    separate: Option<ComPtr<IEditController>>,
+    connection: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
+    active: bool,
+}
+impl Instance<'_> {
+    fn controller(
+        &mut self,
+        factory: &ComPtr<IPluginFactory>,
+        app: &ComPtr<IHostApplication>,
+    ) -> Result<Option<ComPtr<IEditController>>> {
+        if let Some(controller) = self.component.cast::<IEditController>() {
+            return Ok(Some(controller));
+        }
+        // SAFETY: the initialized component supplied this class ID. Both
+        // interfaces remain strongly referenced until disconnection.
+        unsafe {
+            let mut cid: TUID = [0; 16];
+            if self.component.getControllerClassId(&mut cid) != kResultOk || cid == [0; 16] {
+                return Ok(None);
+            }
+            let mut ptr = null_mut();
+            ensure!(
+                factory.createInstance(cid.as_ptr(), IEditController_iid.as_ptr(), &mut ptr)
+                    == kResultOk,
+                "VST3 controller creation failed"
+            );
+            let control =
+                ComPtr::<IEditController>::from_raw(ptr.cast()).context("null VST3 controller")?;
+            ensure!(
+                control.initialize(app.as_ptr().cast()) == kResultOk,
+                "VST3 controller initialization failed"
+            );
+            self.separate = Some(control.clone());
+            if let (Some(a), Some(b)) = (
+                self.component.cast::<IConnectionPoint>(),
+                control.cast::<IConnectionPoint>(),
+            ) {
+                ensure!(
+                    a.connect(b.as_ptr()) == kResultOk,
+                    "VST3 processor connection failed"
+                );
+                if b.connect(a.as_ptr()) != kResultOk {
+                    a.disconnect(b.as_ptr());
+                    bail!("VST3 controller connection failed");
+                }
+                self.connection = Some((a, b));
+            }
+            Ok(Some(control))
+        }
+    }
+}
+impl Drop for Instance<'_> {
+    fn drop(&mut self) {
+        // SAFETY: all handles still own their COM references and are on the
+        // initializing thread. The module exits after this scope.
+        unsafe {
+            if self.active {
+                self.component.setActive(0);
+            }
+            if let Some((a, b)) = self.connection.take() {
+                b.disconnect(a.as_ptr());
+                a.disconnect(b.as_ptr());
+            }
+            if let Some(controller) = self.separate.take() {
+                controller.terminate();
+            }
+            self.component.terminate();
+        }
+    }
+}
+
 pub(super) fn host(
     path: &Path,
     values: BTreeMap<String, f64>,
@@ -137,6 +213,12 @@ pub(super) fn host(
                 c.initialize(app.as_ptr().cast()) == kResultOk,
                 "VST3 initialization failed"
             );
+            let mut instance = Instance {
+                component: &c,
+                separate: None,
+                connection: None,
+                active: false,
+            };
             let proc = c
                 .cast::<IAudioProcessor>()
                 .context("missing audio processor")?;
@@ -151,7 +233,7 @@ pub(super) fn host(
                 values,
             )?;
             let mut changes = vec![];
-            if let Some(controller) = c.cast::<IEditController>() {
+            if let Some(controller) = instance.controller(&factory, &app)? {
                 let count = controller.getParameterCount();
                 ensure!((0..=4096).contains(&count), "invalid parameter count");
                 for i in 0..count {
@@ -200,6 +282,7 @@ pub(super) fn host(
                 proc.setupProcessing(&mut setup) == kResultOk && c.setActive(1) == kResultOk,
                 "VST3 setup failed"
             );
+            instance.active = true;
             profile.latency = proc.getLatencySamples() as usize;
             profile.tail = proc.getTailSamples() as usize;
             if let Some((input, output)) = io {
@@ -227,8 +310,7 @@ pub(super) fn host(
                 proc.setProcessing(0);
                 res?;
             }
-            c.setActive(0);
-            c.terminate();
+
             Ok(profile)
         })();
         if let Ok(exit) = lib.get::<unsafe extern "system" fn() -> bool>(b"ModuleExit\0") {

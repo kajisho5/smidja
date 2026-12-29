@@ -661,9 +661,7 @@ pub(super) fn run(path: &Path) -> Result<Option<PathBuf>> {
     let mut deck = Deck::new(path, len);
     let sdl = sdl2::init().map_err(Error::msg)?;
     let mut stream = Stream::new(src, &sdl, 0, len)?;
-    let window = sdl
-        .video()
-        .map_err(Error::msg)?
+    let window = video_output(&sdl)?
         .window("SMIDJA   /   Disk player", WIDTH as u32, HEIGHT as u32)
         .position_centered()
         .build()?;
@@ -688,10 +686,13 @@ pub(super) fn run(path: &Path) -> Result<Option<PathBuf>> {
         if previous != Some(state) {
             texture.update(None, &deck.pixels(), WIDTH * 4)?;
             previous = Some(state);
+            canvas.copy(&texture, None, None).map_err(Error::msg)?;
+            canvas.present();
         }
-        canvas.copy(&texture, None, None).map_err(Error::msg)?;
-        canvas.present();
         for event in events.poll_iter() {
+            if invalidates_view(&event) {
+                previous = None;
+            }
             if capture::quit(&event) {
                 return Ok(None);
             }

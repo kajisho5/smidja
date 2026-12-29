@@ -1,8 +1,8 @@
-//! Crash checkpoints are regular, self-contained mix descriptions beside the
-//! original project. Never publish over the opened file or a changed backup.
+//! Two atomic generations next to the source. A second writer must not
+//! replace either a checkpoint or an externally changed recovery file.
 use super::*;
 use crate::project;
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use std::{
     fs::{self, File},
     io::Write,
@@ -11,60 +11,135 @@ use std::{
 };
 
 const LIMIT: u64 = 4 * 1024 * 1024;
+
+struct Slot {
+    file: PathBuf,
+    data: Option<Vec<u8>>,
+    broken: bool,
+}
+impl Slot {
+    fn read(file: &Path) -> Result<Option<Vec<u8>>> {
+        match file.symlink_metadata() {
+            Ok(meta) => ensure!(meta.is_file(), "Not a recovery file"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        Ok(Some(project::read_file(file, LIMIT)?))
+    }
+    fn open(file: PathBuf) -> Result<Self> {
+        let data = Self::read(&file)?;
+        let mut slot = Self {
+            file,
+            data,
+            broken: false,
+        };
+        if let Err(e) = slot.mix() {
+            eprintln!("Invalid checkpoint {}: {e:#}", slot.file.display());
+            slot.broken = true;
+        }
+        Ok(slot)
+    }
+    fn mix(&self) -> Result<Option<Mix>> {
+        let Some(bytes) = &self.data else {
+            return Ok(None);
+        };
+        let copy: Mix = serde_json::from_slice(bytes)?;
+        copy.check(&self.file)?;
+        Ok(Some(copy))
+    }
+    fn verify(&self) -> Result<()> {
+        ensure!(
+            Self::read(&self.file)? == self.data,
+            "Recovery file changed"
+        );
+        Ok(())
+    }
+    fn replace(&mut self, bytes: Option<Vec<u8>>) -> Result<()> {
+        if self.data == bytes {
+            return Ok(());
+        }
+        self.verify()?;
+        // Keep malformed input as evidence before rotating or clearing it.
+        if self.broken {
+            let original = self.data.as_deref().context("missing checkpoint")?;
+            let dest = self
+                .file
+                .with_file_name(format!("SMIDJA-Damaged-{}.bak", project::hash(original)));
+            if dest.try_exists()? {
+                ensure!(
+                    Self::read(&dest)?.as_deref() == Some(original),
+                    "backup conflict"
+                );
+            } else {
+                project::publish(&dest, false, |f| Ok(f.write_all(original)?))?;
+            }
+        }
+        match &bytes {
+            Some(data) => {
+                project::publish(&self.file, self.data.is_some(), |f| Ok(f.write_all(data)?))?
+            }
+            None => {
+                fs::remove_file(&self.file)?;
+                File::open(
+                    self.file
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(Path::new(".")),
+                )?
+                .sync_all()?;
+            }
+        }
+        self.data = bytes;
+        self.broken = false;
+        Ok(())
+    }
+}
+
 pub struct Recovery {
     _guard: File,
-    file: PathBuf,
-    last: Option<Vec<u8>>,
+    head: Slot,
+    previous: Slot,
     next: Instant,
 }
 impl Recovery {
     pub fn open(source: &Path) -> Result<Self> {
         let guard = File::open(source)?;
-        guard.try_lock()?;
-        let mut key = source.file_name().unwrap().as_encoded_bytes().to_vec();
-        key.push(0);
-        key.extend(project::read_file(source, LIMIT)?);
-        let digest = project::hash(&key);
-        let file = source.with_file_name(format!("SMIDJA-Recovery-{}.json", &digest[..24]));
-        let last = if file.try_exists()? {
-            ensure!(file.symlink_metadata()?.is_file(), "Not a recovery file");
-            Some(project::read_file(&file, LIMIT)?)
-        } else {
-            None
-        };
+        guard.try_lock().context("Session in use")?;
+        let stem = crate::library::checkpoint_stem(source)?;
         Ok(Self {
             _guard: guard,
-            file,
-            last,
+            head: Slot::open(source.with_file_name(format!("{stem}.json")))?,
+            previous: Slot::open(source.with_file_name(format!("{stem}-previous.json")))?,
             next: Instant::now(),
         })
     }
     pub fn load(&self) -> Result<Option<Mix>> {
-        if let Some(data) = &self.last {
-            let m: Mix = serde_json::from_slice(data)?;
-            m.grid.validate()?;
-            Ok(Some(m))
+        for slot in [&self.head, &self.previous] {
+            if !slot.broken && slot.data.is_some() {
+                return slot.mix();
+            }
+        }
+        Ok(None)
+    }
+    pub fn notice(&self) -> &'static str {
+        if !self.head.broken && self.head.data.is_some() {
+            "Recovered / S save copy"
+        } else if !self.previous.broken && self.previous.data.is_some() {
+            "Recovered previous edit / S save copy"
+        } else if self.head.broken || self.previous.broken {
+            "Damaged autosave / opened original"
         } else {
-            Ok(None)
+            ""
         }
     }
     fn verify(&self) -> Result<()> {
-        if let Some(prior) = &self.last {
-            ensure!(
-                self.file.symlink_metadata()?.is_file()
-                    && project::read_file(&self.file, LIMIT)? == *prior,
-                "Recovery file changed"
-            );
-        }
-        Ok(())
+        self.head.verify()?;
+        self.previous.verify()
     }
     pub fn clear(&mut self) -> Result<()> {
-        if self.last.is_some() {
-            self.verify()?;
-            fs::remove_file(&self.file)?;
-            self.last = None;
-        }
-        Ok(())
+        self.verify()?;
+        self.previous.replace(None)?;
+        self.head.replace(None)
     }
     pub fn due(&mut self) -> bool {
         let now = Instant::now();
@@ -77,12 +152,13 @@ impl Recovery {
     pub fn write(&mut self, copy: &Mix) -> Result<()> {
         let data = copy.document()?;
         self.verify()?;
-        if self.last.as_ref() == Some(&data) {
+        if self.head.data.as_ref() == Some(&data) {
             return Ok(());
         }
-        project::publish(&self.file, self.last.is_some(), |f| Ok(f.write_all(&data)?))?;
-        self.last = Some(data);
-        Ok(())
+        if self.head.data.is_some() && !self.head.broken {
+            self.previous.replace(self.head.data.clone())?;
+        }
+        self.head.replace(Some(data))
     }
 }
 #[cfg(test)]
@@ -113,11 +189,59 @@ mod tests {
         assert_eq!(restored.levels(), [0.3]);
         assert_eq!(fs::read(&path)?, original);
         rec.clear()?;
-        assert!(!rec.file.exists());
+        assert!(!rec.head.file.exists());
         rec.write(&base)?;
-        fs::write(&rec.file, b"other")?;
+        fs::write(&rec.head.file, b"other")?;
         assert!(rec.write(&base).is_err() && rec.clear().is_err());
-        assert_eq!(fs::read(&rec.file)?, b"other");
+        assert_eq!(fs::read(&rec.head.file)?, b"other");
+        Ok(())
+    }
+
+    #[test]
+    fn broken_head_falls_back_preserves_evidence_and_resumes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("draft.json");
+        let mut mix = Mix::empty();
+        mix.midi_track("First")?;
+        mix.publish_new(&path)?;
+        let mut r = Recovery::open(&path)?;
+        mix.nodes[0].level = 0.25;
+        r.write(&mix)?;
+        mix.nodes[0].level = 0.75;
+        r.write(&mix)?;
+        r.write(&mix)?;
+        let head = r.head.file.clone();
+        let previous = r.previous.file.clone();
+        drop(r);
+        fs::write(&head, b"{broken")?;
+        let mut r = Recovery::open(&path)?;
+        assert_eq!(r.load()?.unwrap().levels(), [0.25]);
+        assert!(r.notice().contains("previous"));
+        let items = crate::library::scan(dir.path())?;
+        assert_eq!(
+            items
+                .iter()
+                .find(|e| e.path == previous)
+                .unwrap()
+                .original
+                .as_ref(),
+            Some(&path)
+        );
+        let safe = crate::library::rescue(&previous)?;
+        assert_eq!(Mix::read(&safe)?.levels(), [0.25]);
+        r.write(&mix)?;
+        let backup =
+            path.with_file_name(format!("SMIDJA-Damaged-{}.bak", project::hash(b"{broken")));
+        assert_eq!(fs::read(backup)?, b"{broken");
+        assert_eq!(Mix::read(&head)?.levels(), [0.75]);
+        assert_eq!(Mix::read(&previous)?.levels(), [0.25]);
+        fs::write(&previous, b"other")?;
+        assert!(r.clear().is_err());
+        assert!(head.exists());
+        drop(r);
+        Recovery::open(&path)?.clear()?;
+        assert!(!previous.exists() && !head.exists() && safe.exists());
+        assert_eq!(Mix::read(&path)?.levels(), [1.0]);
         Ok(())
     }
 }

@@ -78,14 +78,7 @@ impl Mix {
         let (wav, external) = match fx {
             Some((bundle, args)) => {
                 let p = crate::external::launch(bundle, tmp.path(), args)?;
-                let output = tmp.path().join("output.wav");
-                ensure!(
-                    output.symlink_metadata()?.is_file()
-                        && hound::WavReader::open(&output)?.duration() as usize
-                            == hound::WavReader::open(&wav)?.duration() as usize + p.tail,
-                    "unexpected plugin output"
-                );
-                (output, Some(p))
+                (tmp.path().join("output.wav"), Some(p))
             }
             None => (wav, None),
         };
