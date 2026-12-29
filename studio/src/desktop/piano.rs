@@ -231,7 +231,7 @@ impl Roll {
         if let Some(catalog) = part.sf2.as_ref().and_then(|k| self.catalogs.get(k)) {
             let (_, number, name) = catalog.initial(part, self.channel);
             to.text(
-                &format!("SF2    CH  < {:02} >", self.channel + 1),
+                &format!("BANK  CH < {:02} >", self.channel + 1),
                 at(17., 380.),
                 UNIT,
                 SOFT,
@@ -246,7 +246,7 @@ impl Roll {
             );
             to.text(&short(name, 15), at(17., 421.), UNIT, INK, Side::Left);
         } else {
-            to.text("VOICE V   Drop SF2", at(22., 385.), UNIT, SOFT, Side::Left);
+            to.text("VOICE V   Drop bank", at(22., 385.), UNIT, SOFT, Side::Left);
             to.text(
                 &format!("{:?}   >", part.voice),
                 at(22., 409.),
@@ -376,9 +376,9 @@ impl Roll {
         to.text("MIDI REC   B", at(22., 600.), NAME, INK, Side::Left);
         to.text(
             if part.sf2.is_some() {
-                "SF2   Channel / initial preset     V  Built-in     Z / Y  Undo / redo"
+                "Bank   Channel / initial preset     V  Built-in     Z / Y  Undo / redo"
             } else {
-                "Drag / resize    Right-click delete    D Copy    Z / Y Undo / redo"
+                "Drop SF2 / SF3 / SFZ     Drag / resize    D Copy    Z / Y Undo / redo"
             },
             at(158., 600.),
             UNIT,

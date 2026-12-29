@@ -102,6 +102,10 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja mix-tempo MIX.json COPY.json TICK BPM|remove
   smidja musicxml-import INPUT.musicxml|INPUT.mxl NEW.json
   smidja midi-inputs  (desktop)
+  smidja bank-info|bank-install BANK.sf2|BANK.sf3|INSTRUMENT.sfz
+  smidja bank-assign MIX.json COPY.json NODE|--all BANK|builtin
+  smidja bank-render INPUT.mid BANK NEW.wav
+  smidja bank-stems INPUT.mid BANK NEW_DIR port|channel
   smidja sf2-info BANK.sf2
   smidja sf2-install BANK.sf2
   smidja sf2-assign MIX.json COPY.json NODE|--all BANK.sf2|builtin
@@ -159,16 +163,21 @@ fn main() -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version" | "-V"] => println!("SMIDJA {}", release::VERSION),
-        ["sf2-install", bank] => println!("{}", midi::soundfont::install(Path::new(bank))?),
-        ["sf2-assign", source, dest, id, bank] => {
+        ["sf2-install" | "bank-install", bank] => {
+            println!("{}", midi::soundfont::install(Path::new(bank))?)
+        }
+        ["sf2-assign" | "bank-assign", source, dest, id, bank] => {
             let path = Path::new(source);
             let m = mix::Mix::read(path)?;
             let mut next = m.clone();
             midi::soundfont::assign(&mut next, id, bank)?;
             m.save_copy(path, Path::new(dest), &next)?;
         }
-        ["sf2-info", bank] => midi::soundfont::info(Path::new(bank))?,
-        ["sf2-render", input, bank, out] => {
+        ["bank-stems", input, bank, dest, mode] => {
+            midi::soundfont::stems(Path::new(input), Path::new(bank), Path::new(dest), mode)?
+        }
+        ["sf2-info" | "bank-info", bank] => midi::soundfont::info(Path::new(bank))?,
+        ["sf2-render" | "bank-render", input, bank, out] => {
             midi::soundfont::render(Path::new(input), Path::new(bank), Path::new(out))?
         }
         ["doctor"] => println!("{}", serde_json::to_string_pretty(&release::diagnostics())?),

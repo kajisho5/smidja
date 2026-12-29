@@ -37,7 +37,7 @@ pub fn install(path: &Path) -> Result<String> {
     install_into(path, &library()?)
 }
 fn install_into(path: &Path, root: &Path) -> Result<String> {
-    let bytes = project::read_file(path, 512 * 1024 * 1024)?;
+    let bytes = import::read(path)?;
     let key = project::hash(&bytes);
     let dest = root.join(format!("{key}.sf2"));
     if dest.try_exists()? {

@@ -4,6 +4,10 @@ Linux向けのRust製DAWとヘッドレス編集ツール。録音、MIDI・Musi
 
 [操作ガイド](studio/README.md) · [仕様](docs/spec.md) · [開発状況](docs/todo.md) · [性能の自動計測](docs/performance-ci.md) · [REAPERとの比較](docs/reaper.md)
 
+## Linux開発版 0.38.0
+
+圧縮SF3とWAVを使うSFZの一部を読み込めます。Disk EditorのPianoでは再生しながら音源を交換できます。MIDIファイルのポート別・チャンネル別WAV出力も追加しました。[動作範囲と使い方](studio/README.md#74sf3とsfzの読み込み)
+
 ## Linux開発版 0.37.0
 
 PianoでMIDIトラックを選び、手持ちのSF2をドロップして試聴、打ち込み、鍵盤録音、WAV出力ができます。曲を別のPCへ移すときは同じ音源を登録してください。[手順と制約](studio/README.md#73pianoでsoundfontを弾く)

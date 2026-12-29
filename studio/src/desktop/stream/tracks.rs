@@ -982,7 +982,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
             }
         }
         if let Some(e) = player.swap_error.take() {
-            v.notice = format!("Old FX active / {e}");
+            v.notice = format!("Old audio active / {e}");
             repaint = true;
         }
         if swapped != player.swaps {
@@ -2314,18 +2314,18 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     }
                     _ => match &e {
                         Event::DropFile { filename, .. } => {
-                            if player.playing {
+                            let bank = crate::midi::soundfont::accepts(Path::new(filename));
+                            if player.playing && !bank {
                                 player.toggle()?;
                             }
-                            if Path::new(filename)
-                                .extension()
-                                .is_some_and(|e| e.eq_ignore_ascii_case("sf2"))
-                            {
-                                ensure!(focus == 4, "Drop SF2 in Piano");
-                                let (i, part) = v.panel.roll.attach(filename)?;
+                            if bank {
+                                ensure!(focus == 4, "Drop SF2, SF3 or SFZ in Piano");
+                                let (i, part) = monitor::prepare(&mut player, || {
+                                    v.panel.roll.attach(filename)
+                                })?;
                                 candidate.nodes[i].source = crate::mix::Source::Midi(part);
                                 selected = Some((i, 0));
-                                edit_notice = Some("SF2 / V builtin / Z undo".into());
+                                edit_notice = Some("Bank / V builtin / Z undo".into());
                             } else if Path::new(filename)
                                 .file_name()
                                 .is_some_and(|s| s == "mix.patch.json")

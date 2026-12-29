@@ -263,7 +263,15 @@ pub(super) fn build(
     plugins: &[&str],
     solo: &[usize],
 ) -> Result<Mixer> {
-    let open = || Mixer::monitored(path, mix, false, plugins, solo);
+    prepare(player, || Mixer::monitored(path, mix, false, plugins, solo))
+}
+
+// The current graph keeps feeding SDL while the worker decodes the bank or
+// builds the next mixer. Only the UI thread commits a validated replacement.
+pub(super) fn prepare<T: Send>(
+    player: &mut Stream,
+    open: impl FnOnce() -> Result<T> + Send,
+) -> Result<T> {
     if !player.playing {
         return open();
     }
@@ -273,7 +281,7 @@ pub(super) fn build(
             player.pump()?;
             thread::sleep(Duration::from_millis(2));
         }
-        build.join().ok().context("FX loader stopped")?
+        build.join().ok().context("Audio loader stopped")?
     })
 }
 
