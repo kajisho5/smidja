@@ -1,4 +1,5 @@
 //! The disk editor uses the same clip gestures and mutation rules as Timeline.
+mod monitor;
 mod navigation;
 mod waves;
 use super::*;
@@ -11,6 +12,7 @@ type Peaks = std::collections::BTreeMap<Asset, Arc<(usize, Vec<f32>)>>;
 
 #[derive(Clone)]
 struct View {
+    monitor: monitor::Monitor,
     timeline: Timeline,
     cues: Vec<crate::mix::cues::Cue>,
     selection: std::collections::BTreeSet<(usize, usize)>,
@@ -79,6 +81,7 @@ impl View {
             roll = current;
         }
         let mut v = Self {
+            monitor: old.map_or_else(Default::default, |v| v.targets(m)),
             panel: Panel {
                 rows: Arc::new(rows(m, &vec![vec![]; m.nodes.len() + 1])),
                 view: old.map_or(0, |v| v.panel.view),
@@ -483,9 +486,19 @@ impl Piece for View {
             );
             return;
         }
+        let mut status = String::new();
+        if let Some(i) = self.monitor.solo {
+            status.push_str(&format!(" S{}", i + 1))
+        }
+        if let Some(i) = self.monitor.arm {
+            status.push_str(&format!(" R{}", i + 1))
+        }
+        if status.is_empty() {
+            status.push_str("  48 kHz")
+        }
         to.text(
             &format!(
-                "{}-{} / {}   48 kHz",
+                "{}-{} / {} {status}",
                 self.top + 1,
                 (self.top + VISIBLE).min(self.labels.len()),
                 self.labels.len()
@@ -514,10 +527,13 @@ impl Piece for View {
         for (i, (name, level)) in self.labels.iter().enumerate().skip(self.top).take(VISIBLE) {
             let y = (TOP + (i - self.top) * ROW) as f32;
             to.line(at(0., y), at(W as f32, y), 1., HINT);
-            to.text(&short(name, 13), at(25., y + 30.), NAME, INK, Side::Left);
+            to.text(&short(name, 9), at(25., y + 30.), NAME, INK, Side::Left);
+            self.draw_targets(to, i, y);
+            to.text("-", at(25., y + 53.), NAME, INK, Side::Left);
+            to.text("+", at(84., y + 53.), NAME, INK, Side::Left);
             to.text(
-                &format!("Gain   {level:.2}"),
-                at(25., y + 53.),
+                &format!("{level:.2}"),
+                at(45., y + 53.),
                 UNIT,
                 SOFT,
                 Side::Left,
@@ -615,7 +631,7 @@ impl Piece for View {
             to.text("Markers", at(24., 590.), UNIT, SOFT, Side::Left);
             to.text("Regions", at(24., 610.), UNIT, INK, Side::Left);
         } else {
-            to.text("A Insert WAV    Q Select    X Split    D Copy    U Mute clip    V Reverse    M Mute row    F2 Target    F3 Comp    Shift+R Punch",at(24.,599.),UNIT,SOFT,Side::Left);
+            to.text("A Insert WAV    Q Select    X Split    D Copy    U Mute clip    V Reverse    M Mute    Ctrl+J Solo    Ctrl+R Arm    Shift+R Punch",at(24.,599.),UNIT,SOFT,Side::Left);
         }
         to.line(at(0., 618.), at(W as f32, 618.), 1., HINT);
         to.text(
@@ -1118,10 +1134,65 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 continue;
             }
             let action = (|| -> Result<()> {
+                if completed.is_none()
+                    && mic.is_none()
+                    && take.is_none()
+                    && v.panel.view == 0
+                    && v.lanes.is_none()
+                    && let Some(control) = v.control(&e)
+                {
+                    use monitor::Control;
+                    let i = match control {
+                        Control::Arm(i) => {
+                            if v.monitor.arm == Some(i) {
+                                v.monitor.arm = None;
+                                v.notice = "Mic to new tracks".into();
+                            } else {
+                                let count = m.nodes[i].take_capacity(path)?;
+                                v.monitor.arm = Some(i);
+                                v.notice = format!("Arm {} / {count} takes / R record", i + 1);
+                            }
+                            i
+                        }
+                        Control::Solo(i) => {
+                            let solo = (v.monitor.solo != Some(i)).then_some(i);
+                            let mixer = monitor::build(&mut player, path, &m, plugins, solo)?;
+                            let taps = mixer.taps.clone();
+                            player.replace(ReadAhead::new(Source::Tracks(mixer))?, v.len, pos)?;
+                            v.taps = taps;
+                            v.monitor.solo = solo;
+                            v.notice = if solo.is_some() {
+                                format!("Solo {} / Ctrl+J off", i + 1)
+                            } else {
+                                "Master".into()
+                            };
+                            i
+                        }
+                    };
+                    v.timeline.selected = Some((i, 0));
+                    v.selection.clear();
+                    v.insert_here = None;
+                    return Ok(());
+                }
                 let mut candidate = m.clone();
                 let mut selected = v.timeline.selected;
                 let mut history = 0;
                 let key = match &e {
+                    Event::MouseButtonDown {
+                        mouse_btn: MouseButton::Left,
+                        x,
+                        y,
+                        ..
+                    } if v.panel.view == 0
+                        && v.lanes.is_none()
+                        && completed.is_none()
+                        && *y >= TOP as i32 =>
+                    {
+                        v.level_button(*x, *y).map(|(i, key)| {
+                            selected = Some((i, 0));
+                            key
+                        })
+                    }
                     Event::KeyDown {
                         keycode,
                         repeat: false,
@@ -1266,14 +1337,16 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     }
                     _ if mic.is_some() => {
                         v.recording = false;
-                        let (i, lost, meter) =
+                        let (i, lost, meter, applied) =
                             mic.take()
                                 .unwrap()
-                                .finish(&mut player, v.len, &mut candidate)?;
+                                .finish(&mut player, v.len, &mut candidate, path)?;
                         selected = Some((i, 0));
                         focus = 0;
                         interrupted = lost;
-                        mic_result = Some(if meter.full_scale > 0 {
+                        mic_result = Some(if !applied {
+                            "Take in lanes / O to comp".to_owned()
+                        } else if meter.full_scale > 0 {
                             format!("CLIP / {} frames / S save", meter.full_scale)
                         } else if meter.peak < 0.0001 {
                             "Quiet take / Check microphone".to_owned()
@@ -1343,11 +1416,15 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         };
                         return Ok(());
                     }
+                    Some(Keycode::R | Keycode::J) if ctrl && take.is_none() => {
+                        bail!("Select a row in Tracks first");
+                    }
                     Some(Keycode::R) if take.is_none() => {
                         mic = Some(microphone::Mic::begin(
                             &sdl,
                             path,
-                            m.nodes.len(),
+                            &m,
+                            v.monitor.arm,
                             &mut player,
                             shift.then_some(v.marks),
                         )?);
@@ -2077,18 +2154,13 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 }
                 // Plugin creation may take longer than the SDL queue. Keep
                 // feeding the active graph until the replacement is ready.
-                let mixer = if player.playing {
-                    thread::scope(|scope| -> Result<Mixer> {
-                        let build = scope.spawn(|| Mixer::open(path, &candidate, false, plugins));
-                        while !build.is_finished() {
-                            player.pump()?;
-                            thread::sleep(Duration::from_millis(2));
-                        }
-                        build.join().ok().context("FX loader stopped")?
-                    })?
-                } else {
-                    Mixer::open(path, &candidate, false, plugins)?
-                };
+                let mixer = monitor::build(
+                    &mut player,
+                    path,
+                    &candidate,
+                    plugins,
+                    v.targets(&candidate).solo,
+                )?;
                 let mut next = View::load(&candidate, path, &mixer, Some(&v), plugins)?;
                 next.lanes = lane_view.and_then(|(i, j)| {
                     candidate
@@ -2110,9 +2182,9 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 next.top = v.top.min(candidate.nodes.len().saturating_sub(VISIBLE));
                 if candidate.nodes.len() > m.nodes.len() {
                     next.top = candidate.nodes.len().saturating_sub(VISIBLE);
-                    if recorded && let Some((i, _)) = selected {
-                        next.top = next.top.min(i);
-                    }
+                }
+                if recorded && let Some((i, _)) = next.timeline.selected {
+                    next.top = next.top.clamp((i + 1).saturating_sub(VISIBLE), i);
                 }
                 next.bar = v.bar;
                 next.bar.grid = candidate.grid;

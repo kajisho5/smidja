@@ -298,6 +298,16 @@ impl Drop for Mixer {
 }
 impl Mixer {
     pub fn open(path: &Path, m: &Mix, check: bool, plugins: &[&str]) -> Result<Self> {
+        Self::monitored(path, m, check, plugins, None)
+    }
+    pub(crate) fn monitored(
+        path: &Path,
+        m: &Mix,
+        check: bool,
+        plugins: &[&str],
+        solo: Option<usize>,
+    ) -> Result<Self> {
+        ensure!(solo.is_none_or(|i| i < m.nodes.len()), "Invalid solo track");
         ensure!(m.on_disk(), "expected a disk session");
         let (tx, rx) = mpsc::sync_channel::<Request>(1);
         let (init, ready) = mpsc::channel();
@@ -343,6 +353,9 @@ impl Mixer {
                             graph
                                 .run(at + j * host::BLOCK, chunk)
                                 .map_err(anyhow::Error::msg)?;
+                            if let Some(row) = solo {
+                                graph.listen(row + 1, chunk);
+                            }
                         }
                         Ok(data)
                     })();

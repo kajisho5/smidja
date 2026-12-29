@@ -111,7 +111,7 @@ fn numbered_jump_targets_only_the_requested_row() -> Result<()> {
         window_id: 1,
         keycode: Some(key),
         scancode: None,
-        keymod: if key == Keycode::G {
+        keymod: if matches!(key, Keycode::G | Keycode::R | Keycode::J) {
             Mod::LCTRLMOD
         } else {
             Mod::NOMOD
@@ -127,6 +127,16 @@ fn numbered_jump_targets_only_the_requested_row() -> Result<()> {
         assert!(jump.handle(&event(Keycode::Return), &mut view));
         assert!((view.top..view.top + VISIBLE).contains(&row));
         assert_eq!(view.timeline.selected, Some((row, 0)));
+        assert!(
+            matches!(view.control(&event(Keycode::J)), Some(monitor::Control::Solo(i)) if i==row)
+        );
+        assert!(
+            matches!(view.control(&event(Keycode::R)), Some(monitor::Control::Arm(i)) if i==row)
+        );
+        let y = (TOP + (row - view.top) * ROW + 50) as i32;
+        assert_eq!(view.level_button(27, y), Some((row, Keycode::Down)));
+        assert_eq!(view.level_button(86, y), Some((row, Keycode::Up)));
+        assert_eq!(view.level_button(112, y), None);
         let mute = event(Keycode::M);
         assert!(!jump.handle(&mute, &mut view));
         let Response::Apply(Edit::Command(i, args)) =

@@ -41,6 +41,13 @@ mod hex {
     }
 }
 impl Asset {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn recorded(sha256: &str, frames: usize) -> Result<Self> {
+        Ok(Self {
+            sha256: hex::decode(sha256).map_err(anyhow::Error::msg)?,
+            frames,
+        })
+    }
     pub fn key(self) -> String {
         hex::encode(&self.sha256)
     }

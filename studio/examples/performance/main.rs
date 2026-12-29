@@ -334,6 +334,67 @@ fn close(mut editor: Editor) -> Result<()> {
     Ok(())
 }
 
+fn saved_copy(editor: Editor) -> Result<serde_json::Value> {
+    let copy = Path::new("mix-001.json");
+    let start = Instant::now();
+    while !copy.is_file() {
+        ensure!(
+            start.elapsed().as_secs() < 20,
+            "edited session was not saved"
+        );
+        sleep(Duration::from_millis(50));
+    }
+    close(editor)?;
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(copy)?)?;
+    Ok(doc)
+}
+
+// Only exercise the virtual input. Manual runs must never open a real mic.
+fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
+    ensure!(
+        env::var("SDL_AUDIODRIVER").as_deref() == Ok("dummy"),
+        "recording smoke test requires SDL dummy"
+    );
+    let original = fs::read(PROJECT)?;
+    let before: serde_json::Value = serde_json::from_slice(&original)?;
+    let (editor, _) = open(exe, case)?;
+    tool(
+        "xdotool",
+        &[
+            "key", "--delay", "100", "ctrl+g", "4", "Return", "ctrl+r", "ctrl+End", "r",
+        ],
+    )?;
+    sleep(Duration::from_millis(1400));
+    tool("xdotool", &["key", "--delay", "150", "r", "z", "y", "s"])?;
+    let doc = saved_copy(editor)?;
+    let rows = doc["nodes"].as_array().context("missing recorded tracks")?;
+    ensure!(
+        rows.len() == case.tracks
+            && rows
+                .iter()
+                .enumerate()
+                .all(|(i, row)| i == 3 || row == &before["nodes"][i]),
+        "armed recording changed other tracks"
+    );
+    let lanes = rows[3]["arrangement"]["lanes"]
+        .as_array()
+        .context("no recorded lanes")?;
+    ensure!(
+        lanes.len() == 2
+            && lanes[1]["clips"][0]["frames"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+            && rows[3]["arrangement"]["clips"][0] == lanes[1]["clips"][0],
+        "missing recorded comp or backup"
+    );
+    ensure!(
+        fs::read(PROJECT)? == original,
+        "recording changed original session"
+    );
+    println!("Verified virtual recording on armed track 4, undo, redo and save");
+    Ok(())
+}
+
 // This is outside the timing windows. Only the candidate has track navigation.
 fn check_last_track(exe: &Path, case: &Scenario) -> Result<()> {
     let (editor, _) = open(exe, case)?;
@@ -365,17 +426,7 @@ fn check_last_track(exe: &Path, case: &Scenario) -> Result<()> {
             "s",
         ],
     )?;
-    let copy = Path::new("mix-001.json");
-    let start = Instant::now();
-    while !copy.is_file() {
-        ensure!(
-            start.elapsed().as_secs() < 20,
-            "last-track edit was not saved"
-        );
-        sleep(Duration::from_millis(50));
-    }
-    close(editor)?;
-    let doc: serde_json::Value = serde_json::from_slice(&fs::read(copy)?)?;
+    let doc = saved_copy(editor)?;
     let rows = doc["nodes"].as_array().context("missing tracks")?;
     ensure!(
         rows.len() == case.tracks
@@ -415,6 +466,12 @@ fn main() -> Result<()> {
     let sum = project(&binaries[0], &case)?;
     if let Some(seconds) = case.soak {
         return soak::run(&binaries[1], hz, &case, &sum, seconds, &dest);
+    }
+    if case.tracks == 8
+        && case.plugins.is_empty()
+        && env::var("SDL_AUDIODRIVER").as_deref() == Ok("dummy")
+    {
+        check_armed_recording(&binaries[1], &case)?;
     }
     if case.tracks > 64 {
         check_last_track(&binaries[1], &case)?;

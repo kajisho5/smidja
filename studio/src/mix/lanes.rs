@@ -23,6 +23,7 @@ pub struct Follow {
     source: Vec<Clip>,
     rendered: String,
 }
+const MAX_LANES: usize = 64;
 impl Arrangement {
     pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
         self.clips
@@ -47,7 +48,9 @@ impl Node {
         }
         let base = self.asset()?;
         ensure!(
-            a.frozen.is_none() && a.lanes.len() <= 64 && (a.lanes.is_empty() || a.follow.is_none()),
+            a.frozen.is_none()
+                && a.lanes.len() <= MAX_LANES
+                && (a.lanes.is_empty() || a.follow.is_none()),
             "invalid lanes or frozen source"
         );
         let check = |clips: &[Clip]| -> Result<()> {
@@ -273,5 +276,76 @@ impl Mix {
             a.follow = Some(f);
         }
         self.check(path)
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl Node {
+    // Reserve a lane for the current comp unless it is already backed up.
+    // Repeated punches can change the comp without changing the source lanes.
+    fn backup_comp(&self, path: &Path) -> Result<Option<Lane>> {
+        self.asset()?;
+        let a = &self.arrangement;
+        ensure!(
+            a.follow.is_none() && a.frozen.is_none(),
+            "Turn off follow or thaw before arming"
+        );
+        let clips = self.clips(path)?;
+        if clips.is_empty() || a.lanes.iter().any(|l| l.clips == clips) {
+            return Ok(None);
+        }
+        Ok(Some(Lane {
+            name: format!("Before {}", a.lanes.len() + 1),
+            clips,
+        }))
+    }
+
+    pub(crate) fn take_capacity(&self, path: &Path) -> Result<usize> {
+        let reserve = usize::from(self.backup_comp(path)?.is_some());
+        let left = MAX_LANES.saturating_sub(self.arrangement.lanes.len() + reserve);
+        ensure!(left > 0, "No free take lanes");
+        Ok(left)
+    }
+
+    // All passes share one immutable asset. If a punch would cut a fade,
+    // preserve the old comp and expose the new take for manual selection.
+    pub(crate) fn record_lanes(
+        &mut self,
+        path: &Path,
+        start: usize,
+        span: usize,
+        asset: super::items::Asset,
+    ) -> Result<bool> {
+        ensure!(
+            asset.frames > 0
+                && span > 0
+                && asset.frames.div_ceil(span) <= self.take_capacity(path)?,
+            "Invalid take length"
+        );
+        if let Some(backup) = self.backup_comp(path)? {
+            self.arrangement.lanes.push(backup);
+        }
+        let chosen = (asset.frames / span).saturating_sub(1);
+        let first = self.arrangement.lanes.len();
+        for offset in (0..asset.frames).step_by(span) {
+            let clip = Clip {
+                start,
+                offset,
+                frames: (asset.frames - offset).min(span),
+                asset: Some(asset),
+                ..Default::default()
+            };
+            self.arrangement.lanes.push(Lane {
+                name: format!("Mic {}", self.arrangement.lanes.len() + 1),
+                clips: vec![clip],
+            });
+        }
+        let part = self.arrangement.lanes[first + chosen].clips.clone();
+        let before = self.arrangement.clips.clone();
+        if self.splice_run(path, part, "replace").is_err() {
+            self.arrangement.clips = before;
+            return Ok(false);
+        }
+        Ok(true)
     }
 }

@@ -159,6 +159,7 @@ pub(super) struct Mic {
     start: usize,
     span: usize,
     punch: bool,
+    armed: Option<usize>,
     active: bool,
     refills: usize,
     progress: (usize, Instant),
@@ -170,7 +171,8 @@ impl Mic {
     pub fn begin(
         sdl: &sdl2::Sdl,
         path: &Path,
-        tracks: usize,
+        mix: &Mix,
+        armed: Option<usize>,
         p: &mut Stream,
         punch: Option<Cycle>,
     ) -> Result<Self> {
@@ -188,13 +190,18 @@ impl Mic {
         } else {
             start
         };
-        ensure!(
-            tracks < crate::mix::MAX_NODES && start < LIMIT,
-            "No space for recording"
-        );
+        let capacity = match armed {
+            Some(i) => mix
+                .nodes
+                .get(i)
+                .context("Missing armed track")?
+                .take_capacity(path)?,
+            None => crate::mix::MAX_NODES - mix.nodes.len(),
+        };
+        ensure!(capacity > 0 && start < LIMIT, "No space for recording");
         let span = range.map_or(LIMIT - start, Cycle::length);
         let limit = if p.cycle.is_some() {
-            LIMIT.min(span.saturating_mul(crate::mix::MAX_NODES - tracks))
+            LIMIT.min(span.saturating_mul(capacity))
         } else {
             span
         };
@@ -239,6 +246,7 @@ impl Mic {
             start,
             span,
             punch: punch.is_some(),
+            armed,
             active: false,
             refills: p.refills,
             progress: (0, Instant::now()),
@@ -295,7 +303,8 @@ impl Mic {
         p: &mut Stream,
         len: usize,
         m: &mut Mix,
-    ) -> Result<(usize, bool, Meter)> {
+        path: &Path,
+    ) -> Result<(usize, bool, Meter, bool)> {
         if let Some(feed) = p.phones.take()
             && feed.failed.load(std::sync::atomic::Ordering::Relaxed)
         {
@@ -325,10 +334,20 @@ impl Mic {
         }
         let meter = self.device.close_and_get_callback().meter;
         let (hash, frames) = self.writer.join().ok().context("Mic writer stopped")??;
+        let (row, applied) = match self.armed {
+            Some(i) => {
+                let asset = crate::mix::items::Asset::recorded(&hash, frames)?;
+                let applied = m.nodes[i].record_lanes(path, self.start, self.span, asset)?;
+                m.check(path)?;
+                (i, applied)
+            }
+            None => (place(m, self.start, self.span, hash, frames)?, true),
+        };
         Ok((
-            place(m, self.start, self.span, hash, frames)?,
+            row,
             self.lost || (self.punch && frames != self.span),
             meter,
+            applied,
         ))
     }
 }
