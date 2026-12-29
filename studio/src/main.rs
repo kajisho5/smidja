@@ -26,6 +26,7 @@ use project::Project;
 use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
+  smidja record-retry PIPEWIRE_TARGET NEW_DIR FRAMES ATTEMPTS
   smidja record-long PIPEWIRE_TARGET NEW_DIR SECONDS
   smidja long-check DIR [PULSE_INTERVAL_FRAMES THRESHOLD [stereo]]
   smidja long-extract DIR OUT.wav START_FRAME END_FRAME
@@ -43,6 +44,9 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
+  smidja mix-preview MIX.json NODE START END NEW_DIR STEPS.json [TRUSTED.clap ...]
+  smidja mix-mcp MIX.json NODE START END NEW_DIR [TRUSTED.clap ...]
+  smidja mix-apply|mix-revert MIX.json mix.patch.json COPY.json
   smidja mix-proof MIX.json NEW.json REFERENCE.json|- [TRUSTED.clap ...]
   smidja rpp-print MIX.json NEW_DIR [TRUSTED.clap ...]
   smidja rpp-export MIX.json OUT.rpp
@@ -53,9 +57,14 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja video MIX.json OUT.mkv landscape|portrait CAPTIONS.srt|- [TRUSTED.clap ...]
   smidja to-disk MIX.json COPY.json
   smidja practice MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR MEMO
+  smidja score-scan PAGE.png|SCORE.pdf PAGE_NUMBER NEW_DIR
+  smidja score-import DRAFT.json APPROVED.json NEW.json
   smidja score-recipe MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR RECIPE.json
   smidja score-preview MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR OP ARG ...
-  smidja score-mcp MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR [--audio]
+  smidja score-mcp MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR [--audio] [--drafts]
+  smidja score-extension MIX.json NODE FIRST LAST NEW_DIR DRAFT.json|INSTALLED_DIR ID
+  smidja extension-enable TRIAL_DIR INSTALLED_DIR ID selection.velocity
+  smidja extension-remove INSTALLED_DIR ID
   smidja score-apply|score-revert MIX.json PATCH.json COPY.json
   smidja session-disk NEW.json WAV_OR_TAKE_DIR_OR_MIDI_OR_SCORE ...
   smidja session NEW.json INPUT.wav|INPUT.mid|INPUT.musicxml|INPUT.mxl [MORE ...]
@@ -106,6 +115,7 @@ fn main() -> Result<()> {
         [] | ["studio"] => desktop::capture::launch(None, &[])?,
         #[cfg(not(feature = "desktop"))]
         [] => println!("{HELP}"),
+        ["--velocity-worker"] => study::extension::worker()?,
         ["--help"] | ["help"] => println!("{HELP}"),
         #[cfg(feature = "desktop")]
         ["screen-video", folder, out] => {
@@ -119,6 +129,9 @@ fn main() -> Result<()> {
         }
         ["align-recording", dir, profile, out] => {
             record::alignment::align(Path::new(dir), Path::new(profile), Path::new(out))?
+        }
+        ["record-retry", target, dir, frames, attempts] => {
+            record::retry::run(target, Path::new(dir), frames.parse()?, attempts.parse()?)?
         }
         ["record-long", target, dir, seconds] => {
             record::long::record(target, Path::new(dir), seconds.parse()?)?
@@ -306,6 +319,14 @@ fn main() -> Result<()> {
         ["midi-export", src, dest] => {
             mix::Mix::read(Path::new(src))?.write_midi(Path::new(dest))?
         }
+        ["extension-enable" | "extension-remove", ..] => study::extension::manage(&args)?,
+        ["mix-preview" | "mix-mcp" | "mix-apply" | "mix-revert", ..] => study::mixer::run(&args)?,
+        ["score-scan", file, page, out] => {
+            study::scan::scan(Path::new(file), page.parse()?, Path::new(out))?
+        }
+        ["score-import", draft, approved, out] => {
+            study::scan::import(Path::new(draft), Path::new(approved), Path::new(out))?
+        }
         ["mix-proof", src, out, reference, plugins @ ..] => proof::run(
             Path::new(src),
             Path::new(out),
@@ -338,7 +359,7 @@ fn main() -> Result<()> {
             m.save_copy(Path::new(src), Path::new(dest), &copy)?;
         }
         [
-            op @ ("practice" | "score-preview" | "score-mcp" | "score-recipe"),
+            op @ ("practice" | "score-extension" | "score-preview" | "score-mcp" | "score-recipe"),
             src,
             id,
             first,

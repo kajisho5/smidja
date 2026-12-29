@@ -2460,3 +2460,199 @@ fn proof_distinguishes_routing_state_from_changed_audio_and_print_roundtrip() {
     l.run(&["mix", "mix-b.json", "source.wav"], true);
     l.run(&["compare", "new.wav", "source.wav"], true);
 }
+
+#[test]
+fn reaper_resave_accepts_empty_envelopes_but_not_points_or_item_changes() {
+    let l = Lab::new();
+    l.run(&["session-disk", "test.json", "a.wav", "b.wav"], true);
+    l.run(&["rpp-export", "test.json", "stems.rpp"], true);
+    let s = fs::read_to_string(l.file("stems.rpp"))
+        .unwrap()
+        .replace(
+            "TEMPO 120 4 4",
+            "TEMPO 120 4 4 0\n  <TEMPOENVEX\n    ACT 1 -1\n  >\n  MASTER_VOLUME 1 0 -1 -1 1",
+        )
+        .replace("NAME \"a\"", "NAME a")
+        .replace(
+            "FADEOUT 1 0 0 1 0 0 0",
+            "FADEOUT 1 0 0 1 0 0 0 1 0 0 1 0 0\n      MUTE 0 0\n      PLAYRATE 1 1 0 -1 0 0.0025",
+        );
+    fs::write(l.file("new.rpp"), &s).unwrap();
+    l.run(&["rpp-import", "new.rpp", "ok.json"], true);
+    for bad in [
+        s.replace("ACT 1 -1", "ACT 1 -1\n PT 1 99"),
+        s.replace("MASTER_VOLUME 1", "MASTER_VOLUME 0.4"),
+        s.replace("MUTE 0 0", "MUTE 1 0"),
+        s.replace("PLAYRATE 1 1", "PLAYRATE 2 1"),
+    ] {
+        fs::write(l.file("new.rpp"), bad).unwrap();
+        l.run(&["rpp-import", "new.rpp", "bad.json"], false);
+        assert!(!l.file("bad.json").exists());
+    }
+}
+#[test]
+fn disk_proposals_keep_routes_and_audible_level_differences() {
+    let l = Lab::new();
+    l.run(&["session-disk", "song.json", "b.wav"], true);
+    let original = fs::read(l.file("song.json")).unwrap();
+    let write = |s| fs::write(l.file("steps.json"), s).unwrap();
+    let preview = [
+        "mix-preview",
+        "song.json",
+        "b",
+        "0",
+        "1025",
+        "listen",
+        "steps.json",
+    ];
+    for steps in [
+        r#"[{"op":"level","value":0.5},{"op":"send","slot":1,"value":1}]"#,
+        r#"[{"op":"mute","value":true,"path":"/tmp"}]"#,
+        r#"[{"op":"pan","value":2}]"#,
+    ] {
+        write(steps);
+        l.run(&preview, false);
+        assert!(!l.file("listen").exists());
+    }
+    write(r#"[{"op":"level","value":0.7},{"op":"level","value":0.5}]"#);
+    l.run(&preview, true);
+    assert_ne!(
+        fs::read(l.file("listen/before.wav")).unwrap(),
+        fs::read(l.file("listen/after.wav")).unwrap()
+    );
+    let f = "listen/mix.patch.json";
+    l.run(&["mix-apply", "song.json", f, "new.json"], true);
+    l.run(&["mix-apply", "new.json", f, "stale.json"], false);
+    l.run(&["mix-revert", "new.json", f, "back.json"], true);
+    assert_eq!(fs::read(l.file("back.json")).unwrap(), original);
+    let mut patch: Value = serde_json::from_slice(&fs::read(l.file(f)).unwrap()).unwrap();
+    patch["undo"][0]["value"] = 0.into();
+    fs::write(l.file(f), patch.to_string()).unwrap();
+    l.run(&["mix-apply", "song.json", f, "wrong.json"], false);
+}
+#[test]
+fn scan_requires_review_and_preserves_corrected_note() {
+    let l = Lab::new();
+    let png = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/scan.png");
+    l.run(&["score-scan", png, "1", "page"], true);
+    let draft = "page/draft.json";
+    let mut doc: Value = serde_json::from_slice(&fs::read(l.file(draft)).unwrap()).unwrap();
+    let args = ["score-import", draft, "ok.json", "score.json"];
+    let save = |doc: &Value| fs::write(l.file("ok.json"), doc.to_string()).unwrap();
+    assert_eq!(doc["bars"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["bars"][0]["notes"][0]["key"], 67);
+    doc["bars"][0]["checked"] = true.into();
+    save(&doc);
+    l.run(&args, false);
+    doc["bars"][1]["checked"] = true.into();
+    doc["bars"][0]["notes"][0]["key"] = 68.into();
+    let mut other = doc.clone();
+    other["page_sha256"] = "other".into();
+    save(&other);
+    l.run(&args, false);
+    save(&doc);
+    l.run(&args, true);
+    let song: Value = serde_json::from_slice(&fs::read(l.file("score.json")).unwrap()).unwrap();
+    assert_eq!(song["nodes"][0]["source"]["midi"]["notes"][0]["key"], 68);
+    assert_eq!(song["nodes"][0]["source"]["midi"]["notes"][1]["at"], 3840);
+}
+#[test]
+fn trial_is_pinned_to_reviewed_permissions_and_uninstalls_without_editing() {
+    let l = Lab::new();
+    l.run(
+        &[
+            "session",
+            "song.json",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/examples/tempo.musicxml"),
+        ],
+        true,
+    );
+    let original = fs::read(l.file("song.json")).unwrap();
+    let trial = l.json(
+        &[
+            "score-extension",
+            "song.json",
+            "Keys",
+            "2",
+            "2",
+            "trial",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/examples/accent.json"),
+        ],
+        true,
+    );
+    let id = trial["sha256"].as_str().unwrap();
+    l.run(
+        &["extension-enable", "trial", "active", id, "network"],
+        false,
+    );
+    l.run(
+        &[
+            "extension-enable",
+            "trial",
+            "active",
+            id,
+            "selection.velocity",
+        ],
+        true,
+    );
+    let args = [
+        "score-extension",
+        "song.json",
+        "Keys",
+        "2",
+        "2",
+        "test",
+        "active",
+        id,
+    ];
+    l.run(&args, true);
+    assert_eq!(
+        fs::read(l.file("test/patch.json")).unwrap(),
+        fs::read(l.file("trial/patch.json")).unwrap()
+    );
+    l.run(&["extension-remove", "active", id], true);
+    assert!(!l.file(&format!("active/{id}.json")).exists());
+    fs::write(l.file("trial/extension.json"), "{}").unwrap();
+    l.run(
+        &[
+            "extension-enable",
+            "trial",
+            "active",
+            id,
+            "selection.velocity",
+        ],
+        false,
+    );
+    assert_eq!(original, fs::read(l.file("song.json")).unwrap());
+}
+
+#[test]
+fn mix_send_edit_cannot_add_a_route_or_change_the_main_output() {
+    let l = Lab::new();
+    l.run(&["session-disk", "song.json", "b.wav"], true);
+    let mut doc: Value = serde_json::from_slice(&fs::read(l.file("song.json")).unwrap()).unwrap();
+    doc["nodes"][0]["sends"] = serde_json::json!([{"to":"Room","level":0.25}]);
+    doc["nodes"].as_array_mut().unwrap().push(serde_json::json!({"id":"Room","source":"bus","level":1.0,"output":"master","sends":[],"sidechain":null}));
+    fs::write(l.file("bus.json"), doc.to_string()).unwrap();
+    let args = [
+        "mix-preview",
+        "bus.json",
+        "b",
+        "0",
+        "1025",
+        "test",
+        "ops.json",
+    ];
+    for (slot, ok) in [(2, false), (1, true)] {
+        let steps = serde_json::json!([{"op":"send","slot":slot,"value":0.5}]);
+        fs::write(l.file("ops.json"), steps.to_string()).unwrap();
+        l.run(&args, ok);
+    }
+    l.run(
+        &["mix-apply", "bus.json", "test/mix.patch.json", "sent.json"],
+        true,
+    );
+    let after: Value = serde_json::from_slice(&fs::read(l.file("sent.json")).unwrap()).unwrap();
+    doc["nodes"][0]["sends"][0]["level"] = 0.5.into();
+    assert_eq!(doc, after);
+}

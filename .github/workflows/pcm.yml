@@ -35,3 +35,5 @@ jobs:
           target/release/smidja session-disk "$RUNNER_TEMP/song.json" examples/tempo.musicxml
           target/release/smidja mix-proof "$RUNNER_TEMP/song.json" "$RUNNER_TEMP/check.json" examples/tempo.proof.json
           cat "$RUNNER_TEMP/check.json"
+          target/release/smidja score-scan examples/scan.png 1 "$RUNNER_TEMP/scan"
+          cargo test --locked --release --test session scan_requires_review_and_preserves_corrected_note

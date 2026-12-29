@@ -1,0 +1,7 @@
+{
+  "name": "soften-low-notes",
+  "permission": "selection.velocity",
+  "rules": [
+    { "keys": [0, 62], "every_ticks": 960, "offset": 0, "percent": 75, "add": 0 }
+  ]
+}

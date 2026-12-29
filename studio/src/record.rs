@@ -1,6 +1,7 @@
 //! Bounded capture via the PipeWire CLI. Never monitor the input automatically.
 pub mod alignment;
 pub mod long;
+pub mod retry;
 use crate::{
     audio::{Frame, MAX_FRAMES},
     host::{BLOCK, RATE},
@@ -159,6 +160,9 @@ fn input_device(target: &str, frames: usize, latency: usize) -> Result<std::proc
 }
 
 pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
+    attempt(target, out, frames, &mut false)
+}
+fn attempt(target: &str, out: &Path, frames: usize, retry: &mut bool) -> Result<()> {
     ensure!(
         (1..=MAX_FRAMES).contains(&frames),
         "recording must be between one frame and fifteen minutes"
@@ -179,7 +183,11 @@ pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
     let reason = result
         .map(str::to_owned)
         .unwrap_or_else(|e| format!("read error: {e}"));
-    capture.finish(out, reason)
+    let lost = matches!(reason.as_str(), "timeout" | "disconnected");
+    let empty = capture.audio.is_empty();
+    let result = capture.finish(out, reason);
+    *retry = lost && (empty || out.join("receipt.json").is_file());
+    result
 }
 
 #[cfg(test)]

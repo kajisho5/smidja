@@ -1004,7 +1004,20 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             if player.playing {
                                 player.toggle()?;
                             }
-                            if crate::study::is_patch(filename) {
+                            if Path::new(filename)
+                                .file_name()
+                                .is_some_and(|s| s == "mix.patch.json")
+                            {
+                                let (next, i) = crate::study::mixer::candidate(
+                                    &m,
+                                    path,
+                                    Path::new(filename),
+                                    false,
+                                )?;
+                                candidate = next;
+                                focus = 0;
+                                selected = Some((i, 0));
+                            } else if crate::study::is_patch(filename) {
                                 let (updated, i) =
                                     crate::study::candidate(&m, Path::new(filename), false)?;
                                 candidate = updated;

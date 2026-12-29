@@ -15,7 +15,10 @@ use std::{
     io::{BufWriter, Write},
     path::Path,
 };
+pub mod extension;
 mod mcp;
+pub mod mixer;
+pub mod scan;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -365,13 +368,26 @@ pub fn run(
             println!("{}", section.recipe(out, &ops)?.info);
             Ok(())
         }
-        ("score-mcp", []) => mcp::serve(&section, out, false),
-        ("score-mcp", ["--audio"]) => mcp::serve(&section, out, true),
+        ("score-extension", _) => extension::run(&section, out, args),
+        ("score-mcp", [] | ["--audio"] | ["--drafts"] | ["--audio", "--drafts"]) => mcp::serve(
+            &section,
+            out,
+            args.contains(&"--audio"),
+            args.contains(&"--drafts"),
+        ),
         _ => bail!("invalid score command"),
     }
 }
 
 fn matched(out: &Path, a: &mut [audio::Frame], b: &mut [audio::Frame]) -> Result<Value> {
+    audition(out, a, b, true)
+}
+fn audition(
+    out: &Path,
+    a: &mut [audio::Frame],
+    b: &mut [audio::Frame],
+    match_level: bool,
+) -> Result<Value> {
     let rms = |p: &[audio::Frame]| {
         (p.as_flattened()
             .iter()
@@ -382,7 +398,7 @@ fn matched(out: &Path, a: &mut [audio::Frame], b: &mut [audio::Frame]) -> Result
     };
     let (left, right) = (rms(a), rms(b));
     let mut gains = [1., 1.];
-    if left > 0. && right > 0. {
+    if match_level && left > 0. && right > 0. {
         let target = left.min(right);
         gains = [target / left, target / right];
     }
@@ -398,7 +414,7 @@ fn matched(out: &Path, a: &mut [audio::Frame], b: &mut [audio::Frame]) -> Result
             *x *= *gain as f32;
         }
     }
-    let info = json!({"before_rms":left,"after_rms":right,"preview_gains":gains,"matched":left>0. && right>0.,"frames":a.len(),"method":"RMS"});
+    let info = json!({"before_rms":left,"after_rms":right,"preview_gains":gains,"matched":match_level && left>0. && right>0.,"frames":a.len(),"method":if match_level {"RMS"} else {"common peak"}});
     fs::create_dir(out)?;
     wav(out, "before.wav", a)?;
     wav(out, "after.wav", b)?;

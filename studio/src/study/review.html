@@ -1,0 +1,97 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>SMIDJA · 譜面の確認 / Score review</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:860px;background:#101619;color:#eff4f7;font:17px/1.55 system-ui,sans-serif;padding:18px clamp(14px,4vw,32px) 64px;color-scheme:dark}
+header,nav,.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}header{border-bottom:1px solid #3b474d;padding-bottom:16px;justify-content:space-between;letter-spacing:.14em}
+h1{font-size:clamp(26px,5vw,36px);margin:24px 0 4px}h2{font-size:20px}p{color:#c1cdd1;margin:6px 0 16px}
+img{background:white;display:block;width:100%;border-radius:6px;margin:14px 0}button,select{font:inherit;font-weight:550;min-height:46px;min-width:46px;padding:7px 12px;border:1px solid #526369;border-radius:6px;color:inherit;background:#202c31}
+button:enabled{cursor:pointer}button:enabled:hover{border-color:#9be3cb}button:disabled{opacity:.45}button:focus-visible,select:focus-visible{outline:4px solid #ffcb73;outline-offset:2px}
+#confirm,#save{background:#a1e5cd;color:#0c2c24;font-weight:700}#flag{color:#ffcb73;font-size:16px}#flag.done{color:#a1e5cd}
+section{border-top:1px solid #3b474d;margin-top:18px;padding:14px 0}.row{margin:8px 0}.row span{flex:1;min-width:90px}.row output{min-width:52px;text-align:center;font-variant-numeric:tabular-nums;color:#a1e5cd;font-weight:700}
+#live{min-height:1.6em;color:#a1e5cd}small{color:#b1c0c7}#note{max-width:100%}footer{margin-top:20px}
+</style>
+<header><b>SMIDJA</b><button id="lang" lang="en">English</button></header>
+<main><h1 id="heading"></h1><p id="help"></p>
+<img src="data:image/png;base64,@PNG@" alt="原譜" id="image">
+<nav><button id="prev"></button><strong id="bar"></strong><button id="next"></button></nav>
+<p id="flag"></p>
+<nav><select id="note"></select><button id="add"></button><button id="del"></button></nav>
+<section id="controls"></section>
+<nav><button id="confirm"></button><button id="undo"></button><button id="save"></button></nav>
+<p role="status" id="live" aria-atomic="true"></p>
+<footer><small id="keys"></small></footer></main>
+<script>
+'use strict';
+const data=@DATA@;
+const $=id=>document.getElementById(id);
+let en=false,bar=0,note=0;
+const t=(ja,english)=>en?english:ja, historyStack=[];
+const current=()=>data.bars[bar],notes=()=>current().notes;
+const fields=[
+ ['key','音高','MIDI pitch',1,0,127],['at','開始','Start',240,0,3600],
+ ['len','長さ','Duration',240,240,3840],['velocity','強さ','Velocity',1,1,127],
+ ['bpm','テンポ','Tempo',1,20,400]];
+function remember(){
+ if(historyStack.length>=64)historyStack.shift();
+ historyStack.push({bar,note,bpm:data.bpm,value:structuredClone(current())});
+}
+function render(msg=''){
+ const focused=document.activeElement.id;
+ document.documentElement.lang=en?'en':'ja';
+ $('lang').textContent=t('English','日本語'); $('lang').lang=t('en','ja');
+ $('heading').textContent=t('譜面を確認','Review score');
+ $('help').textContent=t('ト音記号・4/4拍子の推定です。音の抜け、臨時記号、音の長さを原譜と比べてください。','Treble clef and 4/4 assumed. Compare missing notes, accidentals and durations with the page.');
+ $('image').alt=t('読み取った原譜','Original score page');
+ $('bar').textContent=t('小節 ','Bar ')+(bar+1)+' / '+data.bars.length;
+ $('flag').textContent=current().checked?t('確認済み','Reviewed'):t('要確認 · 1拍は960ティック','Review needed · 960 ticks per beat');
+ $('flag').className=current().checked?'done':'';
+ for(const [id,ja,english] of [['prev','前へ','Previous'],['next','次へ','Next'],['add','音を追加','Add note'],['del','削除','Delete'],['confirm','この小節を確認','Confirm bar'],['undo','元に戻す','Undo'],['save','確認結果を保存','Save review']])$(id).textContent=t(ja,english);
+ $('prev').disabled=!bar;$('next').disabled=bar===data.bars.length-1;
+ $('save').disabled=data.bars.some(b=>!b.checked)||!data.bars.some(b=>b.notes.length);
+ $('undo').disabled=!historyStack.length;$('del').disabled=!notes().length;$('add').disabled=notes().length>=64;
+ $('note').setAttribute('aria-label',t('音符を選択','Select note'));
+ $('note').replaceChildren(...notes().map((n,i)=>new Option(t('音符 ','Note ')+(i+1)+' · MIDI '+n.key,i)));
+ $('note').disabled=!notes().length;$('note').selectedIndex=note;
+ $('controls').replaceChildren();
+ for(const [field,ja,english,step,min,max] of fields){
+  const obj=field==='bpm'?data:notes()[note];if(!obj)continue;
+  const row=document.createElement('div');row.className='row';
+  const label=document.createElement('span');label.textContent=t(ja,english);row.append(label);
+  for(const sign of [-1,1]){
+   const b=document.createElement('button');b.textContent=sign===1?'+':'−';b.id=field+(sign>0?'Up':'Down');
+   b.setAttribute('aria-label',label.textContent+(sign>0?t('を上げる',' increase'):t('を下げる',' decrease')));
+   const value=obj[field]+step*sign;
+   b.disabled=value<min||value>max||(field==='len'&&value+obj.at>3840)||(field==='at'&&value+obj.len>3840);
+   b.onclick=()=>{remember();obj[field]=value;current().checked=false;render(label.textContent+' '+value)};
+   row.append(b);
+   if(sign<0){const o=document.createElement('output');o.textContent=obj[field];row.append(o)}
+  }
+  $('controls').append(row)
+ }
+ $('keys').textContent=t('Tabで移動、Enterで決定。スイッチにはF8で次へ、F9で決定を割り当てられます。保存したapproved.jsonを元のdraft.jsonと一緒に使います。','Tab to move, Enter to select. Map switches to F8 for next and F9 for select. Use approved.json with the original draft.json.');
+ $('live').textContent=msg;
+ if(focused&&$(focused)&&!$(focused).disabled)$(focused).focus({preventScroll:true});
+}
+$('lang').onclick=()=>{en=!en;render()};
+$('note').onchange=()=>{note=$('note').selectedIndex;render()};
+for(const [id,step] of [['prev',-1],['next',1]])$(id).onclick=()=>{bar+=step;note=0;render(t('小節 ','Bar ')+(bar+1));$('note').focus()};
+$('del').onclick=()=>{remember();notes().splice(note,1);note=Math.max(0,note-1);current().checked=false;render(t('削除しました','Deleted'))};
+$('add').onclick=()=>{remember();note=notes().length;notes().push({at:0,len:960,key:60,velocity:80,channel:0});current().checked=false;render();$('note').focus()};
+$('undo').onclick=()=>{const h=historyStack.pop();bar=h.bar;note=h.note;data.bpm=h.bpm;data.bars[bar]=h.value;render(t('元に戻しました','Undone'))};
+$('confirm').onclick=()=>{
+ if(notes().some((a,i)=>notes().some((b,j)=>j<i&&a.key===b.key&&a.at<b.at+b.len&&b.at<a.at+a.len))){
+  $('live').textContent=t('同じ高さの音が重なっています','Notes of the same pitch overlap');return}
+ remember();current().checked=true;render(t('確認済み','Reviewed'));
+};
+$('save').onclick=()=>{
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='approved.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+};
+document.addEventListener('keydown',e=>{
+ if(!['F8','F9'].includes(e.key)||e.repeat)return;
+ e.preventDefault();const items=[...document.querySelectorAll('button:enabled,select:enabled')],i=items.indexOf(document.activeElement);
+ if(e.key==='F8')items[(i+1)%items.length].focus();
+ else if(i>=0){if(items[i]===$('note')){note=(note+1)%notes().length;render(t('音符 ','Note ')+(note+1))}else items[i].click()}
+});
+render();
+</script></html>

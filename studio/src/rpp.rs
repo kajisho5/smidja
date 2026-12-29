@@ -109,6 +109,115 @@ struct Stem {
     mute: bool,
     clips: Vec<Clip>,
 }
+// A REAPER save adds UI, recording and export settings. Only skip known
+// non-playback fields, or exact neutral values. Never skip an FX or
+// automation block just because it appears in a re-saved project.
+fn metadata(depth: usize, key: &str, line: &str) -> bool {
+    match depth {
+        1 => {
+            matches!(
+                key,
+                "RIPPLE"
+                    | "GROUPOVERRIDE"
+                    | "AUTOXFADE"
+                    | "ENVATTACH"
+                    | "POOLEDENVATTACH"
+                    | "TCPUIFLAGS"
+                    | "MIXERUIFLAGS"
+                    | "PEAKGAIN"
+                    | "PROJOFFS"
+                    | "GRID"
+                    | "TIMEMODE"
+                    | "CURSOR"
+                    | "ZOOM"
+                    | "VZOOMEX"
+                    | "USE_REC_CFG"
+                    | "RECMODE"
+                    | "SMPTESYNC"
+                    | "LOOP"
+                    | "LOOPGRAN"
+                    | "RECORD_PATH"
+                    | "RENDER_FILE"
+                    | "RENDER_PATTERN"
+                    | "RENDER_FMT"
+                    | "RENDER_1X"
+                    | "RENDER_RANGE"
+                    | "RENDER_RESAMPLE"
+                    | "RENDER_ADDTOPROJ"
+                    | "RENDER_STEMS"
+                    | "RENDER_DITHER"
+                    | "RENDER_TRIM"
+                    | "TIMELOCKMODE"
+                    | "TEMPOENVLOCKMODE"
+                    | "DEFPITCHMODE"
+                    | "TAKELANE"
+                    | "LOCK"
+                    | "SELECTION"
+                    | "SELECTION2"
+                    | "MASTERTRACKHEIGHT"
+                    | "MASTERPEAKCOL"
+                    | "MASTERTRACKVIEW"
+                    | "MASTER_TRACKID"
+                    | "MASTER_SEL"
+                    | "RULERHEIGHT"
+                    | "RULERLANE"
+            ) || matches!(
+                line,
+                "FEEDBACK 0"
+                    | "PANLAW 1"
+                    | "MAXPROJLEN 0 0"
+                    | "ITEMMIX 1"
+                    | "GLOBAL_AUTO -1"
+                    | "PLAYRATE 1 0 0.25 4"
+                    | "MASTERAUTOMODE 0"
+                    | "MASTERMUTESOLO 0"
+                    | "MASTERHWOUT 0 0 1 0 0 0 0 -1"
+                    | "MASTER_NCH 2 2"
+                    | "MASTER_VOLUME 1 0 -1 -1 1"
+                    | "MASTER_FX 1"
+            )
+        }
+        2 => {
+            matches!(
+                key,
+                "PEAKCOL"
+                    | "BEAT"
+                    | "BUSCOMP"
+                    | "SHOWINMIX"
+                    | "SEL"
+                    | "REC"
+                    | "TRACKHEIGHT"
+                    | "INQ"
+                    | "TRACKID"
+                    | "PERF"
+            ) || matches!(
+                line,
+                "AUTOMODE 0"
+                    | "IPHASE 0"
+                    | "PLAYOFFS 0 1"
+                    | "ISBUS 0 0"
+                    | "LANEREC -1 -1 -1 0"
+                    | "NCHAN 2"
+                    | "FX 1"
+                    | "MIDIOUT -1 -1"
+                    | "MAINSEND 1 0"
+            )
+        }
+        3 => {
+            matches!(key, "SNAPOFFS" | "SEL" | "IGUID" | "IID" | "NAME" | "GUID")
+                || matches!(
+                    line,
+                    "ALLTAKES 0"
+                        | "MUTE 0 0"
+                        | "VOLPAN 1 0 1 -1"
+                        | "PLAYRATE 1 1 0 -1 0 0.0025"
+                        | "CHANMODE 0"
+                )
+        }
+        _ => false,
+    }
+}
+
 pub fn import(src: &Path, dest: &Path) -> Result<()> {
     ensure!(!dest.try_exists()?, "choose a new session");
     let data = project::read_file(src, 4 * 1024 * 1024)?;
@@ -120,6 +229,7 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
     let mut track = Stem::default();
     let mut clip = Clip::default();
     let mut complete = false;
+    let mut block = None;
     for (i, line) in std::str::from_utf8(&data)?.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() {
@@ -128,11 +238,50 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
         ensure!(!closed, "data after project");
         let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let text = value.trim();
+        if let Some(kind) = block {
+            if line == ">" {
+                block = None;
+            } else {
+                ensure!(
+                    !key.starts_with('<')
+                        && match kind {
+                            "<TEMPOENVEX" | "<MASTERPLAYSPEEDENV" => matches!(
+                                key,
+                                "EGUID" | "ACT" | "VIS" | "LANEHEIGHT" | "ARM" | "DEFSHAPE"
+                            ),
+                            "<PROJBAY" => false,
+                            _ => true,
+                        },
+                    "unsupported {kind} field at line {}: {key}",
+                    i + 1
+                );
+            }
+            continue;
+        }
+        if depth == 1
+            && matches!(
+                key,
+                "<METRONOME"
+                    | "<RECORD_CFG"
+                    | "<APPLYFX_CFG"
+                    | "<RENDER_CFG"
+                    | "<PROJBAY"
+                    | "<TEMPOENVEX"
+                    | "<MASTERPLAYSPEEDENV"
+                    | "<NOTES"
+            )
+        {
+            block = Some(key);
+            continue;
+        }
+        if metadata(depth, key, line) {
+            continue;
+        }
         let fields: Vec<_> = text.split_whitespace().collect();
         match (depth, key, fields.as_slice()) {
             (0, "<REAPER_PROJECT", ["0.1", ..]) => depth = 1,
             (1, "SAMPLERATE", ["48000", ..]) => {}
-            (1, "TEMPO", [bpm, beats, unit]) => {
+            (1, "TEMPO", [bpm, beats, unit] | [bpm, beats, unit, "0"]) => {
                 m.grid.bpm = bpm.parse()?;
                 m.grid.beats = beats.parse()?;
                 m.grid.unit = unit.parse()?;
@@ -142,7 +291,14 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
                 ensure!(stems.len() < 64, "track limit");
                 depth = 2;
             }
-            (2, "NAME", _) => track.name = quoted(text)?.to_owned(),
+            (2, "NAME", _) => {
+                track.name = if fields.len() == 1 && !text.contains('"') {
+                    text
+                } else {
+                    quoted(text)?
+                }
+                .to_owned()
+            }
             (2, "VOLPAN", [gain, "0", "-1", "-1", "1"]) => track.level = Some(gain.parse()?),
             (2, "MUTESOLO", [v @ ("0" | "1"), "0", "0"]) => track.mute = *v == "1",
             (2, "<ITEM", []) => {
@@ -153,8 +309,27 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
             (3, "POSITION", [v]) => clip.start = frames(v)?,
             (3, "LENGTH", [v]) => clip.frames = frames(v)?,
             (3, "SOFFS", [v]) => clip.offset = frames(v)?,
-            (3, "LOOP", ["0"]) | (3, "FADEIN" | "FADEOUT", ["1", "0", "0", "1", "0", "0", "0"]) => {
-            }
+            (3, "LOOP", ["0"])
+            | (
+                3,
+                "FADEIN" | "FADEOUT",
+                ["1", "0", "0", "1", "0", "0", "0"]
+                | [
+                    "1",
+                    "0",
+                    "0",
+                    "1",
+                    "0",
+                    "0",
+                    "0",
+                    "1",
+                    "0",
+                    "0",
+                    "1",
+                    "0",
+                    "0",
+                ],
+            ) => {}
             (3, "<SOURCE", ["WAVE"]) if !complete => depth = 4,
             (4, "FILE", _) if !complete => {
                 let name = quoted(text)?;

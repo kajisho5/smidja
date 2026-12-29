@@ -3,7 +3,7 @@
 use super::*;
 use std::io::{self, BufRead, Read};
 const MAX_LINE: u64 = 65536;
-fn tools(audio: bool) -> Value {
+fn tools(audio: bool, drafts: bool) -> Value {
     let mut tools = json!({"tools":[
         {"name":"score_read","description":"Return complete notes and controller events in the allowed measures. Positions start at zero in this selection, 960 ticks per quarter. Indices start at 1.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"score_recipe","description":"Simulate 1 to 16 score_preview operations on a private copy in order. Pass an array of arrays of strings, each starting with the operation name. No installation or direct apply.","inputSchema":{"type":"object","required":["steps"],"properties":{"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string","maxLength":16}}}},"additionalProperties":false}},
@@ -18,6 +18,20 @@ fn tools(audio: bool) -> Value {
                 "side":{"type":"string","enum":["before","after"]},
                 "start_frame":{"type":"integer","minimum":0}
             },"additionalProperties":false}
+        }));
+    }
+    if drafts {
+        tools["tools"].as_array_mut().unwrap().push(json!({
+            "name":"score_draft",
+            "description":"For an unsupported velocity edit, offer manual set steps or a reusable rule. Ask the user which they prefer. Trial only, never enable. Rules match inclusive MIDI keys and tick modulo every_ticks == offset. Scale velocity by percent, then add.",
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["name","permission","rules"],"properties":{
+                "name":{"type":"string","maxLength":48},"permission":{"const":"selection.velocity","type":"string"},
+                "rules":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["keys","every_ticks","offset","percent","add"],"properties":{
+                    "keys":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":127}},
+                    "every_ticks":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},
+                    "percent":{"type":"integer","minimum":0,"maximum":400},"add":{"type":"integer","minimum":-127,"maximum":127}
+                }}}
+            }}
         }));
     }
     tools
@@ -35,7 +49,7 @@ struct Session {
     count: usize,
     latest: Option<(String, Preview)>,
 }
-fn text(v: Value) -> Value {
+pub(super) fn text(v: Value) -> Value {
     json!({"content":[{"type":"text","text":v.to_string()}],"isError":false})
 }
 impl Session {
@@ -110,15 +124,37 @@ impl Session {
         Ok(answer)
     }
 }
-pub(super) fn serve(section: &Section<'_>, dir: &Path, audio: bool) -> Result<()> {
+pub(super) fn serve(section: &Section<'_>, dir: &Path, audio: bool, drafts: bool) -> Result<()> {
     fs::create_dir(dir)?;
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
     let mut session = Session {
         audio,
         count: 0,
         latest: None,
     };
+    rpc("smidja-score", tools(audio, drafts), |p| {
+        if drafts && p["name"] == "score_draft" {
+            ensure!(session.count < 16, "preview limit");
+            session.count += 1;
+            let name = format!("proposal-{:02}", session.count);
+            let (preview, id, steps) =
+                extension::draft(section, &dir.join(&name), p["arguments"].clone())?;
+            if audio {
+                session.latest = Some((name.clone(), preview));
+            }
+            return Ok(text(
+                json!({"folder":name,"sha256":id,"permission":"selection.velocity","status":"trial only","manual_steps":steps}),
+            ));
+        }
+        session.call(section, dir, p)
+    })
+}
+pub(super) fn rpc(
+    name: &str,
+    catalog: Value,
+    mut call: impl FnMut(&Value) -> Result<Value>,
+) -> Result<()> {
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
     let mut line = vec![];
     loop {
         line.clear();
@@ -152,13 +188,13 @@ pub(super) fn serve(section: &Section<'_>, dir: &Path, audio: bool) -> Result<()
                                 )
                             })
                             .unwrap_or("2025-06-18");
-                        reply["result"] = json!({"protocolVersion":version,"serverInfo":{"name":"smidja-score","version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{}}});
+                        reply["result"] = json!({"protocolVersion":version,"serverInfo":{"name":name,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"tools":{}}});
                     }
                     "ping" => reply["result"] = json!({}),
-                    "tools/list" => reply["result"] = tools(audio),
+                    "tools/list" => reply["result"] = catalog.clone(),
                     "tools/call" => {
-                        reply["result"]=session.call(section,dir,p).unwrap_or_else(|e|{
-                            eprintln!("score tool: {e:#}");
+                        reply["result"]=call(p).unwrap_or_else(|e|{
+                            eprintln!("{name} tool: {e:#}");
                             json!({"content":[{"type":"text","text":"Request rejected. Check the selection, note bounds, operation, preview ID and permissions."}],"isError":true})
                         });
                     }
