@@ -6,7 +6,7 @@ use crate::{
     project, take,
 };
 use anyhow::{Context, Result, ensure};
-pub(crate) use ffmpeg::{track, video};
+pub(crate) use ffmpeg::{loudness, stretch, track, video};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;

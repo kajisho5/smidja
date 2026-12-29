@@ -106,6 +106,11 @@ fn place(m: &mut Mix, start: usize, span: usize, sha256: String, frames: usize) 
     // Keep the most recent complete pass audible. A trailing partial
     // remains selectable, even when the stop button was hit late.
     let selected = m.nodes.len() + (frames / span).saturating_sub(1);
+    let group = if count > 1 {
+        Some(getrandom::u64()? >> 11)
+    } else {
+        None
+    };
     for offset in (0..frames).step_by(span) {
         let clip = Clip {
             start,
@@ -122,7 +127,9 @@ fn place(m: &mut Mix, start: usize, span: usize, sha256: String, frames: usize) 
             Some(vec![clip]),
         )?;
         let muted = m.nodes.len() - 1 != selected;
-        m.nodes.last_mut().unwrap().arrangement.mute = muted;
+        let arrangement = &mut m.nodes.last_mut().unwrap().arrangement;
+        arrangement.mute = muted;
+        arrangement.take_group = group;
     }
     Ok(selected)
 }
@@ -176,6 +183,7 @@ pub(super) struct Mic {
     writer: thread::JoinHandle<Result<(String, usize)>>,
     start: usize,
     span: usize,
+    punch: bool,
     active: bool,
     refills: usize,
     progress: (usize, Instant),
@@ -184,10 +192,29 @@ pub(super) struct Mic {
     lost: bool,
 }
 impl Mic {
-    pub fn begin(sdl: &sdl2::Sdl, path: &Path, tracks: usize, p: &mut Stream) -> Result<Self> {
-        let start = p.cycle.map_or_else(|| p.pos(), |c| c.first);
+    pub fn begin(
+        sdl: &sdl2::Sdl,
+        path: &Path,
+        tracks: usize,
+        p: &mut Stream,
+        punch: Option<Cycle>,
+    ) -> Result<Self> {
+        if let Some(c) = punch {
+            ensure!(p.cycle.is_none(), "Turn off Loop before punch recording");
+            ensure!(
+                c.first < c.last && c.last <= p.end && c.length() >= 480,
+                "Set In and Out first"
+            );
+        }
+        let range = punch.or(p.cycle);
+        let start = range.map_or_else(|| p.pos(), |c| c.first);
+        let playback = if punch.is_some() {
+            start.saturating_sub(SECOND)
+        } else {
+            start
+        };
         ensure!(tracks < 64 && start < LIMIT, "No space for recording");
-        let span = p.cycle.map_or(LIMIT - start, Cycle::length);
+        let span = range.map_or(LIMIT - start, Cycle::length);
         let limit = if p.cycle.is_some() {
             LIMIT.min(span * (64 - tracks))
         } else {
@@ -221,15 +248,16 @@ impl Mic {
         device.lock().skip = latency::offset(&audio, device.spec().samples)?;
         let writer = writer(path, rx)?;
         p.activate();
-        p.end = LIMIT;
-        p.seek(start)?;
-        device.lock().skip += p.cue.arm(start);
+        p.end = punch.map_or(LIMIT, |c| c.last);
+        p.seek(playback)?;
+        device.lock().skip += p.cue.arm(playback) + start - playback;
         p.playing = true;
         Ok(Self {
             device,
             writer,
             start,
             span,
+            punch: punch.is_some(),
             active: false,
             refills: p.refills,
             progress: (0, Instant::now()),
@@ -245,7 +273,9 @@ impl Mic {
             self.progress.1 = Instant::now();
         }
         let mut input = self.device.lock();
-        if input.frames != self.progress.0 || input.skip > 0 && p.lead_left() > 0 {
+        if input.frames != self.progress.0
+            || input.skip > 0 && (p.lead_left() > 0 || p.elapsed() < self.start)
+        {
             self.progress = (input.frames, Instant::now());
         }
         if self.updated.elapsed() >= Duration::from_millis(100) {
@@ -263,7 +293,13 @@ impl Mic {
     }
     pub fn status(&self) -> String {
         let n = self.progress.0;
-        if self.active {
+        if self.punch && self.active {
+            format!(
+                "PUNCH {} / {}  R stop",
+                &clock(n)[..10],
+                &clock(self.span)[..10]
+            )
+        } else if self.active {
             format!(
                 "REC {}   Take {}    R stop",
                 &clock(n)[..10],
@@ -305,7 +341,7 @@ impl Mic {
         let (hash, frames) = self.writer.join().ok().context("Mic writer stopped")??;
         Ok((
             place(m, self.start, self.span, hash, frames)?,
-            self.lost,
+            self.lost || (self.punch && frames != self.span),
             meter,
         ))
     }

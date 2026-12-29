@@ -12,12 +12,24 @@ pub(super) struct Ffmpeg;
 
 // File-backed streams avoid blocking on full pipes. No user filenames are passed to FFmpeg.
 fn run(args: &[&str], input: Stdio, limit: u64) -> Result<File> {
+    capture(args, input, limit, false, 30)
+}
+fn capture(args: &[&str], input: Stdio, limit: u64, report: bool, seconds: u64) -> Result<File> {
     let mut output = tempfile::tempfile()?;
     let mut child = Command::new("ffmpeg")
         .args(args)
         .stdin(input)
-        .stdout(output.try_clone()?)
-        .stderr(Stdio::null())
+        .env("LC_ALL", "C")
+        .stdout(if report {
+            Stdio::null()
+        } else {
+            output.try_clone()?.into()
+        })
+        .stderr(if report {
+            output.try_clone()?.into()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .context("start ffmpeg")?;
     let start = Instant::now();
@@ -26,7 +38,7 @@ fn run(args: &[&str], input: Stdio, limit: u64) -> Result<File> {
             ensure!(status.success(), "ffmpeg exited with {status}");
             break;
         }
-        if start.elapsed() > Duration::from_secs(30) || output.metadata()?.len() > limit {
+        if start.elapsed() > Duration::from_secs(seconds) || output.metadata()?.len() > limit {
             let _ = child.kill();
             child.wait()?;
             bail!("ffmpeg exceeded time or output limit");
@@ -356,4 +368,112 @@ pub(crate) fn track(
     ensure!(status.success(), "video track export failed");
     std::fs::hard_link(dir.path().join("track.mkv"), out)?;
     Ok(())
+}
+
+/// Offline EBU R128 report. Keep the backend's text format inside this adapter.
+pub(crate) fn loudness(path: &std::path::Path) -> Result<()> {
+    let mut file = File::open(path)?;
+    ensure!(file.metadata()?.is_file(), "expected WAV file");
+    let reader = hound::WavReader::new(&mut file)?;
+    let spec = reader.spec();
+    let frames = reader.duration();
+    ensure!(
+        frames > 0 && spec.sample_rate == RATE && matches!(spec.channels, 1 | 2),
+        "expected 48 kHz mono or stereo WAV"
+    );
+    file.rewind()?;
+    let mut log = String::new();
+    capture(
+        &[
+            "-nostdin",
+            "-hide_banner",
+            "-nostats",
+            "-xerror",
+            "-protocol_whitelist",
+            "pipe",
+            "-f",
+            "wav",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0:a:0",
+            "-af",
+            "ebur128=peak=true:framelog=verbose",
+            "-f",
+            "null",
+            "-",
+        ],
+        file.into(),
+        262144,
+        true,
+        60 + u64::from(frames / RATE),
+    )?
+    .read_to_string(&mut log)?;
+    let (_, report) = log
+        .rsplit_once("Summary:")
+        .context("missing EBU R128 summary")?;
+    let field = |key: &str| -> Result<Option<f64>> {
+        let value = report
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(key))
+            .and_then(|s| s.split_whitespace().next())
+            .context("incomplete EBU R128 report")?;
+        if value == "-inf" {
+            return Ok(None);
+        }
+        let number = value.parse::<f64>()?;
+        ensure!(number.is_finite(), "invalid EBU R128 report");
+        Ok(Some(number))
+    };
+    let peak = field("Peak:")?;
+    let integrated =
+        field("I:")?.filter(|v| *v > -70. && frames >= RATE * 4 / 10 && peak.is_some());
+    let range = field("LRA:")?.filter(|_| integrated.is_some() && frames >= 3 * RATE);
+    let data = serde_json::json!({"method":"EBU R128","engine":Ffmpeg.version()?,"frames":frames,"sample_rate":RATE,"channels":spec.channels,"integrated_lufs":integrated,"lra_lu":range,"true_peak_dbtp":peak});
+    println!("{}", serde_json::to_string_pretty(&data)?);
+    Ok(())
+}
+
+/// The input and output are private temporary streams. No filter string or
+/// external file path can be supplied by a session.
+pub(crate) fn stretch(mut wav: File, source: usize, target: usize, semitones: f64) -> Result<File> {
+    ensure!(
+        source > 0 && target > 0 && (-12.0..=12.0).contains(&semitones),
+        "invalid pitch or duration"
+    );
+    wav.rewind()?;
+    let tempo = source as f64 / target as f64;
+    let pitch = 2f64.powf(semitones / 12.);
+    let filter = format!(
+        "rubberband=tempo={tempo:.12}:pitch={pitch:.12}:channels=together:pitchq=quality,apad=whole_len={target},atrim=end_sample={target}"
+    );
+    let limit = target as u64 * 8;
+    let pcm = capture(
+        &[
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-protocol_whitelist",
+            "pipe",
+            "-f",
+            "wav",
+            "-i",
+            "pipe:0",
+            "-af",
+            &filter,
+            "-c:a",
+            "pcm_f32le",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ],
+        wav.into(),
+        limit,
+        false,
+        60 + target as u64 / 48000,
+    )
+    .context("stretch requires FFmpeg with rubberband")?;
+    ensure!(pcm.metadata()?.len() == limit, "wrong stretch duration");
+    Ok(pcm)
 }

@@ -27,6 +27,7 @@ use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja mix-route MIX.json COPY.json bus NEW_NAME TRACK ... | aux NEW_NAME FROM GAIN
+  smidja mix-route MIX.json COPY.json tap FROM BUS pre|post
   smidja mix-route MIX.json COPY.json output FROM BUS | send FROM BUS GAIN|remove | dissolve BUS | remove-aux BUS
   smidja cues MIX.json
   smidja mix-cue MIX.json COPY.json marker FRAME NAME | region START END NAME
@@ -51,6 +52,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja calibration-pulse OUT.wav
   smidja calibrate REFERENCE.wav RETURN_TAKE PROFILE.json
   smidja align-recording TAKE_DIR PROFILE.json NEW_TAKE_DIR
+  smidja loudness INPUT.wav
   smidja media-engines
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
@@ -91,9 +93,20 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja midi-edit MIX.json COPY.json NODE delete INDEX | length TICKS | voice keys|bass|pad
   smidja midi-edit MIX.json COPY.json NODE quantize | transpose SEMITONES
   smidja midi-export MIX.json OUT.mid
+  smidja mix-items MIX.json COPY.json place|insert|replace TRACK INPUT.wav FRAME
+  smidja mix-freeze MIX.json COPY.json TRACK [TRUSTED.clap ...]
+  smidja mix-thaw MIX.json COPY.json TRACK
+  smidja mix-items MIX.json COPY.json choose TAKE
+  smidja mix-relink MIX.json [BACKUP_DIR]
+  smidja mix-items MIX.json COPY.json glue TRACK FIRST_ITEM LAST_ITEM
+  smidja mix-items MIX.json COPY.json stretch TRACK ITEM OUTPUT_FRAMES SEMITONES
+  smidja mix-items MIX.json COPY.json comp TARGET TAKE START END
+  smidja mix-items MIX.json COPY.json move|copy TRACK:ITEM,... SIGNED_FRAMES
+  smidja mix-items MIX.json COPY.json delete|reverse TRACK:ITEM,... | mute TRACK:ITEM,... on|off | gain TRACK:ITEM,... AMPLITUDE
   smidja mix-edit MIX.json COPY.json NODE split|move CLIP FRAME | trim CLIP START END
   smidja mix-edit MIX.json COPY.json NODE ripple-delete CLIP | slip CLIP SIGNED_FRAMES | insert-gap CLIP FRAMES
   smidja mix-edit MIX.json COPY.json NODE duplicate|delete CLIP | reset | mute on|off | pan -1..1
+  smidja mix-edit MIX.json COPY.json NODE reverse CLIP | gain CLIP AMPLITUDE | item-mute CLIP on|off
   smidja mix-edit MIX.json COPY.json NODE fade CLIP IN_FRAMES OUT_FRAMES | crossfade CLIP FRAMES
   smidja mix-grid MIX.json COPY.json BPM BEATS/UNIT SNAP(0|1|2|4)
   smidja mix-new MIX.json TRACK [TRACK ...]
@@ -108,7 +121,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja live-mix MIX.json OUT.wav|- [TRUSTED.clap ...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio [MIX.json|INPUT.wav|--new [TRUSTED.clap ...]]  (build with --features desktop)
-  smidja snapshot MIX.json Timeline|Console|Piano[:NODE]|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png [TRUSTED.clap ...]  (desktop)
+  smidja snapshot MIX.json Timeline|Shortcuts(disk)|Console|Piano[:NODE]|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png [TRUSTED.clap ...]  (desktop)
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
@@ -216,6 +229,7 @@ fn main() -> Result<()> {
             end.parse()?,
         )?,
         ["record", target, dir, frames] => record::record(target, Path::new(dir), frames.parse()?)?,
+        ["loudness", input] => media::loudness(Path::new(input))?,
         ["media-engines"] => media::list()?,
         ["media-gain", engine, input, out, start, end, gain] => media::edit(
             engine,
@@ -424,6 +438,22 @@ fn main() -> Result<()> {
         }
         ["session", path, files @ ..] => {
             mix::Mix::from_files(Path::new(path), files)?;
+        }
+        ["mix-freeze", source, dest, id, plugins @ ..] => {
+            let path = Path::new(source);
+            mix::Mix::read(path)?.change_freeze(path, Path::new(dest), id, true, plugins)?
+        }
+        ["mix-thaw", source, dest, id] => {
+            let path = Path::new(source);
+            mix::Mix::read(path)?.change_freeze(path, Path::new(dest), id, false, &[])?
+        }
+        ["mix-relink", source, dirs @ ..] if dirs.len() <= 1 => {
+            let path = Path::new(source);
+            mix::Mix::read(path)?.relink(path, dirs.first().map(Path::new))?
+        }
+        ["mix-items", source, dest, args @ ..] => {
+            let path = Path::new(source);
+            mix::Mix::read(path)?.edit_items(path, Path::new(dest), args)?
         }
         ["mix-edit", source, dest, id, args @ ..] => {
             let path = Path::new(source);

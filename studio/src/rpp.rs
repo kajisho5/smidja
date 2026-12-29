@@ -96,7 +96,14 @@ pub fn export(src: &Path, out: &Path) -> Result<()> {
             n.level,
             u8::from(n.arrangement.mute)
         )?;
+        let mut checked = std::collections::BTreeSet::new();
         for c in clips {
+            let asset = c.asset.unwrap_or(n.asset()?);
+            let sha256 = asset.key();
+            if c.asset.is_some() && checked.insert(asset) {
+                crate::mix::multitrack::file_source(src, &sha256, asset.frames, true)?;
+            }
+            ensure!(!c.reverse, "print reversed items before export");
             ensure!(
                 c.fade_in == 0 && c.fade_out == 0 && c.cross_in == 0,
                 "{}: render fades before export",
@@ -104,9 +111,11 @@ pub fn export(src: &Path, out: &Path) -> Result<()> {
             );
             writeln!(
                 text,
-                "    <ITEM\n      POSITION {:.12}\n      LENGTH {:.12}\n      LOOP 0\n      FADEIN 1 0 0 1 0 0 0\n      FADEOUT 1 0 0 1 0 0 0\n      SOFFS {:.12}\n      <SOURCE WAVE\n        FILE \"asset-{sha256}.wav\"\n      >\n    >",
+                "    <ITEM\n      POSITION {:.12}\n      LENGTH {:.12}\n      LOOP 0\n      FADEIN 1 0 0 1 0 0 0\n      FADEOUT 1 0 0 1 0 0 0\n      MUTE {} 0\n      VOLPAN {} 0 1 -1\n      SOFFS {:.12}\n      <SOURCE WAVE\n        FILE \"asset-{sha256}.wav\"\n      >\n    >",
                 seconds(c.start),
                 seconds(c.frames),
+                u8::from(c.mute),
+                c.gain.unwrap_or(1.),
                 seconds(c.offset)
             )?;
         }
@@ -133,7 +142,7 @@ fn quoted(s: &str) -> Result<&str> {
 #[derive(Default)]
 struct Stem {
     name: String,
-    file: String,
+    files: Vec<String>,
     level: Option<f32>,
     mute: bool,
     clips: Vec<Clip>,
@@ -236,11 +245,7 @@ fn metadata(depth: usize, key: &str, line: &str) -> bool {
             matches!(key, "SNAPOFFS" | "SEL" | "IGUID" | "IID" | "NAME" | "GUID")
                 || matches!(
                     line,
-                    "ALLTAKES 0"
-                        | "MUTE 0 0"
-                        | "VOLPAN 1 0 1 -1"
-                        | "PLAYRATE 1 1 0 -1 0 0.0025"
-                        | "CHANMODE 0"
+                    "ALLTAKES 0" | "PLAYRATE 1 1 0 -1 0 0.0025" | "CHANMODE 0"
                 )
         }
         _ => false,
@@ -406,6 +411,12 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
                 clip = Clip::default();
                 complete = false;
             }
+            (3, "MUTE", [v @ ("0" | "1"), "0"]) => clip.mute = *v == "1",
+            (3, "VOLPAN", [g, "0", "1", "-1"]) => {
+                let amp = g.parse::<f32>()?;
+                ensure!((0.0..=4.).contains(&amp), "invalid item gain");
+                clip.gain = (amp != 1.).then_some(amp);
+            }
             (3, "POSITION", [v]) => clip.start = frames(v)?,
             (3, "LENGTH", [v]) => clip.frames = frames(v)?,
             (3, "SOFFS", [v]) => clip.offset = frames(v)?,
@@ -441,11 +452,7 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
                         && name.to_ascii_lowercase().ends_with(".wav"),
                     "require a sibling WAV"
                 );
-                ensure!(
-                    track.file.is_empty() || track.file == name,
-                    "one source WAV per track"
-                );
-                track.file = name.to_owned();
+                track.files.push(name.to_owned());
                 complete = true;
             }
             (4, ">", []) if complete => depth = 3,
@@ -469,13 +476,39 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
     ensure!(cues.open.is_empty(), "unclosed region");
     m.cues.sort_by_key(|c| (c.at, c.end, c.id));
     crate::mix::cues::validate(&m.cues)?;
-    for t in stems {
-        let file = src.with_file_name(&t.file);
-        ensure!(
-            file.symlink_metadata()?.is_file(),
-            "need a regular sibling WAV"
-        );
-        m.add_disk(dest, &file)?;
+    let mut loaded = std::collections::BTreeMap::new();
+    for mut t in stems {
+        ensure!(t.files.len() == t.clips.len(), "item source mismatch");
+        for (index, (name, clip)) in t.files.iter().zip(&mut t.clips).enumerate() {
+            let asset = if let Some(asset) = loaded.get(name) {
+                *asset
+            } else {
+                let file = src.with_file_name(name);
+                ensure!(
+                    file.symlink_metadata()?.is_file(),
+                    "need a regular sibling WAV"
+                );
+                let asset = m.load_asset(dest, &file)?;
+                loaded.insert(name.clone(), asset);
+                asset
+            };
+            if index == 0 {
+                let label = Path::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Audio");
+                m.append(
+                    label,
+                    Source::Audio {
+                        sha256: asset.key(),
+                        frames: asset.frames,
+                    },
+                    None,
+                )?;
+            } else if asset != m.nodes.last().unwrap().asset()? {
+                clip.asset = Some(asset);
+            }
+        }
         let node = m.nodes.last_mut().unwrap();
         if !t.name.is_empty() {
             node.id = t.name;

@@ -1,17 +1,22 @@
 //! The disk editor uses the same clip gestures and mutation rules as Timeline.
 use super::*;
+use crate::mix::items::Asset;
 use crate::mix::multitrack::Mixer;
 use anyhow::Context;
 use arrange::{Edit, Response, Timeline};
 use transport::Bar;
+type Peaks = std::collections::BTreeMap<Asset, Arc<(usize, Vec<f32>)>>;
 
 #[derive(Clone)]
 struct View {
     timeline: Timeline,
     cues: Vec<crate::mix::cues::Cue>,
+    selection: std::collections::BTreeSet<(usize, usize)>,
+    insert_here: Option<usize>,
     panel: Panel,
     labels: Vec<(String, f32)>,
-    peaks: Vec<Arc<(usize, Vec<f32>)>>,
+    peaks: Peaks,
+    bases: Vec<Option<Asset>>,
     bar: Bar,
     len: usize,
     top: usize,
@@ -23,6 +28,7 @@ struct View {
     recording: bool,
     mic_level: microphone::Level,
     screen: bool,
+    help: bool,
 }
 impl View {
     fn load(
@@ -33,22 +39,29 @@ impl View {
         plugins: &[&str],
     ) -> Result<Self> {
         let len = mixer.len;
-        let mut peaks: Vec<Arc<(usize, Vec<f32>)>> = Vec::new();
-        for (i, node) in m.nodes.iter().enumerate() {
-            // Tracks are append-only. History changes clip positions, never source data.
-            let existing=old.and_then(|v|v.peaks.get(i)).or_else(||{
-                if let crate::mix::Source::Audio{sha256,..}=&node.source{
-                    m.nodes[..i].iter().position(|n|matches!(&n.source,crate::mix::Source::Audio{sha256:k,..} if k==sha256)).map(|j|&peaks[j])
-                }else{None}
-            });
-            peaks.push(match existing {
-                Some(p) => p.clone(),
-                None => Arc::new(crate::mix::multitrack::overview(
-                    path,
-                    node,
-                    transport::BINS,
-                )?),
-            });
+        let mut peaks = Peaks::new();
+        let mut bases = vec![];
+        for node in &m.nodes {
+            let base = node.asset().ok();
+            bases.push(base);
+            for asset in base.into_iter().chain(
+                node.arrangement
+                    .clips
+                    .iter()
+                    .flatten()
+                    .filter_map(|c| c.asset),
+            ) {
+                if let std::collections::btree_map::Entry::Vacant(e) = peaks.entry(asset) {
+                    e.insert(match old.and_then(|v| v.peaks.get(&asset)) {
+                        Some(p) => p.clone(),
+                        None => Arc::new(crate::mix::multitrack::overview(
+                            path,
+                            asset,
+                            transport::BINS,
+                        )?),
+                    });
+                }
+            }
         }
         let mut rack = if let Some(prev) = old.filter(|v| {
             v.panel.rack.slots.len() == m.nodes.len()
@@ -92,8 +105,11 @@ impl View {
                 ..Default::default()
             },
             cues: m.cues.clone(),
+            selection: Default::default(),
+            insert_here: None,
             timeline: Timeline::load(m, path)?,
             peaks,
+            bases,
             labels: m.nodes.iter().map(|n| (n.id.clone(), n.level)).collect(),
             bar: Bar::default(),
             len,
@@ -122,6 +138,7 @@ impl View {
             recording: false,
             mic_level: Default::default(),
             screen: false,
+            help: false,
         };
         v.bar.grid = m.grid;
         v.timeline.selected = Some((0, 0));
@@ -136,11 +153,99 @@ impl View {
         pixels.into_iter().flat_map(u32::to_ne_bytes).collect()
     }
 }
+fn shortcuts(to: &mut Sheet) {
+    to.text(
+        "Tracks    /    Keyboard shortcuts",
+        at(25., 44.),
+        TITLE,
+        INK,
+        Side::Left,
+    );
+    to.text(
+        "Press / or Esc to return",
+        at(994., 44.),
+        NAME,
+        SOFT,
+        Side::Right,
+    );
+    for (i, (title, bindings)) in [
+        (
+            "Select and edit",
+            [
+                ("A", "Insert next WAV drop at cursor"),
+                ("Q   /   Shift + Q", "Mark clip   /   Clear marks"),
+                ("Ctrl + A   /   Q", "Mark all audio   /   One row"),
+                ("Alt + Q", "Mark clips using the same WAV"),
+                ("Shift + Left / Right", "Move marks by 10 ms"),
+                ("Shift + D   /   Delete", "Copy marks   /   Remove marks"),
+                ("U   /   V", "Mute clip   /   Reverse"),
+                ("Shift + J", "Glue consecutive marks"),
+            ],
+        ),
+        (
+            "Record and comp",
+            [
+                ("K   /   C", "Click   /   Count in"),
+                ("R   /   B", "Microphone   /   MIDI record"),
+                ("F5   /   F6", "Set In   /   Out"),
+                ("L", "Loop on or off"),
+                ("Shift + R", "Punch In to Out with loop off"),
+                ("Shift + T", "Hear only this pass of a loop"),
+                ("F2", "Set comp destination"),
+                ("F3", "Copy In to Out from this take"),
+            ],
+        ),
+        (
+            "Mix and route",
+            [
+                ("M   /   Up / Down", "Mute track   /   Adjust volume"),
+                ("Ctrl + Up / Down", "Write trim at playhead"),
+                ("F1", "Freeze or thaw while paused"),
+                ("F11   /   Shift + F11", "Add bus   /   Add return"),
+                ("H", "Use selected bus for sends"),
+                ("W", "Create send or toggle pre/post"),
+                ("Shift + Up / Down", "Adjust send gain"),
+                ("Shift + W", "Remove send"),
+            ],
+        ),
+        (
+            "Navigate and save",
+            [
+                ("Space   /   Home", "Play or pause   /   Stop"),
+                ("X   /   D", "Split   /   Duplicate clip"),
+                (";   /   '", "Pitch down / up one semitone"),
+                ("Shift + ;   /   '", "Shorten / lengthen by 10%"),
+                ("F7   /   F8", "Add marker   /   Add region"),
+                ("Z   /   Y", "Undo   /   Redo"),
+                ("S   /   E", "Save a copy   /   Export WAV"),
+                ("F10   /   F12", "Render regions   /   Stems"),
+            ],
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let x = 25. + 494. * (i % 2) as f32;
+        let y = 96. + 294. * (i / 2) as f32;
+        to.line(at(x, y - 24.), at(x + 470., y - 24.), 1., HINT);
+        to.text(title, at(x, y + 3.), TITLE, INK, Side::Left);
+        for (j, (keys, label)) in bindings.iter().enumerate() {
+            let row = y + 37. + j as f32 * 29.;
+            to.text(keys, at(x, row), NAME, INK, Side::Left);
+            to.text(label, at(x + 178., row), NAME, SOFT, Side::Left);
+        }
+    }
+}
+
 impl Piece for View {
     fn size(&self) -> (f32, f32) {
         (W as f32, H as f32)
     }
     fn draw(&self, to: &mut Sheet) {
+        if self.help {
+            shortcuts(to);
+            return;
+        }
         to.text("SMIDJA", at(24., 36.), TITLE, INK, Side::Left);
         to.text(
             if self.screen {
@@ -274,6 +379,9 @@ impl Piece for View {
                 SOFT,
                 Side::Left,
             );
+            if self.timeline.layout[i].frozen.is_some() {
+                to.text("FRZ", at(109., y + 53.), UNIT, SOFT, Side::Left);
+            }
             if let Some(part) = self.panel.roll.part(i) {
                 for n in &part.notes {
                     let x = scale.pixel(self.bar.grid.frame(n.at)).max(X as i32);
@@ -283,13 +391,16 @@ impl Piece for View {
                         to.line(at(x as f32, yy), at(right.max(x + 1) as f32, yy), 3., INK);
                     }
                 }
-                to.text("MIDI", at(144., y + 53.), UNIT, SOFT, Side::Left);
+                to.text("MIDI", at(109., y + 53.), UNIT, SOFT, Side::Left);
             }
-            for c in &self.timeline.clips[i] {
+            for (j, c) in self.timeline.clips[i].iter().enumerate() {
                 let l = scale.pixel(c.start).max(X as i32) as f32;
                 let r = scale.pixel(c.end()).min(1000) as f32;
                 if r > l + 3. {
-                    let shade = if self.timeline.layout[i].mute {
+                    if self.selection.contains(&(i, j)) {
+                        to.line(at(l, y + 2.), at(r, y + 2.), 3., ALARM);
+                    }
+                    let shade = if c.mute || self.timeline.layout[i].mute {
                         0.24
                     } else {
                         0.78
@@ -300,7 +411,7 @@ impl Piece for View {
                         60.,
                         HINT.times(shade),
                     );
-                    let (step, peaks) = self.peaks[i].as_ref();
+                    let (step, peaks) = self.peaks[&c.asset.or(self.bases[i]).unwrap()].as_ref();
                     for x in (l as usize + 1)..r as usize {
                         let source = |px: usize| {
                             (scale.start + (px - X) * scale.span / super::super::WIDTH)
@@ -308,18 +419,20 @@ impl Piece for View {
                                 - c.start
                                 + c.offset
                         };
-                        let a = source(x) / step;
-                        let b = source(x + 1).div_ceil(*step);
+                        let (a, b) = (source(x), source(x + 1));
+                        let (a, b) = if c.reverse {
+                            let end = 2 * c.offset + c.frames;
+                            (end - b, end - a)
+                        } else {
+                            (a, b)
+                        };
+                        let a = a / step;
+                        let b = b.div_ceil(*step);
                         if a >= b {
                             continue;
                         }
-                        let h = peaks[a..b]
-                            .iter()
-                            .copied()
-                            .fold(0., f32::max)
-                            .min(1.)
-                            .sqrt()
-                            * 19.;
+                        let h = peaks[a..b].iter().copied().fold(0., f32::max);
+                        let h = (h * c.amplitude()).min(1.).sqrt() * 19.;
                         to.line(
                             at(x as f32, y + 45. - h),
                             at(x as f32, y + 45. + h.max(1.)),
@@ -329,7 +442,17 @@ impl Piece for View {
                     }
                     if r - l > 130. {
                         to.text(
-                            &clock(c.frames),
+                            &format!(
+                                "{} {}{}{}",
+                                clock(c.frames),
+                                if r - l > 205. {
+                                    c.gain.map_or(String::new(), |g| format!("x{g:.3} "))
+                                } else {
+                                    String::new()
+                                },
+                                if c.reverse { "REV " } else { "" },
+                                if c.mute { "M" } else { "" }
+                            ),
                             at(l + 10., y + 22.),
                             UNIT,
                             SOFT,
@@ -339,6 +462,27 @@ impl Piece for View {
                 }
             }
             self.timeline.draw(to, i + 1, y, scale);
+            let lane = &self.panel.rack.slots[i].trim;
+            if !lane.is_empty() {
+                let xy = |frame, value: f32| at(scale.pixel(frame) as f32, y + 68. - value * 15.);
+                let end = scale.start + scale.span;
+                let mut prev = xy(scale.start, crate::automation::gain(lane, scale.start));
+                for p in lane
+                    .iter()
+                    .filter(|p| (scale.start..=end).contains(&p.frame))
+                {
+                    let pos = xy(p.frame, p.value);
+                    to.line(prev, pos, 1.5, ALARM);
+                    to.line(at(pos.x, pos.y - 2.), at(pos.x, pos.y + 2.), 4., ALARM);
+                    prev = pos;
+                }
+                to.line(
+                    prev,
+                    xy(end, crate::automation::gain(lane, end)),
+                    1.5,
+                    ALARM,
+                );
+            }
         }
         let mut right = [0; 2];
         for c in &self.cues {
@@ -376,11 +520,11 @@ impl Piece for View {
             to.text("Markers", at(24., 590.), UNIT, SOFT, Side::Left);
             to.text("Regions", at(24., 610.), UNIT, INK, Side::Left);
         } else {
-            to.text("Drag / trim     X Split     D Copy     Del Remove     F Fade     J Join     M Mute     [ ] Pan     Up / Down Gain     Z / Y Undo / redo",at(24.,599.),UNIT,SOFT,Side::Left);
+            to.text("A Insert WAV    Q Select    X Split    D Copy    U Mute clip    V Reverse    M Mute row    F2 Target    F3 Comp    Shift+R Punch",at(24.,599.),UNIT,SOFT,Side::Left);
         }
         to.line(at(0., 618.), at(W as f32, 618.), 1., HINT);
         to.text(
-            "Space Play   +/- Zoom   F7 Marker   F8 Region   PgUp/Dn Jump   F10 Regions   F11 Bus   F12 Stems",
+            "/ Shortcuts     Space Play     +/- Zoom     F7 Marker     F8 Region     F10 Regions     F11 Bus     F12 Stems",
             at(24., 655.),
             NAME,
             INK,
@@ -407,6 +551,10 @@ pub fn snapshot(path: &Path, m: &Mix, out: &Path, view: &str, plugins: &[&str]) 
         .map_or((view, None), |(a, b)| (a, Some(b)));
     v.panel.view = match page {
         "Timeline" => 0,
+        "Shortcuts" => {
+            v.help = true;
+            0
+        }
         "Piano" => {
             if let Some(id) = target {
                 v.panel.roll.focus(m, id)?;
@@ -419,7 +567,7 @@ pub fn snapshot(path: &Path, m: &Mix, out: &Path, view: &str, plugins: &[&str]) 
             }
             3
         }
-        _ => bail!("expected Timeline, Piano or FX"),
+        _ => bail!("expected Timeline, Shortcuts, Piano or FX"),
     };
     png_file(out, v.pixels(), W, H)
 }
@@ -547,6 +695,11 @@ impl Take {
         }
         ensure!(!self.passes.is_empty(), "No notes recorded");
         let selected = candidate.nodes.len() + active;
+        let group = if self.passes.len() > 1 {
+            Some(getrandom::u64()? >> 11)
+        } else {
+            None
+        };
         for (i, part) in self.passes.into_iter().enumerate() {
             // Keep the original track untouched, including sends and inserts.
             // Each alternate gets an independent copy of its signal path.
@@ -556,6 +709,7 @@ impl Take {
             row.id = dst.id.clone();
             row.source = crate::mix::Source::Midi(part);
             row.arrangement.mute = i != active;
+            row.arrangement.take_group = group;
             *dst = row;
         }
         Ok(selected)
@@ -597,6 +751,8 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut take: Option<Take> = None;
     let mut mic: Option<microphone::Mic> = None;
     let mut swapped = 0;
+    let mut send_target: Option<String> = None;
+    let mut comp_target: Option<String> = None;
     player.cue.grid = m.grid;
     loop {
         let auto_stop = take.as_mut().is_some_and(|t| t.poll(&v, &mut player));
@@ -659,12 +815,12 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
             texture.update(None, &pixels, W * 4)?;
             player
                 .screen
-                .view(pixels, v.bar.scale(v.len), v.panel.view == 3);
+                .view(pixels, v.bar.scale(v.len), v.panel.view == 3 || v.help);
             repaint = false;
         }
         canvas.copy(&texture, None, None).map_err(Error::msg)?;
         let x = v.bar.scale(v.len).pixel(pos);
-        if v.panel.view != 3 && (X as i32..=1000).contains(&x) {
+        if !v.help && v.panel.view != 3 && (X as i32..=1000).contains(&x) {
             canvas.set_draw_color(Color::RGB(255, 100, 65));
             canvas
                 .fill_rect(Rect::new(x, 109, 2, 463))
@@ -677,6 +833,41 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
             .into_iter()
             .chain(events.poll_iter())
         {
+            if v.panel.view == 0 && take.is_none() && mic.is_none() {
+                if matches!(
+                    e,
+                    Event::KeyDown {
+                        keycode: Some(Keycode::Slash),
+                        repeat: false,
+                        ..
+                    }
+                ) || (v.help
+                    && matches!(
+                        e,
+                        Event::KeyDown {
+                            keycode: Some(Keycode::Escape),
+                            ..
+                        }
+                    ))
+                {
+                    v.help = !v.help;
+                    repaint = true;
+                    continue;
+                }
+                if v.help && !capture::quit(&e) {
+                    if matches!(
+                        e,
+                        Event::KeyDown {
+                            keycode: Some(Keycode::Space),
+                            repeat: false,
+                            ..
+                        }
+                    ) {
+                        player.toggle()?;
+                    }
+                    continue;
+                }
+            }
             if take.is_some() || mic.is_some() {
                 if !(capture::quit(&e)
                     || (take.is_some() && keyboard::toggle(&e))
@@ -782,12 +973,14 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     _ => None,
                 };
                 let alt = matches!(e,Event::KeyDown{keymod,..} if keymod.intersects(sdl2::keyboard::Mod::LALTMOD|sdl2::keyboard::Mod::RALTMOD));
+                let ctrl = matches!(e,Event::KeyDown{keymod,..} if keymod.intersects(sdl2::keyboard::Mod::LCTRLMOD|sdl2::keyboard::Mod::RCTRLMOD));
                 let mut focus = v.panel.view;
                 let mut proposal = None;
                 let mut recorded = false;
                 let mut interrupted = false;
                 let mut mic_result = None;
                 let mut cue_notice = None;
+                let mut edit_notice = None;
                 let shift = matches!(e,Event::KeyDown{keymod,..} if keymod.intersects(sdl2::keyboard::Mod::LSHIFTMOD|sdl2::keyboard::Mod::RSHIFTMOD));
                 match key {
                     _ if mic.is_some() => {
@@ -849,6 +1042,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             path,
                             m.nodes.len(),
                             &mut player,
+                            shift.then_some(v.marks),
                         )?);
                         v.recording = true;
                         v.notice = "Preparing microphone".into();
@@ -910,7 +1104,182 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         v.notice = "MIDI REC    /    B or Space to stop".into();
                         return Ok(());
                     }
+                    Some(Keycode::T) if shift && focus == 0 => {
+                        candidate.choose_take(selected.context("Select a take")?.0)?;
+                    }
+                    Some(k @ (Keycode::A | Keycode::Q)) if focus == 0 && ctrl => {
+                        let row = if k == Keycode::Q {
+                            Some(selected.context("Select a track")?.0)
+                        } else {
+                            None
+                        };
+                        v.selection.clear();
+                        for (i, clips) in v.timeline.clips.iter().enumerate() {
+                            if row.is_some_and(|r| r != i)
+                                || v.bases[i].is_none()
+                                || m.nodes[i].arrangement.frozen.is_some()
+                            {
+                                continue;
+                            }
+                            for (j, c) in clips.iter().enumerate() {
+                                if !shift || (c.start < v.marks.last && c.end() > v.marks.first) {
+                                    v.selection.insert((i, j));
+                                }
+                            }
+                        }
+                        v.notice = format!("{} marked / Shift+Q clear", v.selection.len());
+                        return Ok(());
+                    }
+                    Some(Keycode::A) if focus == 0 => {
+                        let i = selected.context("Select an audio row")?.0;
+                        m.nodes[i].asset()?;
+                        v.insert_here = (v.insert_here != Some(i)).then_some(i);
+                        v.notice = if v.insert_here.is_some() {
+                            "Drop WAV to insert / A cancel"
+                        } else {
+                            "Drop to new track"
+                        }
+                        .into();
+                        return Ok(());
+                    }
+                    Some(k @ (Keycode::Semicolon | Keycode::Quote)) if focus == 0 => {
+                        ensure!(!player.playing, "Pause for pitch or stretch");
+                        let (i, j) = selected.context("Select one audio clip")?;
+                        let frames = m.nodes[i]
+                            .clips(path)?
+                            .get(j)
+                            .context("Select one clip")?
+                            .frames;
+                        let up = k == Keycode::Quote;
+                        let (duration, pitch) = if shift {
+                            (
+                                if up {
+                                    frames * 11 / 10
+                                } else {
+                                    frames * 9 / 10
+                                },
+                                0.,
+                            )
+                        } else {
+                            (frames, if up { 1. } else { -1. })
+                        };
+                        candidate.stretch(path, i, j, duration, pitch)?;
+                    }
+                    Some(Keycode::F1) if focus == 0 => {
+                        ensure!(!player.playing, "Pause to freeze or thaw");
+                        let i = selected.context("Select track")?.0;
+                        if m.nodes[i].arrangement.frozen.is_some() {
+                            candidate.thaw(path, i)?;
+                        } else {
+                            candidate.freeze(path, i, plugins)?;
+                        }
+                        selected = Some((i, 0));
+                    }
+                    Some(Keycode::F2) if focus == 0 => {
+                        let i = selected.context("Select comp destination")?.0;
+                        m.nodes[i].asset()?;
+                        comp_target = Some(m.nodes[i].id.clone());
+                        v.notice = format!("Comp to {} / F3 apply", short(&m.nodes[i].id, 16));
+                        return Ok(());
+                    }
+                    Some(Keycode::F3) if focus == 0 => {
+                        let id = comp_target.as_ref().context("Choose destination with F2")?;
+                        let target = m
+                            .nodes
+                            .iter()
+                            .position(|n| n.id == *id)
+                            .context("Missing comp destination")?;
+                        let source = selected.context("Select source take")?.0;
+                        candidate.comp(path, target, source, v.marks.first, v.marks.last)?;
+                        let j = candidate.nodes[target]
+                            .clips(path)?
+                            .iter()
+                            .position(|c| c.start == v.marks.first)
+                            .unwrap_or(0);
+                        selected = Some((target, j));
+                    }
+                    Some(Keycode::J) if focus == 0 && shift => {
+                        ensure!(!player.playing, "Pause to glue");
+                        let &(i, first) =
+                            v.selection.first().context("Mark adjacent clips with Q")?;
+                        let &(last_row, last) = v.selection.last().unwrap();
+                        ensure!(
+                            last_row == i && last + 1 - first == v.selection.len(),
+                            "Mark adjacent clips on one track"
+                        );
+                        candidate.glue(path, i, first, last)?;
+                        selected = Some((i, first));
+                    }
+                    Some(Keycode::Q) if focus == 0 && shift => {
+                        v.selection.clear();
+                        v.notice = "Selection cleared".into();
+                        return Ok(());
+                    }
+                    Some(Keycode::Q) if focus == 0 => {
+                        let (i, j) = selected.context("Select an item")?;
+                        let base = m.nodes[i].asset()?;
+                        ensure!(j < v.timeline.clips[i].len(), "Select an item");
+                        if alt {
+                            let asset = v.timeline.clips[i][j].asset.unwrap_or(base);
+                            v.selection.clear();
+                            for (r, clips) in v.timeline.clips.iter().enumerate() {
+                                for (slot, c) in clips.iter().enumerate() {
+                                    if c.asset.or(v.bases[r]) == Some(asset) {
+                                        v.selection.insert((r, slot));
+                                    }
+                                }
+                            }
+                        } else if !v.selection.insert((i, j)) {
+                            v.selection.remove(&(i, j));
+                        }
+                        v.notice = format!("{} marked / Shift+Q clear", v.selection.len());
+                        return Ok(());
+                    }
+                    Some(k)
+                        if focus == 0
+                            && (matches!(k, Keycode::U | Keycode::V)
+                                || (shift
+                                    && matches!(
+                                        k,
+                                        Keycode::Left | Keycode::Right | Keycode::D
+                                    ))
+                                || (!shift
+                                    && !v.selection.is_empty()
+                                    && matches!(k, Keycode::Delete | Keycode::Backspace))) =>
+                    {
+                        let group: Vec<_> = if v.selection.is_empty() {
+                            vec![selected.context("Select an item")?]
+                        } else {
+                            v.selection.iter().copied().collect()
+                        };
+                        let (op, amount) = match k {
+                            Keycode::U => ("mute", "toggle".to_string()),
+                            Keycode::V => ("reverse", String::new()),
+                            Keycode::Left => ("move", "-480".to_string()),
+                            Keycode::Right => ("move", "480".to_string()),
+                            Keycode::D => {
+                                ensure!(
+                                    group.iter().all(|&(i, j)| j < v.timeline.clips[i].len()),
+                                    "Select audio clips"
+                                );
+                                let a = group
+                                    .iter()
+                                    .map(|&(i, j)| v.timeline.clips[i][j].start)
+                                    .min()
+                                    .unwrap();
+                                let b = group
+                                    .iter()
+                                    .map(|&(i, j)| v.timeline.clips[i][j].end())
+                                    .max()
+                                    .unwrap();
+                                ("copy", (b - a).to_string())
+                            }
+                            _ => ("delete", String::new()),
+                        };
+                        candidate.items(path, &group, op, &amount)?;
+                    }
                     Some(k @ (Keycode::P | Keycode::F4 | Keycode::T)) => {
+                        v.insert_here = None;
                         let active = match focus {
                             3 => Some(v.panel.rack.selected_row()),
                             4 => v.panel.roll.current().map(|(row, _)| *row),
@@ -1000,6 +1369,55 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         );
                         return Ok(());
                     }
+                    Some(Keycode::H) if focus == 0 => {
+                        let i = selected.context("Select a bus")?.0;
+                        ensure!(
+                            matches!(m.nodes[i].source, crate::mix::Source::Bus),
+                            "Select a bus"
+                        );
+                        send_target = Some(m.nodes[i].id.clone());
+                        v.notice = format!("To {} / select source + W", short(&m.nodes[i].id, 12));
+                        return Ok(());
+                    }
+                    Some(k @ (Keycode::W | Keycode::Up | Keycode::Down))
+                        if focus == 0 && (k == Keycode::W || (shift && !alt)) =>
+                    {
+                        let i = selected.context("Select source track")?.0;
+                        let id = &m.nodes[i].id;
+                        let dest = send_target.as_ref().context("Choose bus with H")?;
+                        let send = m.nodes[i].sends.iter().find(|s| s.to == *dest);
+                        if k == Keycode::W {
+                            if shift {
+                                candidate.route(&["send", id, dest, "remove"])?;
+                            } else if let Some(send) = send {
+                                candidate.route(&[
+                                    "tap",
+                                    id,
+                                    dest,
+                                    if send.pre { "post" } else { "pre" },
+                                ])?;
+                            } else {
+                                candidate.route(&["send", id, dest, "0.25"])?;
+                            }
+                        } else {
+                            let level = send.context("Create send with W")?.level;
+                            let level =
+                                (level + if k == Keycode::Up { 0.05 } else { -0.05 }).clamp(0., 4.);
+                            candidate.route(&["send", id, dest, &level.to_string()])?;
+                        }
+                        edit_notice = Some(
+                            match candidate.nodes[i].sends.iter().find(|s| s.to == *dest) {
+                                Some(send) => format!(
+                                    "{} > {}  {} {:.2}",
+                                    short(id, 9),
+                                    short(dest, 9),
+                                    if send.pre { "PRE" } else { "POST" },
+                                    send.level
+                                ),
+                                None => "Send removed / Z undo".to_string(),
+                            },
+                        );
+                    }
                     Some(Keycode::F11) if focus == 0 => {
                         let i = selected.context("Select a track for the new bus")?.0;
                         let id = &m.nodes[i].id;
@@ -1007,8 +1425,14 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             .map(|k| format!("Bus-{k}"))
                             .find(|s| m.nodes.iter().all(|n| n.id != *s))
                             .context("No free bus name")?;
-                        candidate.route(&["bus", &name, id])?;
-                        selected = Some((candidate.nodes.len() - 1, 0));
+                        if shift {
+                            candidate.route(&["aux", &name, id, "0.25"])?;
+                            edit_notice = Some(format!("{} POST 0.25 / W toggle", name));
+                            send_target = Some(name);
+                        } else {
+                            candidate.route(&["bus", &name, id])?;
+                            selected = Some((candidate.nodes.len() - 1, 0));
+                        }
                     }
                     Some(k @ (Keycode::F10 | Keycode::F12)) => {
                         let kind = if k == Keycode::F10 {
@@ -1152,6 +1576,16 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             }
                         }
                     }
+                    Some(k @ (Keycode::Up | Keycode::Down)) if ctrl && focus == 0 => {
+                        let i = selected.context("Select track to write trim")?.0;
+                        let at = pos.min(v.len.saturating_sub(1));
+                        let value = crate::automation::write_trim(
+                            &mut candidate.nodes[i].trim,
+                            at,
+                            if k == Keycode::Up { 0.05 } else { -0.05 },
+                        )?;
+                        edit_notice = Some(format!("Trim {value:.2} at {at} / Z undo"));
+                    }
                     Some(k @ (Keycode::Up | Keycode::Down)) => {
                         let i = selected.context("select a track")?.0;
                         let gain = &mut candidate.nodes[i].level;
@@ -1182,6 +1616,21 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                                 focus = 4;
                                 selected = Some((i, 0));
                                 proposal = Some(i);
+                            } else if let Some(i) = v.insert_here.filter(|_| focus == 0) {
+                                let frame = v.bar.grid.quantize(pos).min(v.len);
+                                candidate.place_audio(
+                                    path,
+                                    i,
+                                    Path::new(filename),
+                                    frame,
+                                    "insert",
+                                )?;
+                                let j = candidate.nodes[i]
+                                    .clips(path)?
+                                    .iter()
+                                    .position(|c| c.start == frame)
+                                    .unwrap_or(0);
+                                selected = Some((i, j));
                             } else {
                                 candidate.import(path, Path::new(filename), 0)?;
                                 focus = if crate::midi::is_midi(Path::new(filename)) {
@@ -1301,22 +1750,23 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 m = candidate;
                 dirty = data != saved;
                 v = next;
-                v.notice = if let Some(summary) = mic_result.filter(|_| !interrupted) {
-                    summary
-                } else {
-                    if proposal.is_some() {
-                        "Proposal / Space play / Z undo / S save copy"
-                    } else if interrupted {
-                        "Input interrupted / partial take saved"
-                    } else if player.pending.is_some() {
-                        "Preparing live change..."
-                    } else if dirty {
-                        "Edited / S save"
+                v.notice =
+                    if let Some(summary) = edit_notice.or(mic_result).filter(|_| !interrupted) {
+                        summary
                     } else {
-                        "Saved"
-                    }
-                    .into()
-                };
+                        if proposal.is_some() {
+                            "Proposal / Space play / Z undo / S save copy"
+                        } else if interrupted {
+                            "Input interrupted / partial take saved"
+                        } else if player.pending.is_some() {
+                            "Preparing live change..."
+                        } else if dirty {
+                            "Edited / S save"
+                        } else {
+                            "Saved"
+                        }
+                        .into()
+                    };
                 Ok(())
             })();
             if let Err(err) = action {

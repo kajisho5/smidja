@@ -2482,7 +2482,7 @@ fn reaper_resave_accepts_empty_envelopes_but_not_points_or_item_changes() {
     for bad in [
         s.replace("ACT 1 -1", "ACT 1 -1\n PT 1 99"),
         s.replace("MASTER_VOLUME 1", "MASTER_VOLUME 0.4"),
-        s.replace("MUTE 0 0", "MUTE 1 0"),
+        s.replace("MUTE 0 0", "MUTE 1 1"),
         s.replace("PLAYRATE 1 1", "PLAYRATE 2 1"),
     ] {
         fs::write(l.file("new.rpp"), bad).unwrap();
@@ -3050,4 +3050,517 @@ fn render_matrix_is_aligned_post_fader_and_commits_only_complete_sets() {
             assert!(!l.file("failed").exists());
         }
     }
+}
+
+#[test]
+fn independent_items_render_identically_with_rpp_sharing_and_reverse_splits() {
+    let l = Lab::new();
+    input(&l.file("long.wav"), 48005, true);
+    for mode in ["session", "session-disk"] {
+        let f = |name: &str| format!("{mode}-{name}");
+        l.run(&[mode, &f("base.json"), "b.wav"], true);
+        let add = |src: &str, out: &str, op: &str, media: &str, at: &str, ok| {
+            l.run(&["mix-items", &f(src), &f(out), op, "b", media, at], ok);
+        };
+        add("base.json", "no.json", "place", "long.wav", "300", false);
+        add("base.json", "mix.json", "insert", "long.wav", "300", true);
+        let doc = |name: &str| {
+            serde_json::from_slice::<Value>(&fs::read(l.file(&f(name))).unwrap()).unwrap()
+        };
+        let mix = doc("mix.json");
+        let clips = mix["nodes"][0]["arrangement"]["clips"].as_array().unwrap();
+        assert_eq!(clips.len(), 3);
+        assert_eq!(clips[2]["start"], 48305);
+        assert_eq!(clips[2]["offset"], 300);
+        assert_eq!(clips[1]["asset"]["frames"], 48005);
+        l.run(&["share-plan", &f("mix.json"), &f("plan.json")], true);
+        assert_eq!(
+            doc("plan.json")["complete_wav_files"]
+                .as_object()
+                .unwrap()
+                .len(),
+            2
+        );
+        l.run(
+            &[
+                "mix-items",
+                &f("mix.json"),
+                &f("gain.json"),
+                "gain",
+                "b:2",
+                "0.5",
+            ],
+            true,
+        );
+        l.run(
+            &[
+                "mix-items",
+                &f("gain.json"),
+                &f("muted.json"),
+                "mute",
+                "b:3",
+                "on",
+            ],
+            true,
+        );
+        let wav = |name: &str| {
+            let file = f(&format!("{name}.wav"));
+            l.run(&["mix", &f(&format!("{name}.json")), &file], true);
+            samples(l.file(&file))
+        };
+        let base = wav("base");
+        let all = wav("mix");
+        assert_eq!(&all[..600], &base[..600]);
+        assert_eq!(&all[48305 * 2..], &base[600..]);
+        let muted = wav("muted");
+        assert_eq!(muted[48304 * 2], base[2048] * 0.5);
+        assert_eq!(muted[49029 * 2], 0.);
+        l.run(&["rpp-export", &f("muted.json"), &f("multi.rpp")], true);
+        l.run(&["rpp-import", &f("multi.rpp"), &f("back.json")], true);
+        assert_eq!(muted, wav("back"));
+        l.run(
+            &[
+                "mix-items",
+                &f("gain.json"),
+                &f("reversed.json"),
+                "reverse",
+                "b:2",
+            ],
+            true,
+        );
+        let reversed = wav("reversed");
+        assert_eq!(reversed[600], base[2048] * 0.5);
+        assert_eq!(reversed[48304 * 2], 0.);
+        l.run(
+            &[
+                "mix-edit",
+                &f("reversed.json"),
+                &f("split.json"),
+                "b",
+                "split",
+                "2",
+                "17000",
+            ],
+            true,
+        );
+        assert_eq!(reversed, wav("split"));
+        l.run(
+            &["rpp-export", &f("reversed.json"), &f("reverse.rpp")],
+            false,
+        );
+        let mut bad = mix.clone();
+        bad["nodes"][0]["arrangement"]["clips"][1]["asset"]["sha256"] = "../malformed".into();
+        fs::write(l.file("bad.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
+        l.run(&["mix", "bad.json", "fail.wav"], false);
+        assert!(!l.file("fail.wav").exists());
+    }
+    assert_eq!(
+        samples(l.file("session-split.wav")),
+        samples(l.file("session-disk-split.wav"))
+    );
+}
+#[test]
+fn across_tracks_group_moves_are_atomic_and_comp_preserves_outside_audio() {
+    let l = Lab::new();
+    l.run(&["session-disk", "start.json", "b.wav", "a.wav"], true);
+    let edit = |src: &str, out: &str, args: &[&str], ok| {
+        let mut cmd = vec!["mix-items", src, out];
+        cmd.extend(args);
+        l.run(&cmd, ok);
+    };
+    edit(
+        "start.json",
+        "copy.json",
+        &["copy", "a:1,b:1", "1400"],
+        true,
+    );
+    edit("copy.json", "bad.json", &["move", "a:2,b:1", "-1"], false);
+    edit(
+        "copy.json",
+        "bad.json",
+        &["copy", "a:2,b:2", "-1200"],
+        false,
+    );
+    edit("copy.json", "bad.json", &["delete", "b:2,b:2"], false);
+    assert!(!l.file("bad.json").exists());
+    edit("copy.json", "later.json", &["move", "b:2,a:2", "100"], true);
+    edit("later.json", "short.json", &["delete", "a:1,b:1"], true);
+    l.run(&["mix", "short.json", "short.wav"], true);
+    let out = samples(l.file("short.wav"));
+    assert_eq!(out.len(), 5050);
+    assert_ne!(out[5048], 0.);
+    edit(
+        "later.json",
+        "comp.json",
+        &["comp", "b", "a", "1000", "1025"],
+        true,
+    );
+    l.run(&["mix", "later.json", "before.wav"], true);
+    l.run(&["mix", "comp.json", "after.wav"], true);
+    let before = samples(l.file("before.wav"));
+    let after = samples(l.file("after.wav"));
+    assert_eq!(&before[..2000], &after[..2000]);
+    assert_eq!(&before[2050..], &after[2050..]);
+    assert_ne!(before[2048], after[2048]);
+    edit(
+        "later.json",
+        "bad.json",
+        &["comp", "b", "a", "1000", "1600"],
+        false,
+    );
+    let doc =
+        |name: &str| serde_json::from_slice::<Value>(&fs::read(l.file(name)).unwrap()).unwrap();
+    assert_eq!(doc("later.json")["nodes"][1], doc("comp.json")["nodes"][1]);
+    edit(
+        "start.json",
+        "replace.json",
+        &["replace", "b", "a.wav", "0"],
+        true,
+    );
+    l.run(&["mix", "replace.json", "silent.wav"], true);
+    assert!(samples(l.file("silent.wav")).iter().all(|x| *x == 0.));
+}
+
+#[test]
+#[ignore = "requires VOLUND EQ"]
+fn freeze_is_prefader_reversible_and_checks_the_receipt() {
+    let l = Lab::new();
+    let eq = &instrument("eq", "EQ");
+    for mode in ["session", "session-disk"] {
+        let f = |s: &str| format!("{mode}-{s}");
+        l.run(&[mode, &f("base"), "b.wav"], true);
+        l.run(
+            &["mix-items", &f("base"), &f("cut"), "reverse", "b:1"],
+            true,
+        );
+        l.run(&["mix-chain", &f("cut"), &f("eq"), "b", "add", eq], true);
+        l.run(
+            &["mix-route", &f("eq"), &f("aux"), "aux", "Aux", "b", "0.125"],
+            true,
+        );
+        l.run(&["mix-level", &f("aux"), &f("in"), "b", "0.25"], true);
+        l.run(&["mix", &f("in"), &f("ref.wav"), eq], true);
+        l.run(&["mix-freeze", &f("in"), &f("frozen"), "b", eq], true);
+        l.run(&["mix", &f("frozen"), &f("frozen.wav")], true);
+        assert_eq!(
+            samples(l.file(&f("ref.wav"))),
+            samples(l.file(&f("frozen.wav")))
+        );
+        l.run(
+            &["mix-items", &f("frozen"), &f("bad"), "reverse", "b:1"],
+            false,
+        );
+        l.run(
+            &["mix-level", &f("frozen"), &f("lower"), "b", "0.125"],
+            true,
+        );
+        l.run(&["mix-thaw", &f("lower"), &f("thaw"), "b"], true);
+        l.run(&["mix-level", &f("in"), &f("want"), "b", "0.125"], true);
+        assert_eq!(
+            fs::read(l.file(&f("want"))).unwrap(),
+            fs::read(l.file(&f("thaw"))).unwrap()
+        );
+        let doc: Value = serde_json::from_slice(&fs::read(l.file(&f("lower"))).unwrap()).unwrap();
+        let key = doc["nodes"][0]["arrangement"]["frozen"].as_str().unwrap();
+        let receipt = l.file(&format!("freeze-{key}.json"));
+        fs::write(&receipt, b"{}").unwrap();
+        l.run(&["mix-thaw", &f("lower"), &f("bad"), "b"], false);
+        assert!(!l.file(&f("bad")).exists());
+        fs::remove_file(receipt).unwrap();
+        l.run(&["mix", &f("lower"), &f("local.wav")], true);
+    }
+}
+#[test]
+#[ignore = "requires FFmpeg with ebur128"]
+fn loudness_report_distinguishes_silence_short_peaks_and_programme() {
+    let l = Lab::new();
+    let quiet = l.json(&["loudness", "a.wav"], true);
+    assert!(quiet["integrated_lufs"].is_null() && quiet["true_peak_dbtp"].is_null());
+    let short = l.json(&["loudness", "b.wav"], true);
+    assert!(short["integrated_lufs"].is_null() && short["true_peak_dbtp"].is_number());
+    let mut w = WavWriter::create(
+        l.file("meter.wav"),
+        WavSpec {
+            channels: 2,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for i in 0..192000 {
+        let v = (std::f32::consts::TAU * (i % 48) as f32 / 48.).sin() * 0.1;
+        w.write_sample(v).unwrap();
+        w.write_sample(v).unwrap();
+    }
+    w.finalize().unwrap();
+    let r = l.json(&["loudness", "meter.wav"], true);
+    assert!((r["integrated_lufs"].as_f64().unwrap() + 20.).abs() < 0.2);
+    assert!((r["true_peak_dbtp"].as_f64().unwrap() + 20.).abs() < 0.2);
+    assert_eq!(r["lra_lu"], 0.);
+}
+
+#[test]
+#[ignore = "requires delayed fixture"]
+fn prefader_send_ignores_fader_but_obeys_mute_and_latency() {
+    let l = Lab::new();
+    let late = &fixture("late", "Late");
+    input(&l.file("take.wav"), 97231, true);
+    l.run(&["session", "base.json", "take.wav"], true);
+    l.run(&["mix", "base.json", "ref.wav"], true);
+    l.run(
+        &[
+            "mix-route",
+            "base.json",
+            "r.json",
+            "aux",
+            "Return",
+            "take",
+            "1",
+        ],
+        true,
+    );
+    l.run(&["mix-level", "r.json", "post.json", "take", "0"], true);
+    l.run(
+        &[
+            "mix-route",
+            "post.json",
+            "pre.json",
+            "tap",
+            "take",
+            "Return",
+            "pre",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "mix-route",
+            "pre.json",
+            "back.json",
+            "tap",
+            "take",
+            "Return",
+            "post",
+        ],
+        true,
+    );
+    assert_eq!(
+        fs::read(l.file("post.json")).unwrap(),
+        fs::read(l.file("back.json")).unwrap()
+    );
+    l.run(
+        &["mix-edit", "pre.json", "mute.json", "take", "mute", "on"],
+        true,
+    );
+    l.run(
+        &["mix-chain", "pre.json", "late.json", "Return", "add", late],
+        true,
+    );
+    for name in ["pre", "post", "mute", "late"] {
+        let src = format!("{name}.json");
+        let mut doc: Value = serde_json::from_slice(&fs::read(l.file(&src)).unwrap()).unwrap();
+        doc["version"] = 2.into();
+        let disk = format!("{name}-disk.json");
+        fs::write(l.file(&disk), doc.to_string()).unwrap();
+        let a = format!("{name}.wav");
+        let b = format!("{name}-disk.wav");
+        l.run(&["mix", &src, &a, late], true);
+        l.run(&["mix", &disk, &b, late], true);
+        let pcm = samples(l.file(&a));
+        assert_eq!(pcm, samples(l.file(&b)));
+        if name == "late" {
+            // The fixture declares 137 frames of latency and an intentional quarter-second echo.
+            let reference = samples(l.file("ref.wav"));
+            assert_eq!(pcm.len(), reference.len() + 24000);
+            assert_eq!(&pcm[..reference.len()], reference.as_slice());
+            assert_eq!(pcm[pcm.len() - 2], reference[reference.len() - 2] * 0.25);
+        } else if name == "pre" {
+            assert_eq!(pcm, samples(l.file("ref.wav")));
+        } else {
+            assert!(pcm.into_iter().all(|v| v == 0.));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires FFmpeg rubberband"]
+fn stretch_changes_duration_and_pitch_without_touching_original() {
+    let l = Lab::new();
+    let mut w = WavWriter::create(
+        l.file("tone.wav"),
+        WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for i in 0..48000 {
+        w.write_sample((std::f32::consts::TAU * (i % 48) as f32 / 48.).sin() * 0.1)
+            .unwrap();
+    }
+    w.finalize().unwrap();
+    let original = fs::read(l.file("tone.wav")).unwrap();
+    l.run(&["session-disk", "tone.json", "tone.wav"], true);
+    let edit = |dest: &str, frames: &str, note: &str, ok| {
+        l.run(
+            &[
+                "mix-items",
+                "tone.json",
+                dest,
+                "stretch",
+                "tone",
+                "1",
+                frames,
+                note,
+            ],
+            ok,
+        );
+    };
+    edit("bad.json", "9000", "12", false);
+    edit("bad.json", "72000", "nan", false);
+    edit("high.json", "72000", "12", true);
+    l.run(&["mix", "high.json", "high.wav"], true);
+    let out = samples(l.file("high.wav"));
+    assert_eq!(out.len(), 72000 * 2);
+    let cycles = out[24000..120000]
+        .windows(3)
+        .step_by(2)
+        .filter(|p| p[0] < 0. && p[2] >= 0.)
+        .count();
+    assert!(cycles.abs_diff(2000) < 10, "{cycles} Hz");
+    assert_eq!(fs::read(l.file("tone.wav")).unwrap(), original);
+    l.run(&["mix", "tone.json", "before.wav"], true);
+    assert_eq!(samples(l.file("before.wav")).len(), 48000 * 2);
+}
+
+#[test]
+fn three_take_comp_keeps_every_boundary_sample() {
+    let l = Lab::new();
+    for (name, value) in [
+        ("bed", 0.125f32),
+        ("one", 0.25),
+        ("two", 0.5),
+        ("three", -0.25),
+    ] {
+        let mut w = WavWriter::create(
+            l.file(&format!("{name}.wav")),
+            WavSpec {
+                channels: 1,
+                sample_rate: 48000,
+                bits_per_sample: 32,
+                sample_format: SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        for _ in 0..3000 {
+            w.write_sample(value).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+    l.run(
+        &[
+            "session-disk",
+            "start.json",
+            "bed.wav",
+            "one.wav",
+            "two.wav",
+            "three.wav",
+        ],
+        true,
+    );
+    let mut prev = "start.json".to_owned();
+    for (i, (id, a, b)) in [
+        ("one", "123", "512"),
+        ("two", "512", "1541"),
+        ("three", "1541", "2821"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let muted = format!("muted-{i}.json");
+        let next = format!("comp-{i}.json");
+        l.run(&["mix-edit", &prev, &muted, id, "mute", "on"], true);
+        l.run(&["mix-items", &muted, &next, "comp", "bed", id, a, b], true);
+        prev = next;
+    }
+    l.run(&["mix", &prev, "comp.wav"], true);
+    let pcm = samples(l.file("comp.wav"));
+    assert_eq!(pcm.len(), 6000);
+    for (i, pair) in pcm.as_chunks::<2>().0.iter().enumerate() {
+        let expected = match i {
+            123..512 => 0.25,
+            512..1541 => 0.5,
+            1541..2821 => -0.25,
+            _ => 0.125,
+        };
+        assert_eq!(pair, &[expected; 2], "frame {i}");
+    }
+}
+
+#[test]
+fn glue_preserves_samples_and_relink_only_accepts_exact_backups() {
+    let l = Lab::new();
+    l.run(&["session-disk", "base.json", "b.wav"], true);
+    l.run(
+        &[
+            "mix-items",
+            "base.json",
+            "cut.json",
+            "insert",
+            "b",
+            "a.wav",
+            "400",
+        ],
+        true,
+    );
+    l.run(
+        &["mix-items", "cut.json", "reverse.json", "reverse", "b:3"],
+        true,
+    );
+    l.run(
+        &[
+            "mix-items",
+            "reverse.json",
+            "input.json",
+            "gain",
+            "b:3",
+            "0.75",
+        ],
+        true,
+    );
+    l.run(&["mix", "input.json", "ref.wav"], true);
+    l.run(
+        &[
+            "mix-items",
+            "input.json",
+            "glue.json",
+            "glue",
+            "b",
+            "1",
+            "3",
+        ],
+        true,
+    );
+    l.run(&["mix", "glue.json", "out.wav"], true);
+    assert_eq!(samples(l.file("ref.wav")), samples(l.file("out.wav")));
+    let doc: Value = serde_json::from_slice(&fs::read(l.file("glue.json")).unwrap()).unwrap();
+    let clips = doc["nodes"][0]["arrangement"]["clips"].as_array().unwrap();
+    assert_eq!(clips.len(), 1);
+    let key = clips[0]["asset"]["sha256"].as_str().unwrap();
+    let asset = l.file(&format!("asset-{key}.wav"));
+    fs::create_dir(l.file("backup")).unwrap();
+    fs::rename(&asset, l.file("backup/different-name.WAV")).unwrap();
+    fs::copy(l.file("a.wav"), l.file("backup/wrong.wav")).unwrap();
+    let missing = l.json(&["mix-relink", "glue.json"], false);
+    assert_eq!(missing["missing"][0], key);
+    let fixed = l.json(&["mix-relink", "glue.json", "backup"], true);
+    assert_eq!(fixed["restored"][0], key);
+    l.run(&["mix", "glue.json", "restored.wav"], true);
+    assert_eq!(samples(l.file("ref.wav")), samples(l.file("restored.wav")));
+    fs::write(&asset, b"local change").unwrap();
+    l.run(&["mix-relink", "glue.json", "backup"], false);
+    assert_eq!(fs::read(asset).unwrap(), b"local change");
 }

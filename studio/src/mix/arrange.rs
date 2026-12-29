@@ -13,9 +13,17 @@ use std::{
     path::Path,
 };
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<super::items::Asset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
     pub start: usize,
     pub offset: usize,
     pub frames: usize,
@@ -34,6 +42,21 @@ fn outgoing(clips: &[Clip], i: usize) -> usize {
     clips.get(i + 1).map_or(0, |c| c.cross_in)
 }
 impl Clip {
+    pub fn amplitude(self) -> f32 {
+        if self.mute {
+            0.
+        } else {
+            self.gain.unwrap_or(1.)
+        }
+    }
+    pub fn offset_for(self, a: usize, b: usize) -> usize {
+        self.offset
+            + if self.reverse {
+                self.end() - b
+            } else {
+                a - self.start
+            }
+    }
     pub fn end(self) -> usize {
         self.start + self.frames
     }
@@ -41,6 +64,10 @@ impl Clip {
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Arrangement {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub take_group: Option<u64>,
     pub clips: Option<Vec<Clip>>,
     pub pan: f32,
     pub mute: bool,
@@ -62,6 +89,10 @@ impl Arrangement {
             ensure!(!bus && clips.len() <= 1024, "bad clip list");
             let mut end = 0;
             for (i, c) in clips.iter().enumerate() {
+                ensure!(
+                    c.gain.is_none_or(|v| (0.0..=4.0).contains(&v)),
+                    "invalid clip gain"
+                );
                 let cross_out = outgoing(clips, i);
                 ensure!(
                     c.cross_in != 1
@@ -183,6 +214,19 @@ impl Node {
         binaries: &BTreeMap<String, &Path>,
         grid: super::grid::Grid,
     ) -> Result<(Vec<Frame>, Option<host::Effect>, usize)> {
+        if matches!(self.source, Source::Audio { .. }) && self.arrangement.clips.is_some() {
+            let (mut media, start, end) = super::multitrack::Media::open(path, self, grid, true)?;
+            ensure!(end <= MAX_FRAMES, "use a disk session for long audio");
+            let mut pcm = vec![[0.; 2]; end - start];
+            for (i, buf) in pcm.chunks_mut(16384).enumerate() {
+                media.fill(start + i * 16384, buf)?;
+            }
+            let mut effect = self.first_effect(binaries)?;
+            if let (Some(e), Some(i)) = (&mut effect, &self.insert) {
+                e.automate(i, start)?;
+            }
+            return Ok((pcm, effect, start));
+        }
         let (pcm, mut effect, origin) = match &self.source {
             Source::Track {
                 project,
@@ -235,6 +279,19 @@ impl Node {
                     .context("clips start at 1")?;
                 let c = *clips.get(i).context("missing clip")?;
                 match (*op, rest) {
+                    ("gain", [g]) => {
+                        self.asset()?;
+                        let amp = g.parse::<f32>()?;
+                        clips[i].gain = (amp != 1.).then_some(amp);
+                    }
+                    ("item-mute", [v @ ("on" | "off")]) => {
+                        self.asset()?;
+                        clips[i].mute = *v == "on";
+                    }
+                    ("reverse", []) => {
+                        self.asset()?;
+                        clips[i].reverse = !c.reverse;
+                    }
                     ("fade", [up, down]) => {
                         clips[i].fade_in = up.parse()?;
                         clips[i].fade_out = down.parse()?;
@@ -264,16 +321,18 @@ impl Node {
                     ("split", [v]) => {
                         let frame = v.parse::<usize>()?;
                         ensure!(c.start < frame && frame < c.end(), "split inside clip");
+                        clips[i].offset = c.offset_for(c.start, frame);
                         clips[i].frames = frame - c.start;
                         clips[i].fade_out = 0;
                         clips.insert(
                             i + 1,
                             Clip {
                                 start: frame,
-                                offset: c.offset + frame - c.start,
+                                offset: c.offset_for(frame, c.end()),
                                 frames: c.end() - frame,
-                                fade_out: c.fade_out,
-                                ..Default::default()
+                                fade_in: 0,
+                                cross_in: 0,
+                                ..c
                             },
                         );
                     }
@@ -282,7 +341,7 @@ impl Node {
                         ensure!(a >= c.start && b <= c.end() && a < b, "trim inside clip");
                         clips[i] = Clip {
                             start: a,
-                            offset: c.offset + a - c.start,
+                            offset: c.offset_for(a, b),
                             frames: b - a,
                             ..c
                         };
@@ -304,6 +363,7 @@ impl Node {
                         let Source::Audio { frames, .. } = self.source else {
                             bail!("slip requires imported audio")
                         };
+                        let frames = c.asset.map_or(frames, |m| m.frames);
                         let offset = c
                             .offset
                             .checked_add_signed(delta.parse()?)

@@ -130,3 +130,46 @@ fn gain_interpolates_and_holds_across_the_timeline() {
     lane.reverse();
     assert!(validate(&lane, 0., 4.).is_err());
 }
+
+/// Stamp an absolute trim point. Anchor the old curve just before the change
+/// so a first write in the middle of a song cannot turn down the intro.
+#[cfg(feature = "desktop")]
+pub fn write_trim(lane: &mut Lane, frame: usize, delta: f32) -> Result<f32> {
+    let mut next = lane.clone();
+    let value = (gain(lane, frame) + delta).clamp(0., 4.);
+    if frame > 0 {
+        let start = frame.saturating_sub(480);
+        if lane.iter().all(|p| p.frame < start || p.frame >= frame) {
+            put(
+                &mut next,
+                Point {
+                    frame: start,
+                    value: gain(lane, start),
+                },
+            );
+        }
+    }
+    put(&mut next, Point { frame, value });
+    validate(&next, 0., 4.)?;
+    *lane = next;
+    Ok(value)
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn trim_write_preserves_neighbors_and_never_overfills_lane() {
+    let mut lane = vec![];
+    write_trim(&mut lane, 24000, -0.5).unwrap();
+    assert_eq!(gain(&lane, 23520), 1.);
+    assert_eq!(gain(&lane, 23760), 0.75);
+    assert_eq!(gain(&lane, 24001), 0.5);
+    write_trim(&mut lane, 24000, 0.25).unwrap();
+    assert_eq!(lane.len(), 2);
+    write_trim(&mut lane, 24050, 0.25).unwrap();
+    assert_eq!(lane.len(), 3);
+    assert_eq!(gain(&lane, 24000), 0.75);
+    let mut full: Lane = (0..2048).map(|frame| Point { frame, value: 1. }).collect();
+    let old = full.clone();
+    assert!(write_trim(&mut full, 24000, -0.1).is_err());
+    assert_eq!(full, old);
+}

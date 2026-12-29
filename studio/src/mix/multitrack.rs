@@ -1,6 +1,6 @@
 //! Disk sessions share the normal clip list, immutable media and edit commands.
 //! Keep the audio and MIDI renderer bounded even when clips are hours apart.
-use super::{Mix, Source, arrange::Clip};
+use super::{Mix, Source, arrange::Clip, items::Asset};
 use crate::{
     audio::{self, Frame},
     disk,
@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::{
     fs::File,
     io::{self, BufWriter, Seek},
@@ -37,7 +38,7 @@ fn verify(path: &Path, key: &str) -> Result<()> {
     );
     Ok(())
 }
-fn write(
+pub(super) fn write(
     file: &mut File,
     frames: usize,
     mut read: impl FnMut(usize, usize) -> Result<Vec<Frame>>,
@@ -129,7 +130,7 @@ use std::sync::{
 
 pub(super) enum Media {
     Audio {
-        input: Box<disk::Source>,
+        inputs: BTreeMap<Option<Asset>, disk::Source>,
         clips: Vec<Clip>,
     },
     Midi(midi::Sequence),
@@ -163,11 +164,20 @@ impl Media {
     ) -> Result<(Self, usize, usize)> {
         match &n.source {
             Source::Audio { sha256, frames } => {
-                let input = Box::new(file_source(path, sha256, *frames, check)?);
+                let mut inputs = BTreeMap::new();
+                inputs.insert(None, file_source(path, sha256, *frames, check)?);
                 let clips = n.clips(path)?;
+                for c in &clips {
+                    if let Some(asset) = c.asset
+                        && let std::collections::btree_map::Entry::Vacant(entry) =
+                            inputs.entry(c.asset)
+                    {
+                        entry.insert(file_source(path, &asset.key(), asset.frames, check)?);
+                    }
+                }
                 let start = clips.first().map_or(0, |c| c.start);
                 let end = clips.last().map_or(1, |c| c.end());
-                Ok((Self::Audio { input, clips }, start, end))
+                Ok((Self::Audio { inputs, clips }, start, end))
             }
             Source::Midi(p) => Ok((Self::Midi(p.sequence(g)?), 0, p.validate(g)?)),
             _ => anyhow::bail!("no disk source"),
@@ -178,7 +188,7 @@ impl Media {
         let n = stem.len();
         match self {
             Self::Midi(seq) => seq.fill(at, stem),
-            Self::Audio { input, clips } => {
+            Self::Audio { inputs, clips } => {
                 let first = clips.partition_point(|c| c.end() <= at);
                 for (i, c) in clips.iter().enumerate().skip(first) {
                     if c.start >= at + n {
@@ -187,7 +197,14 @@ impl Media {
                     let start = c.start.max(at);
                     let offset = start - c.start;
                     let frames = c.end().min(at + n) - start;
-                    let pcm = input.read(c.offset + offset, frames)?;
+                    if c.mute {
+                        continue;
+                    }
+                    let input = inputs.get_mut(&c.asset).expect("open clip source");
+                    let mut pcm = input.read(c.offset_for(start, start + frames), frames)?;
+                    if c.reverse {
+                        pcm.reverse();
+                    }
                     let up = c.fade_in.max(c.cross_in);
                     let down = c
                         .fade_out
@@ -203,7 +220,9 @@ impl Media {
                         };
                         let pair = &mut stem[start - at + j];
                         for ch in 0..2 {
-                            pair[ch] += frame[ch] * amp;
+                            let value = frame[ch] * c.amplitude();
+                            ensure!(value.is_finite(), "clip gain overflow");
+                            pair[ch] += value * amp;
                         }
                     }
                 }
@@ -213,11 +232,8 @@ impl Media {
     }
 }
 #[cfg(feature = "desktop")]
-pub fn overview(path: &Path, node: &Node, bins: usize) -> Result<(usize, Vec<f32>)> {
-    let Source::Audio { sha256, frames } = &node.source else {
-        return Ok((1, vec![]));
-    };
-    let mut input = file_source(path, sha256, *frames, false)?;
+pub fn overview(path: &Path, asset: Asset, bins: usize) -> Result<(usize, Vec<f32>)> {
+    let mut input = file_source(path, &asset.key(), asset.frames, false)?;
     let step = input.len().div_ceil(bins);
     let mut peaks = vec![0f32; input.len().div_ceil(step)];
     for at in (0..input.len()).step_by(BLOCK) {

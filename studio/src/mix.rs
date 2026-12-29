@@ -2,9 +2,12 @@
 pub mod arrange;
 mod batch;
 pub mod cues;
+mod freeze;
 pub mod graph;
 pub mod grid;
+pub mod items;
 pub mod multitrack;
+mod relink;
 mod routing;
 use crate::{
     audio::{self, Frame},
@@ -117,6 +120,8 @@ pub enum Source {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Send {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pre: bool,
     pub to: String,
     pub level: f32,
 }
@@ -144,7 +149,7 @@ fn level(value: f32) -> Result<()> {
     ensure!((0.0..=4.0).contains(&value), "invalid linear gain");
     Ok(())
 }
-type Inputs<'a> = BTreeMap<&'a str, Vec<(&'a str, f32)>>;
+type Inputs<'a> = BTreeMap<&'a str, Vec<(&'a str, f32, bool)>>;
 pub struct Render {
     pub master: Vec<Frame>,
     pub stems: BTreeMap<String, Vec<Frame>>,
@@ -270,6 +275,7 @@ impl Mix {
         for n in &self.nodes {
             folder(path, &n.id)?;
             level(n.level)?;
+            n.check_frozen()?;
             n.arrangement.check(matches!(n.source, Source::Bus))?;
             if self.on_disk() {
                 ensure!(
@@ -283,16 +289,32 @@ impl Mix {
                 audio::MAX_FRAMES
             };
             if let Some(clips) = &n.arrangement.clips {
-                let length = match n.source {
-                    Source::Audio { frames, .. } => frames,
-                    _ => limit,
-                };
-                ensure!(
-                    clips
-                        .iter()
-                        .all(|c| c.end() <= limit && c.offset + c.frames <= length),
-                    "clip exceeds source or timeline"
-                );
+                let mut assets = BTreeSet::new();
+                for c in clips {
+                    let frames = match (&n.source, c.asset) {
+                        (Source::Audio { .. }, Some(asset)) => {
+                            ensure!(
+                                (1..=limit).contains(&asset.frames),
+                                "invalid clip asset length"
+                            );
+                            assets.insert(asset);
+                            asset.frames
+                        }
+                        (Source::Audio { frames, .. }, None) => *frames,
+                        _ => {
+                            ensure!(
+                                c.asset.is_none() && c.gain.is_none() && !c.mute && !c.reverse,
+                                "clip controls require audio"
+                            );
+                            limit
+                        }
+                    };
+                    ensure!(
+                        c.end() <= limit && c.offset + c.frames <= frames,
+                        "clip exceeds source or timeline"
+                    );
+                }
+                ensure!(assets.len() <= 255, "too many sources in one track");
             }
             crate::automation::validate(&n.trim, 0., 4.)?;
             let lanes = n
@@ -342,18 +364,19 @@ impl Mix {
                 ensure!(pending.contains_key(key.as_str()), "missing key {key}");
             }
             let mut targets = BTreeSet::new();
-            for (to, gain) in n
+            for (to, gain, pre) in n
                 .output
                 .iter()
-                .map(|id| (id, 1.))
-                .chain(n.sends.iter().map(|s| (&s.to, s.level)))
+                .map(|id| (id, 1., false))
+                .chain(n.sends.iter().map(|s| (&s.to, s.level, s.pre)))
             {
                 level(gain)?;
+                ensure!(!pre || to != "master", "pre-fader sends require a bus");
                 ensure!(targets.insert(to), "duplicate route");
                 inputs
                     .get_mut(to.as_str())
                     .with_context(|| format!("unknown bus {to}"))?
-                    .push((&n.id, gain));
+                    .push((&n.id, gain, pre));
             }
         }
         for (id, v) in &inputs {
@@ -369,7 +392,7 @@ impl Mix {
                         .is_none_or(|key| !pending.contains_key(key.as_str()))
                         && inputs
                             .get(id)
-                            .is_none_or(|v| v.iter().all(|(src, _)| !pending.contains_key(src)))
+                            .is_none_or(|v| v.iter().all(|(src, ..)| !pending.contains_key(src)))
                 })
                 .context("routing cycle")?;
             pending.remove(id);
@@ -397,12 +420,13 @@ impl Mix {
         for path in plugins.iter().map(Path::new) {
             binaries.insert(project::plugin_hash(path)?, path);
         }
+        let mut prefader = BTreeMap::new();
         let mut stems = BTreeMap::<String, Vec<Frame>>::new();
         let mut budget = 4 * (audio::MAX_FRAMES + audio::MAX_TAIL);
         for n in order {
             let mut signal = match n.source {
                 Source::Bus => {
-                    let mut data = sum(&inputs[n.id.as_str()], &stems)?;
+                    let mut data = sum(&inputs[n.id.as_str()], &stems, &prefader)?;
                     for i in n.insert.iter().chain(&n.after).filter(|i| !i.bypassed) {
                         let path = binaries
                             .get(&i.sha256)
@@ -444,6 +468,19 @@ impl Mix {
             budget = budget
                 .checked_sub(signal.len())
                 .context("mix exceeds buffer budget")?;
+            if n.sends.iter().any(|s| s.pre) {
+                budget = budget
+                    .checked_sub(signal.len())
+                    .context("pre-fader buffer budget exceeded")?;
+                prefader.insert(
+                    n.id.clone(),
+                    if n.arrangement.mute {
+                        vec![[0.; 2]; signal.len()]
+                    } else {
+                        signal.clone()
+                    },
+                );
+            }
             for (frame, pair) in signal.iter_mut().enumerate() {
                 let gain = n.level * crate::automation::gain(&n.trim, frame);
                 for (v, b) in pair.iter_mut().zip(n.arrangement.balance()) {
@@ -453,19 +490,24 @@ impl Mix {
             }
             stems.insert(n.id.clone(), signal);
         }
-        let master = sum(&inputs["master"], &stems)?;
+        let master = sum(&inputs["master"], &stems, &prefader)?;
         Ok(Render { master, stems })
     }
 }
 
-fn sum(inputs: &[(&str, f32)], stems: &BTreeMap<String, Vec<Frame>>) -> Result<Vec<Frame>> {
+fn sum(
+    inputs: &[(&str, f32, bool)],
+    stems: &BTreeMap<String, Vec<Frame>>,
+    prefader: &BTreeMap<String, Vec<Frame>>,
+) -> Result<Vec<Frame>> {
     let frames = inputs
         .iter()
-        .map(|(id, _)| stems[*id].len())
+        .map(|(id, ..)| stems[*id].len())
         .max()
         .context("empty bus")?;
     let mut result = vec![[0f32; 2]; frames];
-    for &(id, level) in inputs {
+    for &(id, level, pre) in inputs {
+        let stems = if pre { prefader } else { stems };
         for (out, input) in result.iter_mut().flatten().zip(stems[id].iter().flatten()) {
             *out += input * level;
             ensure!(out.is_finite(), "sum overflow");
@@ -495,6 +537,7 @@ mod tests {
                     level: 1.,
                     output: Some("master".into()),
                     sends: vec![Send {
+                        pre: false,
                         to: "aux".into(),
                         level: 1.,
                     }],

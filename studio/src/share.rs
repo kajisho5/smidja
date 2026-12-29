@@ -29,6 +29,9 @@ fn template(m: &Mix) -> Result<Grant> {
                     "bad asset name"
                 );
                 files.insert(sha256.clone(), false);
+                for asset in n.arrangement.clips.iter().flatten().filter_map(|c| c.asset) {
+                    files.insert(asset.key(), false);
+                }
             }
             Source::Track { .. } => anyhow::bail!("render linked projects to local WAV first"),
             _ => {}
@@ -135,7 +138,11 @@ pub fn prepare(src: &Path, permission: &Path, out: &Path, plugins: &[&str]) -> R
             }
         }
         let project = dir.join("session.json");
-        fs::write(&project, m.document()?)?;
+        let mut portable = m.clone();
+        for n in &mut portable.nodes {
+            n.arrangement.frozen = None;
+        }
+        fs::write(&project, portable.document()?)?;
         files.insert("session.json".to_owned(), checksum(&project)?);
     }
     let audio = dir.join("mix.wav");

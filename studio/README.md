@@ -4,7 +4,7 @@ desktop構成では、外部プラグインを用意せずに録音、音声の�
 
 15分を超えるWAVや分割録音は起動画面にドロップするとディスクプレイヤーで開く。操作は27・28節を参照。MusicXMLやMXLの譜面はそのままドロップすると、Pianoで音符を編集できる（31節）。
 
-0.25の配布版は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の録音とループは37節、画面録画は38節、AIと音の照合は39節を参照。
+0.26の配布版は複数素材の編集を `./ItemsDemo` で試せる。操作一覧はTracks画面で `/` を押す。MIDIと機材の例は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の録音とループは37節、画面録画は38節、AIと音の照合は39節を参照。
 
 ## まず1曲を編集する
 
@@ -911,3 +911,78 @@ busは元の主出力が同じ行をまとめる。auxは主出力を残して�
 ```
 
 ステムは各行の機材、音量、パン、ミュートを適用した後、送り先の処理より前のステレオ信号。同じ信号が個別トラックとバスの両方に含まれるので、再合成時は必要な経路だけを選ぶ。短いトラックの後ろには無音を補う。1回128ファイル、各3時間、総計48時間まで。48 kHz、32 bit浮動小数点WAV。新規フォルダーを指定し、空き容量を確認する。画面での書き出しは再生を止め、完了まで画面操作を待つ。
+
+## 53　複数のWAVを同じ行に置く
+
+配布版を展開して `./ItemsDemo` を起動する。上の行に別のWAVを挿入し、後ろの断片をミュートした例。下の線は音量トリム。再生はSpace、操作一覧は `/`、取消はZ、やり直しはY、別名保存はS。ここからの画面操作はDisk EditorのTracks画面を使う。CLI例は展開直後の配布フォルダーで上から順に実行する。
+
+| 操作 | 結果 |
+|---|---|
+| 音声行を選んでA、WAVをドロップ | カーソル位置で分割し、挿入分だけ同じ行の後続を送る。もう一度Aで解除 |
+| クリップをクリックしてQ | 選択に追加、もう一度で除外。上端の線で確認。Shift＋Qで全解除 |
+| Ctrl＋A、Ctrl＋Q | 全行、または今の行の編集可能な音声を選択。Shift併用でF5〜F6と重なるものに限定 |
+| Alt＋Q | 同じ素材を使うクリップをまとめて選択 |
+| Shift＋左右、Shift＋D、Delete | 10 ms移動、選択全体の幅だけ後ろへ複製、選択を削除 |
+| U、V | 個別ミュート、逆再生を切替。行全体のミュートはM |
+| 停止中にShift＋J | 同じ行で連続してQ選択した音声を、空白・フェード込みで新しい1素材に結合。行のFXは編集可能なまま残る |
+
+一括編集では選択を確定するとマークを解除する。無効な重なりや負の位置になる候補は採用しない。クロスフェードの両側は一緒に選ぶ。CLIのクリップ番号は各行の時刻順で1から。位置は48 kHzのフレーム。placeは空きに置き、insertは後続を送り、replaceは重なった部分を差し替える。
+
+```sh
+./smidja mix-items Example/disk.json Example/added.json insert Part-A Example/asset-16e*.wav 48013
+./smidja mix-items Example/added.json Example/gain.json gain Part-A:2 0.375
+./smidja mix-items Example/gain.json Example/quiet.json mute Part-A:3 on
+./smidja mix-items Example/quiet.json Example/rev.json reverse Part-A:2,Part-B:1
+./smidja mix-items Example/rev.json Example/glued.json glue Part-A 1 3
+./smidja mix-items Example/glued.json Example/shifted.json move Part-A:1,Part-B:1 480
+./smidja mix-relink Example/shifted.json
+```
+
+mix-relinkは参照WAVの不足と破損を確認する。不足時は末尾にバックアップフォルダーを指定すると、直下の通常のWAVでSHA-256が一致するものをコピーする。一部しか見つからなければ復元済みのファイルを残し、残りを報告して失敗終了する。既存ファイルの内容が違うときは上書きしない。対象はプロジェクト用に取り込んだ後のWAV。元録音の形式が違う場合は一致しない。プロジェクト共有にはミュート部分や使わなかった範囲を含む参照素材全体の許諾が必要。
+
+## 54　パンチ録音とテイクからの区間採用
+
+1. ループを切り、F5とF6で録音区間を指定する。最短10 ms。Shift＋Rで最大1秒前から再生し、区間だけを新しい行に録音する。末尾で自動停止する。元の行は残る。
+2. ループを使い通常録音した場合は、採用したい周の行でShift＋Tを押す。同じ録音で作られた別の周だけをミュートする。グループ情報のある音声・MIDIに対応する。
+3. 区間合成では、採用先の音声行でF2を押す。F5とF6で範囲を決め、コピー元の音声行でF3を押す。**二重再生を防ぐにはコピー元の行をMでミュートしておく。** 行のミュートや機材はコピーされない。素材とクリップ固有の音量・ミュート・逆再生は引き継ぐ。
+4. 元の1クリップに収まる区間を選ぶ。クロスフェードやフェードの途中など、残す音を変えてしまう切り方は拒否する。境界の自動フェードは未実装。取消はZ。
+
+```sh
+./smidja mix-edit Example/disk.json Example/takes.json Part-B mute on
+./smidja mix-items Example/takes.json Example/comp.json comp Part-A Part-B 48000 96000
+./smidja mix Example/comp.json comp.wav
+```
+
+## 55　センド、音量書き込み、フリーズ
+
+- Shift＋F11で選択行から新規バスへ0.25倍で送る。Hで選んだ既存バスにも、送信側の行でWを押すとセンドを作れる。Wでプリ／ポストを切り替え、Shift＋上下で送信量を変える。Shift＋Wで削除。バスの入力がなくなる操作や循環は拒否する。
+- プリは行の機材の後、音量トリム・フェーダー・パンの前。ミュートは両方に効く。古い曲と新しいセンドの初期値はポスト。
+- Ctrl＋上下で、再生中でも現在位置にトリムを0.05刻みで書き込む。手前に最大10 msの移行区間を設ける。線と点が現れ、次の既存点まで直線補間、次の点がなければその値を保持する。1レーン2,048点まで。連続したTouchやLatchは未対応。
+- 停止中にF1で音声またはMIDIの機材までをステレオWAVに固定する。FRZの行で再度F1を押すと解除する。元のクリップと機材を戻し、固定後に調整した音量・トリム・パン・経路は残す。MIDIは解除時点のテンポに従う。外部キー入力、バス、リンクした曲の凍結は未対応。
+
+```sh
+./smidja mix-route Example/disk.json Example/parallel.json aux Monitor Part-A 0.25
+./smidja mix-route Example/parallel.json Example/pre.json tap Part-A Monitor pre
+./smidja mix-route Example/pre.json Example/post.json tap Part-A Monitor post
+./smidja mix-freeze Example/disk-fx.json Example/frozen.json Keys FX/*.clap
+./smidja mix Example/frozen.json frozen.wav
+./smidja mix-thaw Example/frozen.json Example/thawed.json Keys
+./smidja mix Example/thawed.json restored.wav FX/*.clap
+./smidja compare frozen.wav restored.wav
+```
+
+解除には同じ場所のfreeze-*.jsonと元の素材、解除後の再生には元の機材が必要。ローカルでバックアップするときはフォルダー全体を保存する。共有用に書き出すと、凍結行は通常のWAV行になる。復元用データは共有しない。別の行が参照する素材は共有対象に残る。
+
+## 56　音程と長さを別々に変える、出力を測る
+
+停止中に音声クリップを選び、英語配列のセミコロンと引用符のキーで半音下げる・上げる。Shift併用で長さを90%・110%にする。CLIでは変換後のフレーム数と半音数を指定する。長さは0.5〜2倍、変換前後とも0.1秒以上、移調は±12半音。後続を動かさずに重なる場合は拒否する。
+
+```sh
+./smidja mix-items Example/disk.json Example/stretch.json stretch Part-A 1 240000 2
+./smidja mix Example/stretch.json stretch.wav
+./smidja loudness stretch.wav
+```
+
+変換にはrubberbandフィルター付きFFmpegを使う。指定長に合わせて末尾を切るか無音を補う。変換中は処理完了を待つ。変換結果は独立したWAVとして保存し、再生時のFFmpegは不要。繰り返し変換すると音質が変わるので、別の設定は取消後に試す。
+
+測定はFFmpegのebur128で48 kHzのモノラル・ステレオWAVに対して行う。統合ラウドネスはLUFS、レンジはLU、真ピークはdBTP。無音や測定時間が足りない項目はnull。0.4秒未満は統合値、3秒未満はレンジを出さない。書き出した音量は変更しない。

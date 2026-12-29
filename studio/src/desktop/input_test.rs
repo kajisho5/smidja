@@ -349,6 +349,79 @@ fn keyboard_and_disk_windows() -> Result<()> {
         }
     }
     check_proposal_history(&sdl)?;
+    let mut chosen = result.clone();
+    chosen.choose_take(4)?;
+    assert!(chosen.nodes[3].arrangement.mute && !chosen.nodes[4].arrangement.mute);
+    assert_eq!(
+        chosen.nodes[0].arrangement.mute,
+        result.nodes[0].arrangement.mute
+    );
+    chosen.choose_take(3)?;
+    assert_eq!(chosen.document()?, result.document()?);
+    // Simulate a bounded punch after one second of transport pre-roll.
+    let punch_path = Path::new("punch.json");
+    let m = Mix::disk_session(punch_path, &["keys-001.wav"])?;
+    let sender = events.event_sender();
+    let controller = std::thread::spawn(move || {
+        let press = |k| {
+            std::thread::sleep(Duration::from_millis(120));
+            sender.push_event(key(k)).unwrap()
+        };
+        for k in [
+            Keycode::Slash,
+            Keycode::Escape,
+            Keycode::F1,
+            Keycode::F1,
+            Keycode::F2,
+            Keycode::Right,
+            Keycode::F5,
+            Keycode::Right,
+            Keycode::F6,
+        ] {
+            press(k)
+        }
+        let mut rec = key(Keycode::R);
+        if let Event::KeyDown { keymod, .. } = &mut rec {
+            *keymod = sdl2::keyboard::Mod::LSHIFTMOD;
+        }
+        sender.push_event(rec).unwrap();
+        std::thread::sleep(Duration::from_millis(2700));
+        for k in [Keycode::F3, Keycode::Z, Keycode::Y] {
+            press(k);
+        }
+        let mut aux = key(Keycode::F11);
+        if let Event::KeyDown { keymod, .. } = &mut aux {
+            *keymod = sdl2::keyboard::Mod::LSHIFTMOD;
+        }
+        sender.push_event(aux).unwrap();
+        press(Keycode::W);
+        press(Keycode::Space);
+        std::thread::sleep(Duration::from_millis(250));
+        let mut point = key(Keycode::Down);
+        if let Event::KeyDown { keymod, .. } = &mut point {
+            *keymod = sdl2::keyboard::Mod::LCTRLMOD;
+        }
+        sender.push_event(point).unwrap();
+        for k in [Keycode::Space, Keycode::S, Keycode::Escape, Keycode::Escape] {
+            press(k)
+        }
+    });
+    stream::tracks::run(punch_path, m, &[])?;
+    controller.join().unwrap();
+    let punch = Mix::read(Path::new("punch-001.json"))?;
+    assert_eq!(punch.nodes.len(), 3);
+    assert_eq!(punch.nodes[0].trim.last().unwrap().value, 0.95);
+    // Punch returns to the In mark before transport resumes.
+    assert!(punch.nodes[0].trim.last().unwrap().frame > 48000);
+    assert!(punch.nodes[0].sends[0].pre);
+    assert_eq!(punch.nodes[0].sends[0].to, punch.nodes[2].id);
+    assert!(punch.nodes[0].arrangement.frozen.is_none());
+    let take = punch.nodes[1].clips(punch_path)?[0];
+    assert_eq!((take.start, take.frames), (48000, 48000));
+    let spans = punch.nodes[0].clips(punch_path)?;
+    assert_eq!(spans.len(), 3);
+    assert_eq!(spans[1].asset, Some(punch.nodes[1].asset()?));
+    assert_eq!((spans[2].start, spans[2].offset), (96000, 96000));
     Ok(())
 }
 

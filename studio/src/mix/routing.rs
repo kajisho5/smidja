@@ -4,7 +4,7 @@ use super::{Mix, Send, Source};
 use anyhow::{Context, Result, bail, ensure};
 
 impl Mix {
-    fn row(&self, id: &str) -> Result<usize> {
+    pub(super) fn row(&self, id: &str) -> Result<usize> {
         self.nodes
             .iter()
             .position(|n| n.id == id)
@@ -52,6 +52,7 @@ impl Mix {
                     .clone()
                     .or_else(|| Some("master".into()));
                 self.nodes[i].sends.push(Send {
+                    pre: false,
                     to: (*name).into(),
                     level,
                 });
@@ -59,6 +60,19 @@ impl Mix {
             ["output", from, to] => {
                 let i = self.row(from)?;
                 self.nodes[i].output = Some((*to).into());
+            }
+            ["tap", from, to, mode] => {
+                let i = self.row(from)?;
+                let send = self.nodes[i]
+                    .sends
+                    .iter_mut()
+                    .find(|s| s.to == *to)
+                    .context("no such send")?;
+                send.pre = match *mode {
+                    "pre" => true,
+                    "post" => false,
+                    _ => bail!("use pre or post"),
+                };
             }
             ["send", from, to, gain] => {
                 let i = self.row(from)?;
@@ -72,6 +86,7 @@ impl Mix {
                         sends[j].level = level
                     } else {
                         sends.push(Send {
+                            pre: false,
                             to: (*to).into(),
                             level,
                         });

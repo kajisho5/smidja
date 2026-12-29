@@ -36,7 +36,10 @@ struct Track {
 }
 struct Stage {
     track: Option<Track>,
-    inputs: Edges,
+    inputs: Vec<(usize, f32, bool)>,
+    // A pre-fader tap shares its source lag. Allocate only for used, unmuted taps.
+    prefader: Vec<Frame>,
+    tap: bool,
     end: usize,
     warm_from: usize,
     trim: crate::automation::Lane,
@@ -168,6 +171,8 @@ impl Graph {
                 let mut stage = Stage {
                     track: None,
                     inputs: vec![],
+                    prefader: vec![],
+                    tap: n.sends.iter().any(|s| s.pre) && !n.arrangement.mute,
                     end: 0,
                     warm_from: 0,
                     level: n.level,
@@ -188,9 +193,9 @@ impl Graph {
                 let mut origin = 0;
                 match n.source {
                     Source::Bus => {
-                        for &(name, gain) in &inputs[n.id.as_str()] {
+                        for &(name, gain, pre) in &inputs[n.id.as_str()] {
                             let idx: usize = ids[name];
-                            stage.inputs.push((idx, gain));
+                            stage.inputs.push((idx, gain, pre));
                             stage.end = stage.end.max(graph.stages[idx].end);
                             stage.upstream = stage.upstream.max(graph.stages[idx].lag);
                         }
@@ -324,10 +329,17 @@ impl Graph {
                         .window
                         .resize(graph.delay - stage.lag + BLOCK, [0.; 2]);
                 }
+            }
+            for s in &mut graph.stages {
+                if s.tap {
+                    s.prefader.resize(graph.delay - s.lag + BLOCK, [0.; 2]);
+                }
+            }
+            if graph.delay > 0 {
                 graph.prime_buses().map_err(anyhow::Error::msg)?;
             }
             graph.display = mix.nodes.iter().map(|n| ids[n.id.as_str()]).collect();
-            for &(name, gain) in &inputs["master"] {
+            for &(name, gain, _) in &inputs["master"] {
                 let idx = ids[name];
                 graph.master.push((idx, gain));
                 graph.frames = graph.frames.max(graph.stages[idx].end);
@@ -377,6 +389,9 @@ impl Graph {
             let buf = &mut stage.signal[..n];
             buf.fill([0.; 2]);
             if WARM && delay == 0 && (tick + n <= stage.warm_from || tick >= stage.end) {
+                if stage.tap {
+                    stage.prefader[..n].fill([0.; 2]);
+                }
                 continue;
             }
             let skip = stage.upstream.saturating_sub(tick).min(n);
@@ -387,9 +402,15 @@ impl Graph {
                     t.process(prior, at, stage.end, &mut buf[skip..], skip)?;
                 }
             } else {
-                for &(idx, gain) in &stage.inputs {
+                for &(idx, gain, pre) in &stage.inputs {
                     let src = &prior[idx];
-                    let data = if delay == 0 {
+                    let data = if pre {
+                        if !src.tap {
+                            continue;
+                        }
+                        let begin = delay - stage.upstream;
+                        &src.prefader[begin..begin + n]
+                    } else if delay == 0 {
                         &src.signal[..n]
                     } else {
                         let begin = delay - stage.upstream;
@@ -407,6 +428,10 @@ impl Graph {
                     let pad = stage.lag.saturating_sub(tick).min(n);
                     buf[..pad].fill([0.; 2]);
                 }
+            }
+            if stage.tap {
+                let start = delay - stage.lag;
+                stage.prefader[start..start + n].copy_from_slice(buf);
             }
             for (j, frame) in buf[stage.lag.saturating_sub(tick).min(n)..]
                 .iter_mut()
@@ -437,6 +462,9 @@ impl Graph {
             if delay > 0 {
                 s.signal[..n].copy_from_slice(&s.window[..n]);
                 s.window.copy_within(n..n + delay - s.lag, 0);
+                if s.tap {
+                    s.prefader.copy_within(n..n + delay - s.lag, 0);
+                }
             }
             if !WARM && tick >= delay {
                 for v in s.signal[..n].iter().flatten() {
@@ -535,7 +563,7 @@ impl Graph {
                     prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
                 }
             }
-            for &(k, _) in &s.inputs {
+            for &(k, ..) in &s.inputs {
                 prior[k].warm_from = prior[k].warm_from.min(s.warm_from);
             }
             first = first.min(s.warm_from);
@@ -545,6 +573,7 @@ impl Graph {
     fn reset(&mut self) -> ProcessResult {
         for s in &mut self.stages {
             s.window.fill([0.; 2]);
+            s.prefader.fill([0.; 2]);
             s.level = s.target;
             s.ramp = 0;
             if let Some(track) = &mut s.track {
