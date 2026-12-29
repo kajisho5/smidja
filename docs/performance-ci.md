@@ -1,10 +1,21 @@
 # Linux版の性能を継続して確認する
 
-[Linux DAW performance](https://github.com/kajisho5/smidja/actions/workflows/performance.yml) は全ブランチへのpush、プルリクエストの作成・更新・再オープン、手動実行で動く。複数コミットの一括pushでは先端を測る。PRではGitHubのマージ結果を測る。
+[Linux DAW performance](https://github.com/kajisho5/smidja/actions/workflows/performance.yml) は全ブランチへのpush、プルリクエストの作成・更新・再オープン、手動実行、毎日03:23（日本時間）の定期実行で動く。予約時刻はランナーの混雑で遅れることがある。複数コミットの一括pushでは先端を測る。PRではGitHubのマージ結果を測る。
+
+## 4つの試験
+
+同じビルドを4台の独立したUbuntuランナーで並行して測る。試験間ではマシンが異なるため、各ジョブ内の数値を比較する。1件の失敗でほかの計測を中断しない。
+
+| ジョブ | 素材と処理 | チェック内容 |
+|---|---|---|
+| standard | ステレオ8本、30秒 | 起動、停止と再生のCPU・RSS、WAV出力時間、全サンプル |
+| wide | ステレオ64本、各12秒 | 現行上限で同じ項目を検査 |
+| fx | ステレオ8本、各12秒、各トラックに4段のCLAP | 合計32インスタンス。余韻を含めたPCMと性能を比較 |
+| soak | ステレオ8本、65秒を繰り返し再生 | 連続再生の音声、再生線、CPU・RSSの増加を監視 |
 
 ## 結果の見方
 
-Actionsの各実行のSummaryに基準版と対象版のSHA、各項目の中央値、差、許容上限、超過した回数が出る。赤いチェックのときは、まず性能低下と計測失敗を区別する。
+standard、wide、fxの各ジョブのSummaryに基準版と対象版のSHA、各項目の中央値、差、許容上限、超過した回数が出る。赤いチェックのときは、まず性能低下と計測失敗を区別する。
 
 - **FAIL** は、対象版の中央値が上限を超え、かつ5組のうち3組以上で各回の上限も超えた項目。差は対象版から基準版を引いた値。CPUは1コアを100%としたパーセントポイント差。
 - **Measurement incomplete** はビルド失敗、再生線の停止、PCM不一致などで測定が完了しなかった場合。ジョブのログで原因を確認する。
@@ -24,11 +35,21 @@ Actionsの各実行のSummaryに基準版と対象版のSHA、各項目の中央
 
 [0.31.0の基準コミット](https://github.com/kajisho5/smidja/commit/9a0b71c9db9f3d324587fdf303a1376626f3efec) と対象版を同じUbuntuランナーでsccacheを使ってreleaseビルドする。基準を固定することで、小さな負荷増加の累積も追える。基準の更新は変更理由と新旧の結果を確認した上でワークフローの `BASELINE` とこの文書を同時に修正する。
 
-Rustで異なるテスト信号を8本生成し、基準版で共通のディスクプロジェクトを作る。48 kHz、ステレオ、各30秒、等倍、FXなし。各版の書き出しを1回ずつ予備実行し、5組の試行で先に動かす版を交互に入れ替える。WAVの書き出し時間にはプロセスの起動と終了を含める。毎回、288万サンプルを生成時の合計値と照合する。
+Rustでトラックごとに異なるテスト信号を生成し、基準版で共通のディスクプロジェクトを作る。48 kHz、ステレオ、等倍、長さは上表の通り。各版の書き出しを1回ずつ予備実行し、5組の試行で先に動かす版を交互に入れ替える。WAVの書き出し時間にはプロセスの起動と終了を含める。standardとwideは全サンプルを生成時の合計値と照合する。
+
+fxは指定リビジョンのVOLUNDでSMIDJAのEQとコンプレッサーをビルドし、両版で同じバイナリを使う。順にEQ（mid +3）、コンプ（threshold −52）、EQ（high −3）、コンプ（threshold −58）。処理で波形が変化することを確認し、基準版の出力を正解として全試行を照合する。プラグイン自体の旧版比較は含まない。
 
 Xvfbの1280×900画面で、起動から再生線の表示を検出するまでを計測する。停止中3秒、再生中5秒のCPU時間と各区間末の常駐メモリをLinuxのprocfsから読み、再生線の移動も検証する。計測対象はエディター本体。配色や表示位置を変えるときは [画面検出](../studio/examples/performance/main.rs) も確認する。
 
 これは仮想音声出力での相対比較。実機の低遅延性能、音切れ、FXやMIDIの負荷は別途検証する。[Ardourとの比較](performance-031.md)とは信号や起動検出、待機時間が異なる。
+
+## 連続再生の判定
+
+pushとPRは100秒、定期実行と手動実行は1,800秒。基準版で作ったプロジェクトを対象版だけで再生する。65秒は1分のループキャッシュ上限を超えるので、周回後も読み込みが続く。10秒おきに再生線の進行とCPU・RSSを記録し、結果を `timeline.json` に残す。
+
+- 20・30・40秒付近の3点の中央値と最後の3点の中央値を比較する。RSSが16 MiB超、またはCPUが5ポイント超増えた場合は失敗。
+- SDLのディスク出力で仮想デバイスへ送ったステレオ音声を収録し、ループ境界も含め、左右の全サンプルを合計値と照合する。開始前と停止時の無音を除き、欠落、余分な無音、順序のずれ、1秒以上の無音の末尾を検知する。収録ファイルは一時ディレクトリ内だけに置く。
+- 仮想デバイスの時計は実時間と異なる。検証できた音声の秒数が経過時間の90〜120%を外れた場合も失敗。実機のオーディオドライバーの限界やクロック精度を示す値ではない。
 
 ## 手元で再現する
 
@@ -43,7 +64,10 @@ git worktree add --detach "$tmp/reference" 9a0b71c9db9f3d324587fdf303a1376626f3e
 (cd studio && cargo test --locked --release --features desktop --example performance)
 (cd studio && cargo build --locked --release --features desktop --bin smidja --example performance)
 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-  timeout 300 studio/target/release/examples/performance \
+  timeout 600 studio/target/release/examples/performance \
   "$tmp/reference/studio/target/release/smidja" studio/target/release/smidja "$tmp/results"
 git worktree remove "$tmp/reference"
 ```
+
+
+最後の計測コマンドの末尾に `wide`、`fx "studio/plugins/eq/build/SMIDJA EQ.clap" "studio/plugins/compressor/build/SMIDJA Compressor.clap"`、または `soak 100` を付けて切り替える。出力先は試験ごとに分ける。FXは[操作ガイド](../studio/README.md)の手順で先に作る。30分の試験は `soak 1800` とし、timeoutを1,980秒以上に延ばす。

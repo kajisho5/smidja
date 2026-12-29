@@ -1,21 +1,67 @@
 //! Linux end-to-end benchmark. Both binaries use the same project and X server.
 mod report;
+mod soak;
 
 use anyhow::{Context, Result, bail, ensure};
 use report::{RUNS, Sample};
 use std::{
     env, fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
 
 const RATE: u32 = 48_000;
-const SAMPLES: usize = RATE as usize * 30 * 2;
+
 const PROJECT: &str = "mix.json";
 
-fn project(reference: &Path) -> Result<Vec<f32>> {
+struct Scenario {
+    title: &'static str,
+    tracks: usize,
+    seconds: usize,
+    plugins: Vec<PathBuf>,
+    soak: Option<u64>,
+}
+
+impl Scenario {
+    fn parse(args: &[std::ffi::OsString]) -> Result<Self> {
+        let mut case = Self {
+            title: "8 stereo tracks · 30 s",
+            tracks: 8,
+            seconds: 30,
+            plugins: vec![],
+            soak: None,
+        };
+        match args {
+            [] => (),
+            [kind] if kind == "standard" => (),
+            [kind] if kind == "wide" => {
+                case.title = "64 stereo tracks · 12 s";
+                case.tracks = 64;
+                case.seconds = 12;
+            }
+            [kind, eq, comp] if kind == "fx" => {
+                case.title = "8 stereo tracks × 4 CLAP inserts · 12 s";
+                case.seconds = 12;
+                case.plugins = vec![fs::canonicalize(eq)?, fs::canonicalize(comp)?];
+            }
+            [kind, time] if kind == "soak" => {
+                let duration = time.to_str().context("invalid duration")?.parse()?;
+                ensure!(
+                    (100..=3600).contains(&duration) && duration % 10 == 0,
+                    "soak seconds must be 100..3600 in steps of 10"
+                );
+                case.seconds = 65;
+                case.soak = Some(duration);
+            }
+            _ => bail!("expected standard, wide, fx EQ.clap COMP.clap or soak SECONDS"),
+        }
+        Ok(case)
+    }
+}
+
+fn project(reference: &Path, case: &Scenario) -> Result<Vec<f32>> {
     let mut create = Command::new(reference);
     create.args(["session-disk", PROJECT]);
     let spec = hound::WavSpec {
@@ -24,9 +70,9 @@ fn project(reference: &Path) -> Result<Vec<f32>> {
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
-    let mut sum = vec![0.0; SAMPLES];
+    let mut sum = vec![0.0; RATE as usize * case.seconds * 2];
     let mut state = 91u32;
-    for i in 0..8 {
+    for i in 0..case.tracks {
         let name = format!("track{i}.wav");
         let mut file = hound::WavWriter::create(&name, spec)?;
         // Distinct, deterministic noise. Powers of two keep the sum exact.
@@ -40,16 +86,75 @@ fn project(reference: &Path) -> Result<Vec<f32>> {
         create.arg(name);
     }
     ensure!(create.status()?.success(), "session-disk failed");
+    if !case.plugins.is_empty() {
+        insert_chain(reference, &case.plugins)?;
+        let dry = sum;
+        render(reference, &case.plugins)?;
+        let mut output = hound::WavReader::open("output.wav")?;
+        let wet: Vec<f32> = output.samples().collect::<Result<_, _>>()?;
+        ensure!(
+            wet.len() >= dry.len()
+                && wet[..dry.len()] != dry
+                && wet.iter().all(|x| x.is_finite())
+                && wet.iter().any(|x| x.abs() > 0.001),
+            "invalid reference FX render"
+        );
+        fs::remove_file("output.wav")?;
+        return Ok(wet);
+    }
     Ok(sum)
 }
 
-fn export(exe: &Path, sum: &[f32]) -> Result<f64> {
+// Obtain real VOLUND product IDs, parameter values and hashes from the host.
+// Replicate that exact four-slot chain across all tracks, with no bypasses.
+fn insert_chain(exe: &Path, plugins: &[PathBuf]) -> Result<()> {
+    let mut input = PROJECT.to_string();
+    for (i, (param, value)) in [
+        ("mid", "3"),
+        ("threshold", "-52"),
+        ("high", "-3"),
+        ("threshold", "-58"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let output = format!("insert{i}.json");
+        let status = Command::new(exe)
+            .args(["mix-chain", &input, &output, "track0", "add"])
+            .arg(&plugins[i % 2])
+            .args([param, value])
+            .status()?;
+        ensure!(status.success(), "FX insert {i} failed");
+        input = output;
+    }
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(input)?)?;
+    let nodes = doc["nodes"].as_array_mut().context("missing tracks")?;
+    ensure!(nodes.len() == 8, "wrong track count");
+    let chain = nodes[0]["after"].clone();
+    ensure!(
+        chain.as_array().is_some_and(|slots| slots.len() == 4),
+        "missing FX"
+    );
+    for track in &mut nodes[1..] {
+        track["after"] = chain.clone();
+    }
+    fs::write(PROJECT, serde_json::to_vec_pretty(&doc)?)?;
+    Ok(())
+}
+
+fn render(exe: &Path, plugins: &[PathBuf]) -> Result<f64> {
     let start = Instant::now();
     let status = Command::new(exe)
         .args(["mix", PROJECT, "output.wav"])
+        .args(plugins)
         .status()?;
     let ms = start.elapsed().as_secs_f64() * 1000.;
     ensure!(status.success(), "mix failed");
+    Ok(ms)
+}
+
+fn export(exe: &Path, sum: &[f32], plugins: &[PathBuf]) -> Result<f64> {
+    let ms = render(exe, plugins)?;
     let mut file = hound::WavReader::open("output.wav")?;
     let spec = file.spec();
     ensure!(
@@ -138,11 +243,19 @@ impl Drop for Editor {
     }
 }
 
-fn measure(exe: &Path, hz: f64, sum: &[f32]) -> Result<Sample> {
+fn open(exe: &Path, case: &Scenario) -> Result<(Editor, f64)> {
     let start = Instant::now();
+    let mut command = Command::new(exe);
+    if case.soak.is_some() {
+        command
+            .env("SDL_AUDIODRIVER", "disk")
+            .env("SDL_DISKAUDIOFILE", soak::FILE)
+            .env("SDL_DISKAUDIODELAY", "10");
+    }
     let mut editor = Editor(
-        Command::new(exe)
+        command
             .args(["studio", PROJECT])
+            .args(&case.plugins)
             .stdin(Stdio::null())
             .spawn()?,
     );
@@ -167,12 +280,30 @@ fn measure(exe: &Path, hz: f64, sum: &[f32]) -> Result<Sample> {
         ],
     )?;
     sleep(Duration::from_millis(600));
+    Ok((editor, ready))
+}
+
+fn measure(exe: &Path, hz: f64, sum: &[f32], case: &Scenario) -> Result<Sample> {
+    let (editor, ready) = open(exe, case)?;
+    let pid = editor.0.id();
     let (idle, idle_rss) = usage(pid, hz, 3)?;
     tool("xdotool", &["key", "space"])?;
     sleep(Duration::from_millis(600));
     let from = cursor()?.context("missing playhead at start")?;
     let (play, play_rss) = usage(pid, hz, 5)?;
     ensure!(cursor()?.is_some_and(|x| x > from + 80), "playhead stalled");
+    stop(editor)?;
+    Ok([
+        ready,
+        idle_rss,
+        play_rss,
+        idle,
+        play,
+        export(exe, sum, &case.plugins)?,
+    ])
+}
+
+fn stop(mut editor: Editor) -> Result<()> {
     tool("xdotool", &["key", "space", "Escape"])?;
     let stop = Instant::now();
     loop {
@@ -183,14 +314,15 @@ fn measure(exe: &Path, hz: f64, sum: &[f32]) -> Result<Sample> {
         ensure!(stop.elapsed().as_secs() < 5, "editor did not exit");
         sleep(Duration::from_millis(25));
     }
-    Ok([ready, idle_rss, play_rss, idle, play, export(exe, sum)?])
+    Ok(())
 }
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [base, head, dest] = args.as_slice() else {
+    let [base, head, dest, options @ ..] = args.as_slice() else {
         bail!("performance BASE_EXE HEAD_EXE OUTPUT_DIR")
     };
+    let case = Scenario::parse(options)?;
     let binaries = [fs::canonicalize(base)?, fs::canonicalize(head)?];
     fs::create_dir_all(dest)?;
     let dest = fs::canonicalize(dest)?;
@@ -200,18 +332,26 @@ fn main() -> Result<()> {
     ensure!(hz > 0., "invalid clock rate");
     let scratch = tempfile::tempdir()?;
     env::set_current_dir(scratch.path())?;
-    let sum = project(&binaries[0])?;
+    let sum = project(&binaries[0], &case)?;
+    if let Some(seconds) = case.soak {
+        return soak::run(&binaries[1], hz, &case, &sum, seconds, &dest);
+    }
     let mut rounds = [[[0.; 6]; 2]; RUNS];
     for exe in &binaries {
-        export(exe, &sum).context("warm-up export")?;
+        export(exe, &sum, &case.plugins).context("warm-up export")?;
     }
     for (i, pair) in rounds.iter_mut().enumerate() {
         for j in [i % 2, 1 - i % 2] {
-            let sample = measure(&binaries[j], hz, &sum)
+            let sample = measure(&binaries[j], hz, &sum, &case)
                 .with_context(|| format!("round {} binary {j}", i + 1))?;
             println!("round {} binary {j} {sample:?}", i + 1);
             pair[j] = sample;
         }
     }
-    report::write(&dest, &rounds.map(|r| r[0]), &rounds.map(|r| r[1]))
+    report::write(
+        &dest,
+        case.title,
+        &rounds.map(|r| r[0]),
+        &rounds.map(|r| r[1]),
+    )
 }

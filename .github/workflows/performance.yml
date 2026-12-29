@@ -5,18 +5,21 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '23 18 * * *' # 03:23 JST
 
 permissions:
   contents: read
 
+env:
+  # Keep the reference fixed so small slowdowns cannot accumulate unnoticed.
+  BASELINE: 9a0b71c9db9f3d324587fdf303a1376626f3efec
+
 jobs:
-  benchmark:
-    name: Startup, memory, CPU and WAV export
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # Keep the reference fixed so small slowdowns cannot accumulate unnoticed.
-      BASELINE: 9a0b71c9db9f3d324587fdf303a1376626f3efec
       RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@v4
@@ -28,40 +31,102 @@ jobs:
           ref: ${{ env.BASELINE }}
           path: reference
           persist-credentials: false
-      - name: Install build and measurement tools
+      - name: Install build tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y sccache libsdl2-dev xvfb xauth xdotool imagemagick
-          mkdir results
-          {
-            echo "reference=$(git -C reference rev-parse HEAD)"
-            echo "candidate=$(git -C candidate rev-parse HEAD)"
-            rustc -Vv
-            lscpu
-          } | tee results/environment.txt
+          sudo apt-get install -y sccache libsdl2-dev
       - name: Test regression detection and build both editors
         run: |
           (cd candidate/studio && cargo test --locked --release --features desktop --example performance)
           (cd reference/studio && cargo build --locked --release --features desktop --bin smidja)
           (cd candidate/studio && cargo build --locked --release --features desktop --bin smidja --example performance)
+          mkdir tools
+          cp reference/studio/target/release/smidja tools/base
+          cp candidate/studio/target/release/smidja tools/head
+          cp candidate/studio/target/release/examples/performance tools/bench
+          {
+            echo "reference=$(git -C reference rev-parse HEAD)"
+            echo "candidate=$(git -C candidate rev-parse HEAD)"
+            rustc -Vv
+          } | tee tools/build.txt
+      - name: Forge the same VOLUND inserts for both editors
+        run: |
+          rev=$(cat candidate/studio/release/volund-rev)
+          git init -q volund
+          git -C volund fetch --depth=1 https://github.com/kajisho5/volund.git "$rev"
+          git -C volund checkout --detach FETCH_HEAD
+          test "$(git -C volund rev-parse HEAD)" = "$rev"
+          (cd volund && cargo build --locked --release --target-dir target)
+          export VOLUND_ROOT="$PWD/volund"
+          tool="$VOLUND_ROOT/target/release/volund"
+          for model in compressor eq; do
+            (cd "candidate/studio/plugins/$model" && "$tool" check && "$tool" forge)
+          done
+          cp 'candidate/studio/plugins/eq/build/SMIDJA EQ.clap' tools/
+          cp 'candidate/studio/plugins/compressor/build/SMIDJA Compressor.clap' tools/
+          echo "volund=$rev" >> tools/build.txt
+          (cd tools && sha256sum *.clap) >> tools/build.txt
+          for revision in reference candidate; do
+            (cd "$revision/studio"
+             cargo metadata --format-version 1 --locked --features desktop --filter-platform x86_64-unknown-linux-gnu > "$RUNNER_TEMP/meta.json"
+             cargo run --locked --release --features desktop --example distribution -- \
+               "$RUNNER_TEMP/meta.json" "$VOLUND_ROOT" "$GITHUB_WORKSPACE/tools/licenses-$revision")
+          done
           sccache --show-stats
-      - name: Measure five pairs and check PCM
+      - uses: actions/upload-artifact@v4
+        with:
+          name: performance-tools
+          path: tools/
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  benchmark:
+    name: Linux DAW / ${{ matrix.case }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [standard, wide, fx, soak]
+    env:
+      CASE: ${{ matrix.case }}
+      SOAK_SECONDS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1800' || '100' }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: performance-tools
+          path: tools
+      - name: Prepare isolated display
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libsdl2-2.0-0 xvfb xauth xdotool imagemagick
+          chmod +x tools/{base,head,bench}
+          mkdir results
+          cat tools/build.txt > results/environment.txt
+          lscpu >> results/environment.txt
+      - name: Measure and check audio
         env:
           SDL_VIDEODRIVER: x11
           SDL_AUDIODRIVER: dummy
         shell: bash
         run: |
           export HOME="$(mktemp -d)"
+          args=("$CASE")
+          limit=600
+          case "$CASE" in
+            fx) args+=("tools/SMIDJA EQ.clap" "tools/SMIDJA Compressor.clap") ;;
+            soak) args+=("$SOAK_SECONDS"); limit=$((SOAK_SECONDS + 180)) ;;
+          esac
           xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
-            timeout 300 candidate/studio/target/release/examples/performance \
-            reference/studio/target/release/smidja candidate/studio/target/release/smidja \
-            results 2>&1 | tee results/run.log
+            timeout "$limit" tools/bench tools/base tools/head results "${args[@]}" \
+            2>&1 | tee results/run.log
       - name: Show results even on regression
         if: always()
         run: |
           {
-            printf 'Reference `%s` · Candidate `%s`\n' "$BASELINE" "$GITHUB_SHA"
-            echo
+            printf 'Reference `%s` · Candidate `%s` · %s\n\n' "$BASELINE" "$GITHUB_SHA" "$CASE"
             if test -s results/summary.md; then
               cat results/summary.md
             else
@@ -71,7 +136,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: smidja-performance-${{ github.sha }}-${{ github.run_attempt }}
+          name: smidja-performance-${{ matrix.case }}-${{ github.sha }}-${{ github.run_attempt }}
           path: results/
           retention-days: 90
           if-no-files-found: warn

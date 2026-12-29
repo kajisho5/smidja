@@ -61,10 +61,10 @@ fn compare(base: &Series, head: &Series, index: usize) -> Metric {
     }
 }
 
-pub fn write(dest: &Path, base: &Series, head: &Series) -> Result<()> {
+pub fn write(dest: &Path, title: &str, base: &Series, head: &Series) -> Result<()> {
     let metrics: Vec<_> = (0..LIMITS.len()).map(|i| compare(base, head, i)).collect();
-    let mut md = String::from(
-        "## SMIDJA • Linux performance\n\n8 stereo tracks · 30 s · 48 kHz · Xvfb · SDL dummy · CPU per core · 5 paired trials\n\n| Metric | Reference | Candidate | Change | Limit | Over limit | Result |\n|---|---:|---:|---:|---:|---:|---|\n",
+    let mut md = format!(
+        "## SMIDJA • Linux performance\n\n{title} · 48 kHz · Xvfb · SDL dummy · CPU per core · 5 paired trials\n\n| Metric | Reference | Candidate | Change | Limit | Over limit | Result |\n|---|---:|---:|---:|---:|---:|---|\n",
     );
     for m in &metrics {
         let status = if m.regression { "FAIL" } else { "OK" };
@@ -133,12 +133,12 @@ mod tests {
     fn reports_survive_failure() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let base = [[10.; 6]; RUNS];
-        write(dir.path(), &base, &base)?;
+        write(dir.path(), "test", &base, &base)?;
         let mut head = base;
         for row in &mut head[..3] {
             *row = [500.; 6];
         }
-        assert!(write(dir.path(), &base, &head).is_err());
+        assert!(write(dir.path(), "test", &base, &head).is_err());
         let doc: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.path().join("metrics.json"))?)?;
         assert_eq!(doc.as_array().unwrap().len(), 6);
