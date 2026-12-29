@@ -14,6 +14,7 @@ use std::{collections::BTreeMap, path::Path};
 
 pub const PPQ: usize = 960;
 pub const LIMIT: usize = 16384;
+#[cfg(feature = "desktop")]
 pub fn bar(g: Grid) -> usize {
     4 * PPQ * g.beats as usize / g.unit as usize
 }
@@ -112,7 +113,7 @@ impl Part {
     pub fn empty(g: Grid) -> Self {
         Self {
             voice: Voice::Keys,
-            length: 4 * bar(g),
+            length: g.bar_start(4),
             notes: vec![],
             controls: vec![],
         }
@@ -230,9 +231,9 @@ impl Part {
             }
             ["quantize"] => {
                 ensure!(g.snap != 0, "Choose snap first (G)");
-                let step = 4 * PPQ / g.unit as usize / g.snap as usize;
+
                 for n in &mut self.notes {
-                    n.at = (n.at + step / 2) / step * step;
+                    n.at = g.snap_tick(n.at);
                     self.length = self.length.max(n.end());
                 }
                 self.notes.sort_by_key(|n| (n.at, n.key, n.channel));

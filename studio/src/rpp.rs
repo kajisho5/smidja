@@ -30,7 +30,10 @@ pub fn export(src: &Path, out: &Path) -> Result<()> {
         "keep RPP beside the WAV assets"
     );
     let g = mix.grid;
-    ensure!(g.changes.empty(), "tempo markers need a tempo envelope");
+    ensure!(
+        g.changes.empty() && g.meters.empty(),
+        "tempo markers need a tempo envelope"
+    );
     let mut text = format!(
         "<REAPER_PROJECT 0.1 \"7.0/linux-x86_64\" 0\n  SAMPLERATE 48000 1 0\n  TEMPO {} {} {}\n",
         g.bpm, g.beats, g.unit
@@ -204,4 +207,30 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
         node.arrangement.clips = Some(t.clips);
     }
     m.publish_new(dest)
+}
+
+/// Explicitly flatten the master for projects outside the editable subset.
+/// Keep the fixed grid separate from the original musical timeline.
+pub fn print_mix(src: &Path, dir: &Path, plugins: &[&str]) -> Result<()> {
+    let m = Mix::read(src)?;
+    std::fs::create_dir(dir)?;
+    let temp = tempfile::tempdir_in(dir)?;
+    let wav = temp.path().join("Print.wav");
+    m.export(src, &wav, plugins)?;
+    let path = dir.join("print.json");
+    let mut mix = Mix::empty();
+    mix.enable_disk();
+    mix.grid.bpm = m.grid.bpm;
+    mix.grid.unit = m.grid.unit;
+    mix.grid.beats = m.grid.beats;
+    mix.add_disk(&path, &wav)?;
+    mix.publish_new(&path)?;
+    export(&path, &dir.join("print.rpp"))?;
+    let Source::Audio { sha256, frames } = &mix.nodes[0].source else {
+        bail!("missing printed WAV")
+    };
+    let receipt = serde_json::json!({"format":"stereo-print","source":project::hash(&m.document()?),"source_grid":m.grid,"frames":frames,"sha256":sha256,"rate":RATE});
+    project::publish(&dir.join("print-receipt.json"), false, |f| {
+        Ok(serde_json::to_writer_pretty(f, &receipt)?)
+    })
 }

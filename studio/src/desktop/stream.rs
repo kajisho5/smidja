@@ -1,5 +1,7 @@
 //! SDL owns a short queue. Read-ahead happens on one worker, never under
 //! the audio lock. Replacing the receiver cancels all old blocks on seek.
+mod microphone;
+pub mod screen;
 pub mod tracks;
 use super::*;
 use crate::disk::Source;
@@ -17,6 +19,61 @@ struct Request {
     end: usize,
     send: SyncSender<Block>,
     chunk: usize,
+    cycle: Option<Cycle>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cycle {
+    first: usize,
+    last: usize,
+}
+impl Cycle {
+    fn length(self) -> usize {
+        self.last - self.first
+    }
+    fn map(self, at: usize) -> usize {
+        self.first + at.saturating_sub(self.first) % self.length()
+    }
+}
+// Transport time is monotone even across wraps. Only source reads and
+// cursor drawing wrap. Each reader caches at most one minute of loop PCM.
+fn render_chunk(
+    src: &mut Source,
+    mut at: usize,
+    n: usize,
+    cycle: Option<Cycle>,
+    cache: &mut Vec<Frame>,
+) -> Block {
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        let left = n - out.len();
+        let (pos, count) = match cycle {
+            Some(c) => {
+                let pos = c.map(at);
+                let len = left.min(c.last - pos);
+                let i = pos - c.first;
+                if cache.len() >= i + len {
+                    out.extend_from_slice(&cache[i..i + len]);
+                    at += len;
+                    continue;
+                }
+                (pos, len)
+            }
+            None => (at, left),
+        };
+        let before = out.len();
+        if pos < src.len() {
+            out.extend(src.read(pos, count.min(src.len() - pos))?);
+        }
+        out.resize(before + count, [0.; 2]);
+        if let Some(c) = cycle
+            && c.length() <= SECOND * 60
+            && pos == c.first + cache.len()
+        {
+            cache.extend_from_slice(&out[before..]);
+        }
+        at += count;
+    }
+    Ok(out)
 }
 struct ReadAhead {
     generation: Option<Arc<std::sync::atomic::AtomicUsize>>,
@@ -40,18 +97,12 @@ impl ReadAhead {
                         end,
                         send,
                         chunk,
+                        cycle,
                     } = rx.try_iter().last().unwrap_or(request);
+                    let mut cache = Vec::new();
                     while start < end {
                         let n = chunk.min(end - start);
-                        // While recording MIDI the cursor can pass the final clip.
-                        let block = if start >= src.len() {
-                            Ok(vec![[0.; 2]; n])
-                        } else {
-                            src.read(start, n.min(src.len() - start)).map(|mut data| {
-                                data.resize(n, [0.; 2]);
-                                data
-                            })
-                        };
+                        let block = render_chunk(&mut src, start, n, cycle, &mut cache);
                         let failed = block.is_err();
                         if send.send(block).is_err() || failed {
                             break;
@@ -67,6 +118,15 @@ impl ReadAhead {
         })
     }
     fn request(&mut self, start: usize, end: usize, chunk: usize) -> Result<()> {
+        self.range(start, end, chunk, None)
+    }
+    fn range(
+        &mut self,
+        start: usize,
+        end: usize,
+        chunk: usize,
+        cycle: Option<Cycle>,
+    ) -> Result<()> {
         let (send, blocks) = mpsc::sync_channel(4);
         if let Some(g) = &self.generation {
             g.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -78,6 +138,7 @@ impl ReadAhead {
                 end,
                 send,
                 chunk,
+                cycle,
             })
             .map_err(|_| anyhow::anyhow!("disk reader stopped"))
     }
@@ -89,7 +150,26 @@ impl Drop for ReadAhead {
         }
     }
 }
+struct Replacement {
+    reader: ReadAhead,
+    at: usize,
+    end: usize,
+}
+fn dissolve(old: &[Frame], new: &mut [Frame]) {
+    let n = 480.min(old.len()).min(new.len());
+    for (i, (a, b)) in old.iter().zip(new).take(n).enumerate() {
+        let t = (i + 1) as f32 / n as f32;
+        for ch in 0..2 {
+            b[ch] = a[ch] + (b[ch] - a[ch]) * t;
+        }
+    }
+}
 struct Stream {
+    screen: screen::Screen,
+    cycle: Option<Cycle>,
+    pending: Option<Replacement>,
+    swap_error: Option<String>,
+    swaps: usize,
     reader: ReadAhead,
     queue: AudioQueue<f32>,
     start: usize,
@@ -122,6 +202,11 @@ impl Stream {
         reader.request(start, end, CHUNK)?;
         Ok(Self {
             reader,
+            screen: Default::default(),
+            cycle: None,
+            pending: None,
+            swaps: 0,
+            swap_error: None,
             queue,
             start,
             next: start,
@@ -140,10 +225,15 @@ impl Stream {
         self.queue.size() as usize / size_of::<Frame>()
     }
     fn pos(&self) -> usize {
-        self.preview.unwrap_or_else(|| self.next - self.buffered())
+        self.preview.unwrap_or_else(|| {
+            let at = self.next - self.buffered();
+            self.cycle.map_or(at, |c| c.map(at))
+        })
     }
     fn audition(&mut self, pcm: Vec<Frame>) -> Result<()> {
         if !self.playing {
+            self.tap();
+            self.screen.clear();
             self.preview = Some(self.pos());
             self.queue.clear();
             self.queue
@@ -153,13 +243,103 @@ impl Stream {
         }
         Ok(())
     }
+    fn replace(&mut self, mut reader: ReadAhead, end: usize, pos: usize) -> Result<()> {
+        if self.playing && self.cycle.is_none() && self.next >= end.min(self.end) {
+            // Never throw away audio SDL has already accepted. If the
+            // replacement has a longer tail, continue from the queue edge.
+            if self.next < end {
+                reader.request(self.next, end, self.chunk())?;
+                self.reader = reader;
+                self.end = end;
+                self.pending = None;
+            } else {
+                self.end = self.next;
+                self.pending = Some(Replacement {
+                    reader,
+                    at: self.next,
+                    end,
+                });
+            }
+            return Ok(());
+        }
+        if self.playing {
+            reader.range(
+                self.next,
+                if self.cycle.is_some() {
+                    usize::MAX
+                } else {
+                    end
+                },
+                self.chunk(),
+                self.cycle,
+            )?;
+            self.pending = Some(Replacement {
+                reader,
+                at: self.next,
+                end,
+            });
+            return Ok(());
+        }
+        self.pending = None;
+        self.reader = reader;
+        self.end = end;
+        self.seek(pos)
+    }
+    // Never wait for a replacement on the playback path. Discard any
+    // obsolete prefix produced while its graph was warming up.
+    fn swap(&mut self, data: &mut Vec<Frame>) -> Result<()> {
+        let Some(p) = &mut self.pending else {
+            return Ok(());
+        };
+        while p.at <= self.next {
+            let mut new = match p.reader.blocks.try_recv() {
+                Ok(v) => v?,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => bail!("FX stream interrupted"),
+            };
+            if p.at == self.next {
+                dissolve(data, &mut new);
+                *data = new;
+                let ready = self.pending.take().unwrap();
+                self.reader = ready.reader;
+                self.end = ready.end;
+                self.swaps += 1;
+                break;
+            }
+            p.at += new.len();
+        }
+        Ok(())
+    }
+    fn tap(&mut self) {
+        self.screen.sync(self.buffered(), self.next, self.cycle);
+    }
+    fn activate(&mut self) {
+        if let Some(p) = self.pending.take() {
+            self.reader = p.reader;
+            self.end = p.end;
+        }
+    }
     fn seek(&mut self, pos: usize) -> Result<()> {
+        self.activate();
         self.queue.pause();
+        self.tap();
+        self.screen.clear();
         self.running = false;
         self.queue.clear();
         self.preview = None;
-        self.next = pos.clamp(self.start, self.end);
-        self.reader.request(self.next, self.end, self.chunk())
+        self.next = match self.cycle {
+            Some(c) if !(c.first..c.last).contains(&pos) => c.first,
+            _ => pos.clamp(self.start, self.end),
+        };
+        self.reader
+            .range(self.next, self.horizon(), self.chunk(), self.cycle)
+    }
+    fn horizon(&self) -> usize {
+        if self.cycle.is_some() {
+            usize::MAX
+        } else {
+            self.end
+        }
     }
     fn toggle(&mut self) -> Result<()> {
         if let Some(pos) = self.preview {
@@ -175,23 +355,28 @@ impl Stream {
         Ok(())
     }
     fn pump(&mut self) -> Result<()> {
+        self.tap();
         if let Some(pos) = self.preview {
             if self.buffered() > 0 {
                 return Ok(());
             }
             self.seek(pos)?;
         }
-        if self.running && self.buffered() == 0 && self.next < self.end {
+        if self.running && self.buffered() == 0 && self.next < self.horizon() {
             self.queue.pause();
             self.running = false;
             self.refills += 1;
         }
-        while self.buffered() < self.chunk() * 3 && self.next < self.end {
+        while self.buffered() < self.chunk() * 3 && self.next < self.horizon() {
             let mut data = match self.reader.blocks.try_recv() {
                 Ok(result) => result?,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => bail!("disk stream interrupted"),
             };
+            if let Err(e) = self.swap(&mut data) {
+                self.pending = None;
+                self.swap_error = Some(e.to_string());
+            }
             let n = data.len();
             if let Some(keyboard) = &mut self.keyboard {
                 keyboard.mix(data.as_flattened_mut());
@@ -202,15 +387,19 @@ impl Stream {
             self.queue
                 .queue_audio(data.as_flattened())
                 .map_err(Error::msg)?;
+            self.screen.push(&data);
             self.next += n;
         }
         let buffered = self.buffered();
-        if buffered == 0 && self.next == self.end {
+        if buffered == 0 && self.next == self.horizon() {
             self.playing = false;
             self.running = false;
+            if self.pending.is_some() {
+                self.seek(self.end)?;
+            }
         } else if self.playing
             && !self.running
-            && (buffered >= 2 * self.chunk() || self.next == self.end)
+            && (buffered >= 2 * self.chunk() || self.next == self.horizon())
         {
             self.queue.resume();
             self.running = true;
@@ -534,4 +723,94 @@ mod tests {
         deck.mark_out();
         assert_eq!((deck.first, deck.last), (0, 1));
     }
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::*;
+    #[test]
+    fn wraps_within_and_across_blocks_without_drift() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("wrap.wav");
+        let pcm = (0..8192).map(|i| [i as f32 / 8192.; 2]).collect::<Vec<_>>();
+        crate::audio::encode(std::fs::File::create(&path)?, &pcm)?;
+        let mut reader = ReadAhead::new(Source::open(&path)?)?;
+        for cycle in [
+            Cycle {
+                first: 992,
+                last: 1543,
+            },
+            Cycle {
+                first: 3,
+                last: 7535,
+            },
+        ] {
+            let from = cycle.last - 123;
+            let to = from + CHUNK * 40 + 31;
+            reader.range(from, to, CHUNK, Some(cycle))?;
+            let mut cursor = from;
+            for block in &reader.blocks {
+                for x in block? {
+                    assert_eq!(x, pcm[cycle.map(cursor)]);
+                    cursor += 1;
+                }
+            }
+            assert_eq!(cursor, to);
+        }
+        Ok(())
+    }
+    #[test]
+    fn crossfade_is_linear_and_ends_on_new_signal() {
+        let mut new = vec![[1., -1.]; CHUNK];
+        dissolve(&vec![[-1., 1.]; CHUNK], &mut new);
+        assert!(new[0][0] < -0.99);
+        assert_eq!(new[239], [0.; 2]);
+        assert_eq!(new[479], [1., -1.]);
+        assert_eq!(new[480], [1., -1.]);
+    }
+}
+#[cfg(test)]
+pub(super) fn check_live(sdl: &sdl2::Sdl, path: &Path, plugins: &[&str]) -> Result<()> {
+    use crate::mix::multitrack::Mixer;
+    let mut m = Mix::read(path)?;
+    let mixer = Mixer::open(path, &m, true, plugins)?;
+    let mut p = Stream::new(Source::Tracks(mixer), sdl, 0, SECOND)?;
+    let c = Cycle {
+        first: 1602,
+        last: 8117,
+    };
+    p.cycle = Some(c);
+    p.seek(c.first)?;
+    p.toggle()?;
+    let wait = |p: &mut Stream, target: usize| -> Result<()> {
+        let start = std::time::Instant::now();
+        while p.next < target {
+            ensure!(start.elapsed() < Duration::from_secs(4), "timeout");
+            p.pump()?;
+            assert!(p.playing);
+            assert!((c.first..c.last).contains(&p.pos()));
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    };
+    wait(&mut p, CHUNK * 5)?;
+    for i in 1..=6 {
+        let node = m.nodes.iter_mut().find(|n| n.insert.is_some()).unwrap();
+        if i <= 4 {
+            node.insert.as_mut().unwrap().bypassed = i % 2 != 0;
+        } else {
+            node.insert = Some(crate::insert::Insert::from_path(Path::new(
+                plugins[usize::from(i == 5)],
+            ))?);
+        }
+        let mixer = Mixer::open(path, &m, false, plugins)?;
+        let end = mixer.len;
+        let next = p.next;
+        p.replace(ReadAhead::new(Source::Tracks(mixer))?, end, p.pos())?;
+        assert!(p.running && p.next == next);
+        wait(&mut p, next + CHUNK * 4)?;
+        assert_eq!(p.swaps, i);
+        assert_eq!(p.refills, 0);
+    }
+    Ok(())
 }

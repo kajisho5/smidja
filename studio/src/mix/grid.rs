@@ -47,12 +47,135 @@ impl From<Changes> for Vec<Tempo> {
         c.points().to_vec()
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Meter {
+    pub tick: u32,
+    pub beats: u8,
+    pub unit: u8,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<Meter>", into = "Vec<Meter>")]
+pub struct Meters {
+    points: [Meter; 24],
+    len: u8,
+}
+impl Meters {
+    pub fn points(&self) -> &[Meter] {
+        &self.points[..self.len as usize]
+    }
+    pub fn empty(&self) -> bool {
+        self.len == 0
+    }
+}
+impl TryFrom<Vec<Meter>> for Meters {
+    type Error = anyhow::Error;
+    fn try_from(points: Vec<Meter>) -> Result<Self> {
+        let mut map = Self::default();
+        ensure!(points.len() <= 24, "up to 24 meter changes");
+        for (i, p) in points.iter().enumerate() {
+            ensure!(
+                p.tick > 0
+                    && p.tick <= 72_000 * PPQ as u32
+                    && (i == 0 || p.tick > points[i - 1].tick)
+                    && (1..=32).contains(&p.beats)
+                    && matches!(p.unit, 2 | 4 | 8 | 16),
+                "invalid meter map"
+            );
+        }
+        map.points[..points.len()].copy_from_slice(&points);
+        map.len = points.len() as u8;
+        Ok(map)
+    }
+}
+impl From<Meters> for Vec<Meter> {
+    fn from(m: Meters) -> Self {
+        m.points().to_vec()
+    }
+}
+#[derive(Clone, Copy)]
+struct Segment {
+    tick: usize,
+    beat: usize,
+    bar: usize,
+    beats: usize,
+    step: usize,
+}
+impl Segment {
+    fn width(self) -> usize {
+        self.beats * self.step
+    }
+}
+impl Grid {
+    pub fn set_meter(&mut self, tick: usize, beats: u8, unit: u8) -> Result<()> {
+        let mut g = *self;
+        if tick == 0 {
+            g.beats = beats;
+            g.unit = unit;
+        } else {
+            let mut points = g.meters.points().to_vec();
+            points.push(Meter {
+                tick: tick.try_into()?,
+                beats,
+                unit,
+            });
+            g.meters = points.try_into()?;
+        }
+        g.validate()?;
+        *self = g;
+        Ok(())
+    }
+    fn segment(&self, include: impl Fn(Segment) -> bool) -> Segment {
+        let mut s = Segment {
+            tick: 0,
+            beat: 0,
+            bar: 0,
+            beats: self.beats as usize,
+            step: 4 * PPQ / self.unit as usize,
+        };
+        for p in self.meters.points() {
+            let tick = p.tick as usize;
+            let n = (tick - s.tick) / s.width();
+            let next = Segment {
+                tick,
+                beat: s.beat + n * s.beats,
+                bar: s.bar + n,
+                beats: p.beats as usize,
+                step: 4 * PPQ / p.unit as usize,
+            };
+            if !include(next) {
+                break;
+            }
+            s = next;
+        }
+        s
+    }
+    pub fn meter(&self, tick: usize) -> (u8, u8) {
+        let s = self.segment(|p| p.tick <= tick);
+        (s.beats as u8, (4 * PPQ / s.step) as u8)
+    }
+    pub fn bar_start(&self, index: usize) -> usize {
+        let s = self.segment(|p| p.bar <= index);
+        s.tick + (index - s.bar) * s.width()
+    }
+    #[cfg(feature = "desktop")]
+    pub fn quantum(&self, tick: usize) -> usize {
+        self.segment(|p| p.tick <= tick).step / self.snap.max(1) as usize
+    }
+    pub fn snap_tick(&self, tick: usize) -> usize {
+        let s = self.segment(|p| p.tick <= tick);
+        let step = s.step / self.snap.max(1) as usize;
+        s.tick + (tick - s.tick + step / 2) / step * step
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Grid {
     pub bpm: u16,
     #[serde(default, skip_serializing_if = "Changes::empty")]
     pub changes: Changes,
+    #[serde(default, skip_serializing_if = "Meters::empty")]
+    pub meters: Meters,
     pub beats: u8,
     pub unit: u8,
     /// Subdivisions per notated beat, or zero for free placement.
@@ -66,6 +189,7 @@ impl Default for Grid {
             unit: 4,
             snap: 0,
             changes: Default::default(),
+            meters: Default::default(),
         }
     }
 }
@@ -79,6 +203,16 @@ impl Grid {
             (1..=32).contains(&self.beats) && matches!(self.unit, 2 | 4 | 8 | 16),
             "invalid time signature"
         );
+        let mut base = 0;
+        let mut width = 4 * PPQ * self.beats as usize / self.unit as usize;
+        for p in self.meters.points() {
+            ensure!(
+                (p.tick as usize - base).is_multiple_of(width),
+                "meter change outside bar boundary"
+            );
+            base = p.tick as usize;
+            width = 4 * PPQ * p.beats as usize / p.unit as usize;
+        }
         ensure!(
             matches!(self.snap, 0 | 1 | 2 | 4),
             "snap must be 0, 1, 2 or 4"
@@ -148,14 +282,20 @@ impl Grid {
         }
         last + (((target - time) * u64::from(bpm) + UNIT / 2) / UNIT) as usize
     }
-    fn step(&self, div: u8) -> usize {
-        PPQ * 4 / (self.unit as usize * div as usize)
+    #[cfg(feature = "desktop")]
+    pub fn bar_beat(&self, beat: usize) -> (usize, usize) {
+        let s = self.segment(|p| p.beat <= beat);
+        (s.bar + (beat - s.beat) / s.beats, (beat - s.beat) % s.beats)
     }
     pub fn at(&self, beat: usize, div: u8) -> usize {
-        self.frame(beat * self.step(div))
+        let d = div as usize;
+        let s = self.segment(|p| p.beat * d <= beat);
+        self.frame(s.tick + (beat - s.beat * d) * s.step / d)
     }
     fn floor(&self, f: usize, div: u8) -> usize {
-        let i = self.tick(f) / self.step(div);
+        let t = self.tick(f);
+        let s = self.segment(|p| p.tick <= t);
+        let i = s.beat * div as usize + (t - s.tick) * div as usize / s.step;
         if self.at(i, div) > f {
             i.saturating_sub(1)
         } else {
@@ -186,6 +326,7 @@ mod tests {
             unit: 8,
             snap: 4,
             changes: Default::default(),
+            meters: Default::default(),
         };
         assert_eq!(g.at(137, 1), 1_440_000);
         for i in 1..=1370 {
@@ -223,4 +364,25 @@ fn mapped_tempo_round_trips_at_boundaries_and_subdivisions() {
     assert!(grid.set(960, Some(0)).is_err());
     grid.set(960, None).unwrap();
     assert_eq!(grid.frame(1920), 48000);
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn meter_changes_keep_downbeats_and_snap_origins() -> Result<()> {
+    let mut g = Grid {
+        snap: 2,
+        ..Default::default()
+    };
+    g.set_meter(3840, 5, 8)?;
+    g.set_meter(6240, 3, 4)?;
+    assert_eq!(g.bar_start(3), 9120);
+    assert_eq!(g.at(9, 1), g.frame(6240));
+    assert_eq!(g.beat_at(g.frame(6240) - 1), 8);
+    assert_eq!(g.bar_beat(8), (1, 4));
+    assert_eq!(g.bar_beat(9), (2, 0));
+    assert_eq!(g.quantize(g.frame(6241)), g.frame(6240));
+    assert_eq!(g.snap_tick(6241), 6240);
+    assert_eq!(g.snap_tick(6481), 6720);
+    assert!(g.set_meter(6280, 6, 8).is_err());
+    Ok(())
 }

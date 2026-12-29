@@ -16,6 +16,9 @@ struct View {
     top: usize,
     notice: String,
     playing: bool,
+    marks: Cycle,
+    recording: bool,
+    screen: bool,
 }
 impl View {
     fn load(
@@ -26,10 +29,15 @@ impl View {
         plugins: &[&str],
     ) -> Result<Self> {
         let len = mixer.len;
-        let mut peaks = Vec::new();
+        let mut peaks: Vec<Arc<(usize, Vec<f32>)>> = Vec::new();
         for (i, node) in m.nodes.iter().enumerate() {
             // Tracks are append-only. History changes clip positions, never source data.
-            peaks.push(match old.and_then(|v| v.peaks.get(i)) {
+            let existing=old.and_then(|v|v.peaks.get(i)).or_else(||{
+                if let crate::mix::Source::Audio{sha256,..}=&node.source{
+                    m.nodes[..i].iter().position(|n|matches!(&n.source,crate::mix::Source::Audio{sha256:k,..} if k==sha256)).map(|j|&peaks[j])
+                }else{None}
+            });
+            peaks.push(match existing {
                 Some(p) => p.clone(),
                 None => Arc::new(crate::mix::multitrack::overview(
                     path,
@@ -87,6 +95,25 @@ impl View {
             top: 0,
             notice: "Drop WAV, MIDI, MusicXML or a recording folder".into(),
             playing: false,
+            marks: old.map_or(
+                Cycle {
+                    first: 0,
+                    last: len,
+                },
+                |v| {
+                    let last = if v.marks.last == v.len && !v.bar.looping {
+                        len
+                    } else {
+                        v.marks.last.min(len)
+                    };
+                    Cycle {
+                        first: v.marks.first.min(last - 1),
+                        last,
+                    }
+                },
+            ),
+            recording: false,
+            screen: false,
         };
         v.bar.grid = m.grid;
         v.timeline.selected = Some((0, 0));
@@ -107,7 +134,17 @@ impl Piece for View {
     }
     fn draw(&self, to: &mut Sheet) {
         to.text("SMIDJA", at(24., 36.), TITLE, INK, Side::Left);
-        to.text("DISK EDITOR", at(24., 58.), UNIT, SOFT, Side::Left);
+        to.text(
+            if self.screen {
+                "VIDEO • F9"
+            } else {
+                "Screen F9"
+            },
+            at(24., 58.),
+            UNIT,
+            if self.screen { ALARM } else { SOFT },
+            Side::Left,
+        );
         for (i, label, x) in [
             (0, "Tracks  T", 145.),
             (4, "Piano  P", 245.),
@@ -127,12 +164,32 @@ impl Piece for View {
         }
         to.text(&clock(self.len), at(445., 35.), NAME, INK, Side::Left);
         to.text(
-            &short(&self.notice, 60),
+            &short(&self.notice, 52),
             at(145., 63.),
             UNIT,
             SOFT,
             Side::Left,
         );
+        to.text(
+            if self.recording { "REC  R" } else { "Mic  R" },
+            at(600., 64.),
+            UNIT,
+            if self.recording { ALARM } else { SOFT },
+            Side::Left,
+        );
+        to.text(
+            if self.bar.looping {
+                "Loop on  L"
+            } else {
+                "Loop  L"
+            },
+            at(696., 64.),
+            UNIT,
+            if self.bar.looping { INK } else { SOFT },
+            Side::Left,
+        );
+        to.text("In   F5", at(818., 64.), UNIT, SOFT, Side::Left);
+        to.text("Out   F6", at(926., 64.), UNIT, SOFT, Side::Left);
         for (text, x) in [
             ("Save   S", 600.),
             ("Export   E", 696.),
@@ -168,6 +225,16 @@ impl Piece for View {
         );
         let scale = self.bar.scale(self.len);
         scale.ruler(to);
+        let l = scale.pixel(self.marks.first).max(X as i32);
+        let r = scale.pixel(self.marks.last).min(1000);
+        if r > l {
+            to.line(
+                at(l as f32, 112.),
+                at(r as f32, 112.),
+                3.,
+                if self.bar.looping { ALARM } else { SOFT },
+            );
+        }
         for (i, (name, level)) in self.labels.iter().enumerate().skip(self.top).take(VISIBLE) {
             let y = (TOP + (i - self.top) * ROW) as f32;
             to.line(at(0., y), at(W as f32, y), 1., HINT);
@@ -308,6 +375,10 @@ struct Take {
 impl Take {
     fn begin(v: &View, player: &mut Stream) -> Result<Self> {
         let (row, part) = v.panel.roll.current().context("Press N for MIDI")?;
+        ensure!(
+            player.cycle.is_none(),
+            "Turn off Loop (L) before MIDI recording"
+        );
         let start = player.pos();
         let max = crate::mix::multitrack::LIMIT;
         ensure!(start < max, "Recording limit reached");
@@ -318,6 +389,7 @@ impl Take {
         blank.voice = part.voice;
         blank.length = part.length;
         let input = Input::open(blank)?;
+        player.activate();
         player.keyboard = Some(Box::default());
         player.end = max;
         player.seek(start)?;
@@ -390,9 +462,36 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut warned = false;
     let mut previous = 0;
     let mut take: Option<Take> = None;
+    let mut mic: Option<microphone::Mic> = None;
+    let mut swapped = 0;
     loop {
         let auto_stop = take.as_mut().is_some_and(|t| t.poll(&v, &mut player));
         player.pump()?;
+        let auto_stop = auto_stop || mic.as_mut().is_some_and(|m| m.poll(&player));
+        if let Some(m) = &mic {
+            let msg = m.status();
+            if msg != v.notice && player.pos() / 4800 != previous / 4800 {
+                v.notice = msg;
+                repaint = true;
+            }
+        }
+        if let Some(e) = player.swap_error.take() {
+            v.notice = format!("Old FX active / {e}");
+            repaint = true;
+        }
+        if swapped != player.swaps {
+            swapped = player.swaps;
+            v.notice = format!(
+                "Live change {} / Refills {} / S save",
+                swapped, player.refills
+            );
+            repaint = true;
+        }
+        if player.screen.stopped() {
+            v.notice = player.screen.finish().unwrap_or_else(|e| e.to_string());
+            repaint = true;
+        }
+        v.screen = player.screen.active();
         let pos = player.pos();
         if v.playing != player.playing || v.bar.follow(previous, pos, v.len) {
             repaint = true
@@ -400,7 +499,11 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         v.playing = player.playing;
         previous = pos;
         if repaint {
-            texture.update(None, &v.pixels(), W * 4)?;
+            let pixels = Arc::new(v.pixels());
+            texture.update(None, &pixels, W * 4)?;
+            player
+                .screen
+                .view(pixels, v.bar.scale(v.len), v.panel.view == 3);
             repaint = false;
         }
         canvas.copy(&texture, None, None).map_err(Error::msg)?;
@@ -418,9 +521,22 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
             .into_iter()
             .chain(events.poll_iter())
         {
-            if take.is_some() {
+            if take.is_some() || mic.is_some() {
                 if !(capture::quit(&e)
-                    || keyboard::toggle(&e)
+                    || (take.is_some() && keyboard::toggle(&e))
+                    || (mic.is_some()
+                        && matches!(
+                            e,
+                            Event::KeyDown {
+                                keycode: Some(Keycode::R),
+                                repeat: false,
+                                ..
+                            } | Event::MouseButtonDown {
+                                x: 578..=673,
+                                y: 51..=76,
+                                ..
+                            }
+                        ))
                     || matches!(
                         e,
                         Event::KeyDown {
@@ -436,6 +552,11 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 {
                     continue;
                 }
+            } else if capture::quit(&e) && player.screen.active() {
+                player.tap();
+                v.notice = player.screen.finish().unwrap_or_else(|e| e.to_string());
+                repaint = true;
+                continue;
             } else if capture::quit(&e) {
                 if !dirty || warned {
                     recovery.clear()?;
@@ -475,10 +596,22 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     } => *keycode,
                     Event::MouseButtonDown {
                         mouse_btn: MouseButton::Left,
+                        x: x @ 578..=1012,
+                        y: 51..=76,
+                        ..
+                    } => Some(match x {
+                        578..=673 => Keycode::R,
+                        674..=799 => Keycode::L,
+                        800..=903 => Keycode::F5,
+                        _ => Keycode::F6,
+                    }),
+                    Event::MouseButtonDown {
+                        mouse_btn: MouseButton::Left,
                         x,
                         y: 0..=76,
                         ..
                     } => match x {
+                        12..=130 => Some(Keycode::F9),
                         133..=231 => Some(Keycode::T),
                         232..=327 => Some(Keycode::P),
                         328..=407 => Some(Keycode::F4),
@@ -496,6 +629,78 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 let mut recorded = false;
                 let mut interrupted = false;
                 match key {
+                    _ if mic.is_some() => {
+                        v.recording = false;
+                        let (i, lost) =
+                            mic.take()
+                                .unwrap()
+                                .finish(&mut player, v.len, &mut candidate)?;
+                        selected = Some((i, 0));
+                        focus = 0;
+                        interrupted = lost;
+                        recorded = true;
+                    }
+                    Some(Keycode::F9) => {
+                        player.tap();
+                        v.notice = if player.screen.active() {
+                            player.screen.finish()?
+                        } else {
+                            player.screen.begin(path)?;
+                            "Recording playback / F9 finish".into()
+                        };
+                        return Ok(());
+                    }
+                    Some(Keycode::R) if take.is_none() => {
+                        mic = Some(microphone::Mic::begin(
+                            &sdl,
+                            path,
+                            m.nodes.len(),
+                            &mut player,
+                        )?);
+                        v.recording = true;
+                        v.notice = "Preparing microphone".into();
+                        return Ok(());
+                    }
+                    Some(k @ (Keycode::L | Keycode::F5 | Keycode::F6)) if take.is_none() => {
+                        let mut marks = v.marks;
+                        let edge = v.bar.grid.quantize(pos).min(v.len);
+                        match k {
+                            Keycode::F5 => {
+                                marks.first = edge;
+                                if marks.first >= marks.last {
+                                    marks.last = v.len;
+                                }
+                            }
+                            Keycode::F6 => {
+                                marks.last = edge;
+                                if marks.last <= marks.first {
+                                    marks.first = 0;
+                                }
+                            }
+                            _ => {}
+                        }
+                        ensure!(
+                            (k == Keycode::L && v.bar.looping) || marks.last >= marks.first + 480,
+                            "Loop needs at least 10 ms"
+                        );
+                        v.marks = marks;
+                        if k == Keycode::L {
+                            v.bar.looping = !v.bar.looping;
+                        }
+                        if v.bar.looping || player.cycle.is_some() {
+                            player.queue.pause();
+                            player.tap();
+                            player.cycle = v.bar.looping.then_some(marks);
+                            player.seek(if v.bar.looping { marks.first } else { pos })?;
+                        }
+                        v.notice = format!(
+                            "{}  -  {}    Loop {}",
+                            clock(marks.first),
+                            clock(marks.last),
+                            if v.bar.looping { "on" } else { "off" }
+                        );
+                        return Ok(());
+                    }
                     _ if take.is_some() => {
                         let mut t = take.take().unwrap();
                         t.poll(&v, &mut player);
@@ -715,7 +920,20 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         },
                     },
                 }
-                let mixer = Mixer::open(path, &candidate, false, plugins)?;
+                // Plugin creation may take longer than the SDL queue. Keep
+                // feeding the active graph until the replacement is ready.
+                let mixer = if player.playing {
+                    thread::scope(|scope| -> Result<Mixer> {
+                        let build = scope.spawn(|| Mixer::open(path, &candidate, false, plugins));
+                        while !build.is_finished() {
+                            player.pump()?;
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        build.join().ok().context("FX loader stopped")?
+                    })?
+                } else {
+                    Mixer::open(path, &candidate, false, plugins)?
+                };
                 let mut next = View::load(&candidate, path, &mixer, Some(&v), plugins)?;
                 next.panel.view = focus;
                 if let Some(i) = proposal {
@@ -733,9 +951,18 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 let data = candidate.document()?;
                 recovery.write(&candidate)?;
                 let reader = ReadAhead::new(Source::Tracks(mixer))?;
-                player.reader = reader;
-                player.end = next.len;
-                player.seek(if recorded { player.pos() } else { pos })?;
+                // An FX swap can change the tail length. Preserve the user’s
+                // loop (including silence past a shortened tail).
+                if focus == 3 && next.bar.looping {
+                    next.marks = v.marks;
+                }
+                if next.bar.looping && next.marks != v.marks {
+                    next.bar.looping = false;
+                    player.cycle = None;
+                    player.playing = false;
+                }
+                player.replace(reader, next.len, if recorded { player.pos() } else { pos })?;
+                next.playing = player.playing;
                 match history {
                     -1 => {
                         undo.pop();
@@ -759,7 +986,9 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 v.notice = if proposal.is_some() {
                     "Proposal / Space play / Z undo / S save copy"
                 } else if interrupted {
-                    "MIDI input lost / partial take"
+                    "Input interrupted / partial take saved"
+                } else if player.pending.is_some() {
+                    "Preparing live change..."
                 } else if dirty {
                     "Edited / S save"
                 } else {

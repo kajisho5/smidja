@@ -29,7 +29,7 @@ impl Scale {
     }
     pub fn ruler(self, to: &mut Sheet) {
         let g = self.grid;
-        let beats = g.beats as usize;
+
         let mut last_tempo = -100;
         for point in g.changes.points() {
             let x = self.pixel(g.frame(point.tick as usize));
@@ -67,7 +67,8 @@ impl Scale {
             let x = self.pixel(t);
             let beat = tick / div as usize;
             let on_beat = tick.is_multiple_of(div as usize);
-            let bar = on_beat && beat.is_multiple_of(beats);
+            let (measure, in_bar) = g.bar_beat(beat);
+            let bar = on_beat && in_bar == 0;
             if !bar
                 && (if on_beat {
                     gap * (div as usize) < 8
@@ -81,7 +82,7 @@ impl Scale {
                 && x - last >= 55
                 && x <= (X + WIDTH - 40) as i32
             {
-                let label = format!("{}.{}", beat / beats + 1, beat % beats + 1);
+                let label = format!("{}.{}", measure + 1, in_bar + 1);
                 to.text(
                     &label,
                     at(x as f32, 104.),
@@ -352,6 +353,7 @@ pub fn handle(
         }
         Tempo(delta) => g.bpm = g.bpm.saturating_add_signed(delta).clamp(20, 400),
         Meter => {
+            anyhow::ensure!(g.meters.empty(), "Meter changes on this timeline");
             let presets = [(4, 4), (3, 4), (6, 8), (5, 4), (7, 8), (2, 4), (12, 8)];
             let i = presets
                 .iter()

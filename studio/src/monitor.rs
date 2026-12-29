@@ -24,9 +24,13 @@ impl Monitor {
     pub fn begin_take(&mut self, start: usize) -> usize {
         self.preview = None;
         self.recording = Some(start);
+        let (beats, unit) = self.grid.meter(self.grid.tick(start));
         self.count_grid = Grid {
+            beats,
+            unit,
             bpm: self.grid.tempo(self.grid.tick(start)),
             changes: Default::default(),
+            meters: Default::default(),
             ..self.grid
         };
         self.lead_left = if self.count_in {
@@ -109,7 +113,7 @@ fn ticks(grid: Grid, at: usize, out: &mut [f32]) {
         if t >= end {
             break;
         }
-        let accent = beat.is_multiple_of(grid.beats as usize);
+        let accent = grid.bar_beat(beat).1 == 0;
         let period = if accent { 24 } else { 40 };
         let gain = if accent { 0.27 } else { 0.17 };
         for frame in t.max(at)..(t + 480).min(end) {
@@ -136,6 +140,7 @@ mod tests {
             unit: 8,
             snap: 0,
             changes: Default::default(),
+            meters: Default::default(),
         };
         let mut all = vec![0.; grid.at(8, 1) * 2];
         let mut parts = all.clone();

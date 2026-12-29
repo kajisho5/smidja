@@ -5,14 +5,6 @@ use midly::{
     Format, Header, MetaMessage as Meta, MidiMessage as Msg, Smf, Timing, TrackEvent,
     TrackEventKind as Kind,
 };
-fn constant<T: Copy + PartialEq>(value: &mut Option<T>, new: T, at: u64, default: T) -> Result<()> {
-    ensure!(
-        value.map_or(at == 0 || new == default, |v| v == new),
-        "Tempo or meter changes unsupported"
-    );
-    *value = Some(new);
-    Ok(())
-}
 pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
     let data = project::read_file(path, 4 * 1024 * 1024)?;
     let (header, tracks) = midly::parse(&data)?;
@@ -26,7 +18,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
     let res = u64::from(res.as_int());
     ensure!(res != 0, "zero MIDI resolution");
     let mut tempos = BTreeMap::new();
-    let mut meter = None;
+    let mut meters = BTreeMap::new();
     let mut parts = vec![];
     let mut total = 0;
     let mut events = 0;
@@ -59,7 +51,10 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
                     );
                 }
                 Kind::Meta(Meta::TimeSignature(a, b, _, _)) => {
-                    constant(&mut meter, (a, b), time, (4, 2))?
+                    ensure!(
+                        meters.insert(at, (a, b)).is_none_or(|v| v == (a, b)),
+                        "conflicting meter events"
+                    );
                 }
                 Kind::Meta(Meta::TrackName(s)) if !s.is_empty() => {
                     name = String::from_utf8_lossy(s).chars().take(18).collect();
@@ -126,14 +121,22 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
         }
     }
     ensure!(!parts.is_empty(), "No MIDI parts");
-    let (beats, pow) = meter.unwrap_or((4, 2));
+    let (beats, pow) = meters.remove(&0).unwrap_or((4, 2));
     let mut grid = Grid {
         bpm: tempos.remove(&0).unwrap_or(120),
         changes: Default::default(),
+        meters: Default::default(),
         beats,
         unit: 1u8.checked_shl(pow as u32).context("invalid meter")?,
         snap: 2,
     };
+    grid.validate()?;
+    for (at, (beats, pow)) in meters {
+        let unit = 1u8.checked_shl(pow as u32).context("invalid meter")?;
+        if grid.meter(at) != (beats, unit) {
+            grid.set_meter(at, beats, unit)?;
+        }
+    }
     let mut prior = grid.bpm;
     for (tick, bpm) in tempos {
         if bpm != prior {
@@ -169,14 +172,22 @@ pub fn write(m: &Mix, path: &Path) -> Result<()> {
             Kind::Meta(Meta::TimeSignature(g.beats, g.unit.ilog2() as u8, 24, 8)),
         ),
     ]);
-    let mut last = 0;
+    let mut markers = vec![];
     for p in g.changes.points() {
         let bpm = p.bpm as u32;
-        smf.tracks[0].push(event(
-            p.tick as usize - last,
-            Kind::Meta(Meta::Tempo(((60_000_000 + bpm / 2) / bpm).into())),
+        markers.push((p.tick, Meta::Tempo(((60_000_000 + bpm / 2) / bpm).into())));
+    }
+    for p in g.meters.points() {
+        markers.push((
+            p.tick,
+            Meta::TimeSignature(p.beats, p.unit.ilog2() as u8, 24, 8),
         ));
-        last = p.tick as usize;
+    }
+    markers.sort_by_key(|v| v.0);
+    let mut last = 0;
+    for (at, msg) in markers {
+        smf.tracks[0].push(event((at - last) as usize, Kind::Meta(msg)));
+        last = at;
     }
     smf.tracks[0].push(event(0, Kind::Meta(Meta::EndOfTrack)));
     let mut total = 0;

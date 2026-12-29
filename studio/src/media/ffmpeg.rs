@@ -228,3 +228,132 @@ pub(crate) fn video(
     fs::hard_link(dir.path().join("video.mkv"), out)?;
     Ok(())
 }
+
+/// One picture track, placed on a 30 fps grid. The media file must be
+/// selected separately, never resolved from a project or edit list.
+pub(crate) fn track(
+    src: &std::path::Path,
+    out: &std::path::Path,
+    movie: &std::path::Path,
+    edits: &std::path::Path,
+    plugins: &[&str],
+) -> Result<()> {
+    use crate::{mix::Mix, project};
+    use std::{fmt::Write as _, path::Path};
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct List {
+        layout: String,
+        clips: Vec<Cut>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Cut {
+        at: usize,
+        offset: usize,
+        frames: usize,
+    }
+    let list: List = serde_json::from_slice(&project::read_file(edits, 16384)?)?;
+    ensure!(
+        !out.try_exists()? && out.extension().is_some_and(|e| e == "mkv"),
+        "choose a new MKV"
+    );
+    ensure!(
+        (1..=32).contains(&list.clips.len()),
+        "use 1..32 video clips"
+    );
+    let (w, h) = match list.layout.as_str() {
+        "landscape" => (1280, 720),
+        "portrait" => (720, 1280),
+        _ => bail!("choose landscape or portrait"),
+    };
+    let mut cursor = 0;
+    for c in &list.clips {
+        ensure!(
+            c.frames > 0
+                && c.at >= cursor
+                && c.at.saturating_add(c.frames) <= 324000
+                && c.offset.saturating_add(c.frames) <= 324000,
+            "bad video cut or overlap"
+        );
+        cursor = c.at + c.frames;
+    }
+    ensure!(
+        movie.symlink_metadata()?.is_file(),
+        "choose a local MKV or MP4"
+    );
+    let format = match movie.extension().and_then(|e| e.to_str()) {
+        Some("mkv") => "matroska",
+        Some("mp4") => "mov",
+        _ => bail!("expected MKV or MP4"),
+    };
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = tempfile::tempdir_in(parent)?;
+    let audio = dir.path().join("mix.wav");
+    Mix::read(src)?.export(src, &audio, plugins)?;
+    let duration = (hound::WavReader::open(&audio)?.duration() as usize).div_ceil(1600);
+    ensure!(cursor <= duration, "video extends past master");
+    let mut filter = format!(
+        "color=c=black:s={w}x{h}:r=30,trim=end_frame={duration}[b0];[1:v:0]setpts=PTS-STARTPTS,fps=30,scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,split={}",
+        list.clips.len()
+    );
+    for i in 0..list.clips.len() {
+        write!(filter, "[s{i}]")?;
+    }
+    for (i, c) in list.clips.iter().enumerate() {
+        write!(
+            filter,
+            ";[s{i}]trim=start_frame={}:end_frame={},setpts=PTS-STARTPTS+{}/(30*TB)[c{i}];[b{i}][c{i}]overlay=(W-w)/2:(H-h)/2:eof_action=pass:repeatlast=0:enable='between(n,{},{})'[b{}]",
+            c.offset,
+            c.offset + c.frames,
+            c.at,
+            c.at,
+            c.at + c.frames - 1,
+            i + 1
+        )?;
+    }
+    let status = Command::new("ffmpeg")
+        .current_dir(dir.path())
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-n",
+            "-f",
+            "wav",
+            "-i",
+            "mix.wav",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            format,
+            "-i",
+        ])
+        .arg(movie.canonicalize()?)
+        .args([
+            "-filter_complex",
+            &filter,
+            "-map",
+            &format!("[b{}]", list.clips.len()),
+            "-map",
+            "0:a:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+            "track.mkv",
+        ])
+        .status()?;
+    ensure!(status.success(), "video track export failed");
+    std::fs::hard_link(dir.path().join("track.mkv"), out)?;
+    Ok(())
+}

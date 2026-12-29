@@ -15,6 +15,7 @@ mod monitor;
 #[cfg(feature = "desktop")]
 mod playback;
 mod project;
+mod proof;
 mod record;
 mod rpp;
 mod share;
@@ -29,6 +30,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja long-check DIR [PULSE_INTERVAL_FRAMES THRESHOLD [stereo]]
   smidja long-extract DIR OUT.wav START_FRAME END_FRAME
   smidja disk-extract SOURCE OUT.wav START_FRAME END_FRAME [TRUSTED.clap ...]
+  smidja screen-video SCREEN_DIR OUT.mkv   (desktop)
   smidja disk-play SOURCE [START_FRAME [END_FRAME]] [TRUSTED.clap ...]   (desktop)
   smidja disk WAV_OR_TAKE_DIR [TRUSTED.clap ...]   (desktop)
   smidja disk-snapshot WAV_OR_TAKE_DIR OUT.png   (desktop)
@@ -41,13 +43,17 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
+  smidja mix-proof MIX.json NEW.json REFERENCE.json|- [TRUSTED.clap ...]
+  smidja rpp-print MIX.json NEW_DIR [TRUSTED.clap ...]
   smidja rpp-export MIX.json OUT.rpp
   smidja rpp-import INPUT.rpp NEW.json
   smidja share-plan MIX.json NEW-PERMISSIONS.json
   smidja share MIX.json PERMISSIONS.json NEW_DIR [TRUSTED.clap ...]
+  smidja video-track MIX.json OUT.mkv MOVIE.mkv CUTS.json [TRUSTED.clap ...]
   smidja video MIX.json OUT.mkv landscape|portrait CAPTIONS.srt|- [TRUSTED.clap ...]
   smidja to-disk MIX.json COPY.json
   smidja practice MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR MEMO
+  smidja score-recipe MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR RECIPE.json
   smidja score-preview MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR OP ARG ...
   smidja score-mcp MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR
   smidja score-apply|score-revert MIX.json PATCH.json COPY.json
@@ -101,6 +107,10 @@ fn main() -> Result<()> {
         #[cfg(not(feature = "desktop"))]
         [] => println!("{HELP}"),
         ["--help"] | ["help"] => println!("{HELP}"),
+        #[cfg(feature = "desktop")]
+        ["screen-video", folder, out] => {
+            desktop::stream::screen::render(Path::new(folder), Path::new(out))?
+        }
         #[cfg(feature = "desktop")]
         ["latency-auto"] => desktop::latency::calibrate()?,
         ["calibration-pulse", out] => record::alignment::pulse(Path::new(out))?,
@@ -296,12 +306,28 @@ fn main() -> Result<()> {
         ["midi-export", src, dest] => {
             mix::Mix::read(Path::new(src))?.write_midi(Path::new(dest))?
         }
+        ["mix-proof", src, out, reference, plugins @ ..] => proof::run(
+            Path::new(src),
+            Path::new(out),
+            (*reference != "-").then(|| Path::new(reference)),
+            plugins,
+        )?,
+        ["rpp-print", src, dir, plugins @ ..] => {
+            rpp::print_mix(Path::new(src), Path::new(dir), plugins)?
+        }
         ["rpp-export", src, out] => rpp::export(Path::new(src), Path::new(out))?,
         ["rpp-import", src, out] => rpp::import(Path::new(src), Path::new(out))?,
         ["share-plan", src, out] => share::plan(Path::new(src), Path::new(out))?,
         ["share", src, grant, out, plugins @ ..] => {
             share::prepare(Path::new(src), Path::new(grant), Path::new(out), plugins)?
         }
+        ["video-track", src, out, movie, cuts, plugins @ ..] => media::track(
+            Path::new(src),
+            Path::new(out),
+            Path::new(movie),
+            Path::new(cuts),
+            plugins,
+        )?,
         ["video", src, out, layout, captions, plugins @ ..] => {
             media::video(Path::new(src), Path::new(out), layout, captions, plugins)?
         }
@@ -312,7 +338,7 @@ fn main() -> Result<()> {
             m.save_copy(Path::new(src), Path::new(dest), &copy)?;
         }
         [
-            op @ ("practice" | "score-preview" | "score-mcp"),
+            op @ ("practice" | "score-preview" | "score-mcp" | "score-recipe"),
             src,
             id,
             first,
@@ -366,6 +392,7 @@ fn main() -> Result<()> {
                 unit: unit.parse()?,
                 snap: snap.parse()?,
                 changes: base.grid.changes,
+                meters: base.grid.meters,
             };
             base.save_copy(path, Path::new(dest), &next)?;
         }

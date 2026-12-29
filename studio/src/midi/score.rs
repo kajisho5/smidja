@@ -146,7 +146,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
         snap: 2,
         ..Default::default()
     };
-    let mut meter = None;
+
     let mut tempos = BTreeMap::new();
     let mut tracks = vec![];
     let mut count = 0;
@@ -214,10 +214,15 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
                                 u8::try_from(number(time, "beats")?)?,
                                 u8::try_from(number(time, "beat-type")?)?,
                             );
-                            ensure!(meter.is_none_or(|v| v == sig), "meter changes unsupported");
-                            meter = Some(sig);
-                            (grid.beats, grid.unit) = sig;
-                            grid.validate()?;
+                            ensure!(cursor == 0 && furthest == 0, "meter change inside measure");
+                            if i == 0 && sig != grid.meter(base) {
+                                grid.set_meter(base, sig.0, sig.1)?;
+                            }
+                            ensure!(
+                                grid.meter(base) == sig,
+                                "part meters disagree in measure {}",
+                                index + 1
+                            );
                         }
                         if let Some(t) = child(el, "transpose") {
                             transpose = number(t, "chromatic")?
@@ -325,7 +330,8 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
             let span = if measure.attribute("implicit") == Some("yes") {
                 duration
             } else {
-                duration.max(bar(grid))
+                let (beats, unit) = grid.meter(base);
+                duration.max(4 * PPQ * beats as usize / unit as usize)
             };
             if i == 0 {
                 measure_lengths.push(span)

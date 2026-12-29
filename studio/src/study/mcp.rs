@@ -6,6 +6,7 @@ const MAX_LINE: u64 = 65536;
 fn tools() -> Value {
     json!({"tools":[
         {"name":"score_read","description":"Return complete notes and controller events in the allowed measures. Positions start at zero in this selection, 960 ticks per quarter. Indices start at 1.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"score_recipe","description":"Simulate 1 to 16 score_preview operations on a private copy in order. Pass an array of arrays of strings, each starting with the operation name. No installation or direct apply.","inputSchema":{"type":"object","required":["steps"],"properties":{"steps":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string","maxLength":16}}}},"additionalProperties":false}},
         {"name":"score_preview","description":"Preview one edit in a new local folder. Use add START LENGTH KEY VELOCITY, set INDEX START LENGTH KEY VELOCITY, delete INDEX, quantize, or transpose SEMITONES. Numeric arguments are decimal strings. The user chooses whether to apply the patch.","inputSchema":{"type":"object","required":["operation","args"],"properties":{"operation":{"type":"string","enum":["add","set","delete","quantize","transpose"]},"args":{"type":"array","items":{"type":"string","maxLength":16},"maxItems":5}},"additionalProperties":false}}
     ]})
 }
@@ -15,6 +16,19 @@ fn call(section: &Section<'_>, dir: &Path, count: &mut usize, p: &Value) -> Resu
     match p["name"].as_str() {
         Some("score_read") if args.is_null() || args == &json!({}) => {
             Ok(json!({"grid":section.grid,"part":section.part,"ppq":midi::PPQ}))
+        }
+        Some("score_recipe") => {
+            ensure!(
+                *count < 16 && args.as_object().is_some_and(|o| o.len() == 1),
+                "preview limit or invalid arguments"
+            );
+            let steps: Vec<Vec<String>> = serde_json::from_value(args["steps"].clone())?;
+            *count += 1;
+            let name = format!("proposal-{:02}", *count);
+            let info = section.recipe(&dir.join(&name), &steps)?;
+            Ok(
+                json!({"folder":name,"levels":info,"files":["index.html","recipe.json","patch.json","before.wav","after.wav","levels.json"]}),
+            )
         }
         Some("score_preview") => {
             ensure!(

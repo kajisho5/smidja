@@ -24,6 +24,8 @@ struct Patch {
     first: usize,
     last: usize,
     operation: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    following: Vec<Vec<String>>,
     before: String,
     after: String,
     old: Vec<Note>,
@@ -61,18 +63,24 @@ impl<'a> Section<'a> {
             "select 1 to 16 bars"
         );
         let source = track(m, id)?;
-        let bar = midi::bar(m.grid);
-        let offset = (first - 1) * bar;
-        let end = last * bar;
-        ensure!(
-            offset < source.length && end <= source.length.next_multiple_of(bar),
-            "outside track"
-        );
+        let offset = m.grid.bar_start(first - 1);
+        let end = m.grid.bar_start(last);
+        ensure!(m.grid.bar_start(last - 1) < source.length, "outside track");
+        let (beats, unit) = m.grid.meter(offset);
         let mut grid = Grid {
             bpm: m.grid.tempo(offset),
+            beats,
+            unit,
+            meters: Default::default(),
             changes: Default::default(),
             ..m.grid
         };
+        for c in m.grid.meters.points() {
+            let t = c.tick as usize;
+            if offset < t && t < end {
+                grid.set_meter(t - offset, c.beats, c.unit)?;
+            }
+        }
         for c in m.grid.changes.points() {
             let t = c.tick as usize;
             if offset < t && t < end {
@@ -136,19 +144,11 @@ impl<'a> Section<'a> {
         Ok(copy)
     }
     fn preview(&self, out: &Path, op: &[&str]) -> Result<Value> {
-        ensure!(
-            matches!(
-                op.first(),
-                Some(&("add" | "set" | "delete" | "quantize" | "transpose"))
-            ),
-            "use add, set, delete, quantize or transpose"
-        );
-        ensure!(
-            op.len() <= 6 && op.iter().all(|s| s.len() <= 16),
-            "invalid request"
-        );
-        let mut part = self.part.clone();
-        part.edit(self.grid, op)?;
+        self.recipe(out, &[op.iter().map(|v| v.to_string()).collect()])
+    }
+    fn recipe(&self, out: &Path, ops: &[Vec<String>]) -> Result<Value> {
+        let part = self.simulate(ops)?;
+        let (op, following) = ops.split_first().context("empty recipe")?;
         ensure!(
             part.length == self.part.length && part != self.part,
             "unchanged or outside selection"
@@ -158,7 +158,8 @@ impl<'a> Section<'a> {
             node: self.node.to_owned(),
             first: self.first,
             last: self.last,
-            operation: op.iter().map(|s| s.to_string()).collect(),
+            operation: op.clone(),
+            following: following.to_vec(),
             before: digest(self.project)?,
             after: digest(&result)?,
             old: self.part.notes.clone(),
@@ -173,7 +174,37 @@ impl<'a> Section<'a> {
         let mut b = part.render(self.grid)?;
         let info = matched(out, &mut a, &mut b)?;
         save(out, "patch.json", &patch)?;
+        save(out, "recipe.json", &ops)?;
+        preview_page(out, &patch)?;
         Ok(info)
+    }
+    // Recipes are data. No path, scripting, network or plugin access.
+    fn simulate(&self, ops: &[Vec<String>]) -> Result<Part> {
+        ensure!((1..=16).contains(&ops.len()), "use 1..16 score operations");
+        let mut part = self.part.clone();
+        for row in ops {
+            let args: Vec<_> = row.iter().map(String::as_str).collect();
+            ensure!(
+                matches!(
+                    args.first(),
+                    Some(&("add" | "set" | "delete" | "quantize" | "transpose"))
+                ),
+                "unsupported recipe operation"
+            );
+            ensure!(
+                args.len() <= 6
+                    && args[1..]
+                        .iter()
+                        .all(|s| s.len() <= 16 && s.parse::<i32>().is_ok()),
+                "invalid recipe argument"
+            );
+            part.edit(self.grid, &args)?;
+            ensure!(
+                part.length == self.part.length,
+                "recipe outside allowed bars"
+            );
+        }
+        Ok(part)
     }
     fn practice(&self, out: &Path, memo: &str) -> Result<()> {
         ensure!(
@@ -186,6 +217,7 @@ impl<'a> Section<'a> {
         );
         let mut grid = self.grid;
         grid.changes = Default::default();
+        grid.meters = Default::default();
         let mut part = Part::empty(grid);
         part.voice = self.part.voice;
         let len = self.part.length;
@@ -196,6 +228,12 @@ impl<'a> Section<'a> {
             let tempo = |b: u16| ((b * pct + 50) / 100).max(20);
             let bpm = tempo(self.grid.bpm);
             grid.set(start, Some(bpm))?;
+            if grid.meter(start) != (self.grid.beats, self.grid.unit) {
+                grid.set_meter(start, self.grid.beats, self.grid.unit)?;
+            }
+            for p in self.grid.meters.points() {
+                grid.set_meter(start + p.tick as usize, p.beats, p.unit)?;
+            }
             steps.push(json!({"tick":start,"bpm":bpm,"percent":pct}));
             for c in self.grid.changes.points() {
                 grid.set(start + c.tick as usize, Some(tempo(c.bpm)))?;
@@ -285,6 +323,14 @@ pub fn candidate(m: &Mix, file: &Path, reverse: bool) -> Result<(Mix, usize)> {
     ensure!(&range.part.notes == old, "selection changed");
     let updated = range.replace(new)?;
     ensure!(&digest(&updated)? == after, "invalid proposal");
+    let initial = if reverse { &updated } else { m };
+    let allowed = Section::new(initial, &patch.node, patch.first, patch.last)?;
+    let mut ops = vec![patch.operation];
+    ops.extend(patch.following);
+    ensure!(
+        allowed.simulate(&ops)?.notes == patch.new,
+        "proposal operations do not match changes"
+    );
     let row = m
         .nodes
         .iter()
@@ -307,6 +353,12 @@ pub fn run(
         ("practice", [memo]) => section.practice(out, memo),
         ("score-preview", _) => {
             println!("{}", section.preview(out, args)?);
+            Ok(())
+        }
+        ("score-recipe", [file]) => {
+            let ops: Vec<Vec<String>> =
+                serde_json::from_slice(&project::read_file(Path::new(file), 8192)?)?;
+            println!("{}", section.recipe(out, &ops)?);
             Ok(())
         }
         ("score-mcp", []) => mcp::serve(&section, out),
@@ -402,4 +454,45 @@ pub fn decide(dir: &Path, decision: &str, reason: &str) -> Result<()> {
         "decision.json",
         &json!({"decision":decision,"reason":reason,"review_sha256":project::hash(&data)}),
     )
+}
+
+// Only validated decimal arguments and fixed operation names are displayed.
+// Do not expose the project path or the track name in the preview.
+fn preview_page(dir: &Path, p: &Patch) -> Result<()> {
+    let mut rows = String::new();
+    for step in std::iter::once(&p.operation).chain(&p.following) {
+        let name = match step[0].as_str() {
+            "transpose" => "移調",
+            "quantize" => "タイミングをそろえる",
+            "set" => "音符を変更",
+            "delete" => "音符を削除",
+            "add" => "音符を追加",
+            _ => bail!("invalid step"),
+        };
+        rows.push_str(&format!(
+            "<li>{name} <code lang=\"en\">{}</code></li>",
+            step.join(" ")
+        ));
+    }
+    let page = format!(
+        r#"<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; media-src 'self' file:">
+<title>変更の試聴 · SMIDJA</title><style>
+body{{margin:auto;max-width:42rem;padding:2rem 5vw;color:#f3f5f6;background:#121619;font:1.1rem/1.6 system-ui,sans-serif;color-scheme:dark;overflow-wrap:anywhere}}
+h1{{font-size:clamp(1.7rem,6vw,2.6rem)}}h2{{font-size:1.3rem}}section{{margin:1.5rem 0;border-top:1px solid #455159}}a{{color:#a7f0d3;display:block;padding:.85rem 0;min-height:24px}}audio{{width:100%;min-height:54px}}:focus-visible{{outline:4px solid #ffca75;outline-offset:3px}}code{{display:block;color:#c9d7e0}}
+</style><header>SMIDJA　/　<span lang="en">Score preview</span></header>
+<main><h1>第{}〜{}小節の変更案</h1><p>元の曲は変更されていません。<span lang="en">Preview only. Original unchanged.</span></p>
+<section><h2 id="a">変更前　<span lang="en">Before</span> · {}音</h2><audio aria-labelledby="a" controls preload="metadata" src="before.wav"></audio><a href="before.wav">変更前を開く / Open original</a></section>
+<section><h2 id="b">変更後　<span lang="en">After</span> · {}音</h2><audio aria-labelledby="b" controls preload="metadata" src="after.wav"></audio><a href="after.wav">変更後を開く / Open preview</a></section>
+<section><h2>操作の順番　<span lang="en">Steps</span></h2><ol>{rows}</ol>
+<a download href="patch.json">変更案を保存 / Download patch</a><a download href="recipe.json">手順を保存 / Download steps</a>
+<p>SMIDJAで元の曲を開き、patch.jsonをドロップ。Zで取り消し、Sで別名保存。</p><p lang="en">Drop patch.json on the open session. Z undoes the edit. S saves a copy.</p></section></main></html>"#,
+        p.first,
+        p.last,
+        p.old.len(),
+        p.new.len()
+    );
+    project::publish(&dir.join("index.html"), false, |f| {
+        Ok(f.write_all(page.as_bytes())?)
+    })
 }

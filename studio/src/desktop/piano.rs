@@ -65,11 +65,11 @@ fn bounds(n: Note, s: Scale) -> (i32, i32) {
     let r = s.pixel(midi::frame(s.grid, n.end()));
     (l, r.max(l + 3))
 }
-fn quantum(s: Scale) -> usize {
+fn quantum(s: Scale, pos: usize) -> usize {
     if s.grid.snap == 0 {
         1
     } else {
-        4 * PPQ / (s.grid.unit as usize * s.grid.snap as usize)
+        s.grid.quantum(pos)
     }
 }
 fn tick(x: i32, s: Scale) -> usize {
@@ -77,8 +77,11 @@ fn tick(x: i32, s: Scale) -> usize {
         s.grid,
         s.time(x.clamp(X as i32, (X + WIDTH) as i32) as usize),
     );
-    let step = quantum(s);
-    (pos + step / 2) / step * step
+    if s.grid.snap == 0 {
+        pos
+    } else {
+        s.grid.snap_tick(pos)
+    }
 }
 impl Drag {
     fn update(&mut self, x: i32, y: i32, s: Scale, low: i32) {
@@ -86,7 +89,7 @@ impl Drag {
         match self.tool {
             Tool::Draw => {
                 if (x - self.x).abs() > 3 {
-                    self.next.len = tick(x, s).saturating_sub(start).max(quantum(s));
+                    self.next.len = tick(x, s).saturating_sub(start).max(quantum(s, start));
                 }
             }
             Tool::Move => {
@@ -98,7 +101,7 @@ impl Drag {
             }
             Tool::Resize => {
                 if x != self.x {
-                    self.next.len = tick(x, s).saturating_sub(start).max(quantum(s));
+                    self.next.len = tick(x, s).saturating_sub(start).max(quantum(s, start));
                 }
             }
             Tool::Velocity => self.next.velocity = ((570 - y) * 127 / 62).clamp(1, 127) as u8,
@@ -641,7 +644,7 @@ impl Roll {
                     len: if s.grid.snap == 0 {
                         PPQ / 2
                     } else {
-                        quantum(s)
+                        quantum(s, pos)
                     },
                     key,
                     velocity: 98,

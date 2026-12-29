@@ -209,6 +209,66 @@ fn keyboard_and_disk_windows() -> Result<()> {
     assert!(Path::new("disk-001.mid").is_file());
     saved.disk_export(path, Path::new("reload.wav"), &[eq])?;
     assert_eq!(std::fs::read("disk-002.wav")?, std::fs::read("reload.wav")?);
+    let path = Path::new("disk-002.json");
+    let comp = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plugins/compressor/build/SMIDJA Compressor.clap"
+    );
+    stream::check_live(&sdl, path, &[eq, comp])?;
+    let sender = events.event_sender();
+    let controller = std::thread::spawn(move || {
+        for k in [
+            Keycode::Right,
+            Keycode::F5,
+            Keycode::Right,
+            Keycode::F6,
+            Keycode::L,
+            Keycode::F9,
+            Keycode::R,
+            Keycode::Space,
+            Keycode::F9,
+            Keycode::Z,
+            Keycode::Y,
+            Keycode::S,
+            Keycode::Escape,
+        ] {
+            std::thread::sleep(Duration::from_millis(if k == Keycode::Space {
+                1460
+            } else {
+                130
+            }));
+            sender.push_event(key(k)).unwrap();
+        }
+    });
+    stream::tracks::run(path, saved.clone(), &[eq])?;
+    controller.join().unwrap();
+    let dir = Path::new("Screen-001");
+    let video = Path::new("screen.mkv");
+    stream::screen::render(dir, video)?;
+    let mut source = crate::disk::Source::open(&dir.join("playback.wav"))?;
+    let total = source.len();
+    assert!((48000..96000).contains(&total));
+    let data = source.read(0, total)?;
+    assert_eq!(&data[..total - 48000], &data[48000..]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("screen.jsonl"))?
+            .lines()
+            .count(),
+        total.div_ceil(1600)
+    );
+    if let Some(d) = std::env::var_os("SMIDJA_TEST_VIDEO") {
+        std::fs::copy(video, d)?;
+    }
+    let layered = Mix::read(Path::new("disk-002-001.json"))?;
+    assert_eq!(layered.nodes.len(), 5);
+    for (i, n) in layered.nodes[3..].iter().enumerate() {
+        let c = n.clips(path)?[0];
+        assert_eq!(c.start, 48000);
+        assert_eq!(c.offset, i * 48000);
+        assert_eq!(n.arrangement.mute, i == 1);
+    }
+    layered.disk_export(path, Path::new("mic.wav"), &[eq])?;
+    assert_eq!(std::fs::read("mic.wav")?, std::fs::read("reload.wav")?);
     check_proposal_history(&sdl)?;
     Ok(())
 }
