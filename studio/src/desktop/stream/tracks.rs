@@ -17,6 +17,8 @@ struct View {
     notice: String,
     playing: bool,
     marks: Cycle,
+    click: bool,
+    count: bool,
     recording: bool,
     screen: bool,
 }
@@ -112,6 +114,8 @@ impl View {
                     }
                 },
             ),
+            click: old.is_some_and(|v| v.click),
+            count: old.is_some_and(|v| v.count),
             recording: false,
             screen: false,
         };
@@ -163,8 +167,23 @@ impl Piece for View {
             }
         }
         to.text(&clock(self.len), at(445., 35.), NAME, INK, Side::Left);
+        for (label, x, active) in [
+            ("Click  K", 428., self.click),
+            ("Count  C", 507., self.count),
+        ] {
+            to.text(
+                label,
+                at(x, 64.),
+                UNIT,
+                if active { INK } else { SOFT },
+                Side::Left,
+            );
+            if active {
+                to.line(at(x, 69.), at(x + 48., 69.), 2., INK);
+            }
+        }
         to.text(
-            &short(&self.notice, 52),
+            &short(&self.notice, 38),
             at(145., 63.),
             UNIT,
             SOFT,
@@ -371,20 +390,30 @@ struct Take {
     start: usize,
     last: usize,
     interrupted: bool,
+    // The transport is monotone. The event clock is local to each pass.
+    passes: Vec<Part>,
+    lap: usize,
+    capacity: usize,
+    end_tick: usize,
 }
 impl Take {
     fn begin(v: &View, player: &mut Stream) -> Result<Self> {
         let (row, part) = v.panel.roll.current().context("Press N for MIDI")?;
-        ensure!(
-            player.cycle.is_none(),
-            "Turn off Loop (L) before MIDI recording"
-        );
-        let start = player.pos();
+        let start = player.cycle.map_or_else(|| player.pos(), |c| c.first);
         let max = crate::mix::multitrack::LIMIT;
         ensure!(start < max, "Recording limit reached");
         let g = v.bar.grid;
         let tick = g.tick(max);
-        let last = tick - usize::from(g.frame(tick) > max);
+        let max_tick = tick - usize::from(g.frame(tick) > max);
+        let last = player
+            .cycle
+            .map_or(max_tick, |c| g.tick(c.last).min(max_tick));
+        let capacity = 64 - v.labels.len();
+        ensure!(
+            player.cycle.is_none() || capacity > 0,
+            "Loop recording needs a free track"
+        );
+        ensure!(last > g.tick(start), "Recording range too short");
         let mut blank = Part::empty(g);
         blank.voice = part.voice;
         blank.length = part.length;
@@ -393,6 +422,7 @@ impl Take {
         player.keyboard = Some(Box::default());
         player.end = max;
         player.seek(start)?;
+        player.cue.arm(start);
         player.playing = true;
         Ok(Self {
             row: *row,
@@ -400,13 +430,42 @@ impl Take {
             start,
             last,
             interrupted: false,
+            passes: vec![],
+            lap: 0,
+            capacity,
+            end_tick: g.tick(start),
         })
     }
     fn poll(&mut self, v: &View, player: &mut Stream) -> bool {
-        let pos = player.pos();
-        let t = player
-            .running
-            .then(|| v.bar.grid.tick(pos).min(self.last - 1));
+        if self.interrupted {
+            return true;
+        }
+        let g = v.bar.grid;
+        let elapsed = player.elapsed();
+        let pos = if let Some(c) = player.cycle {
+            let lap = (elapsed - self.start) / c.length();
+            while self.lap < lap && self.passes.len() < self.capacity {
+                match self.input.take.wrap(g.tick(c.first), self.last, g) {
+                    Ok(part) if !part.notes.is_empty() => self.passes.push(part),
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("MIDI loop: {e}");
+                        self.interrupted = true;
+                        return true;
+                    }
+                }
+                self.lap += 1;
+            }
+            if self.passes.len() == self.capacity {
+                return true;
+            }
+            c.map(elapsed)
+        } else {
+            elapsed
+        };
+        self.end_tick = g.tick(pos).min(self.last);
+        let t =
+            (player.running && player.lead_left() == 0).then(|| self.end_tick.min(self.last - 1));
         let voice = v.panel.roll.current().unwrap().1.voice;
         if let Err(e) = self.input.drain(t, |ch, msg| {
             player.keyboard.as_mut().unwrap().message(voice, ch, msg)
@@ -414,18 +473,41 @@ impl Take {
             eprintln!("MIDI input stopped: {e}");
             self.interrupted = true;
         }
-        self.interrupted || pos >= player.end
+        self.interrupted
+            || pos >= player.end
+            || elapsed - self.start >= crate::mix::multitrack::LIMIT
     }
-    fn finish(self, v: &View, player: &mut Stream) -> Result<Part> {
+    fn finish(mut self, v: &View, player: &mut Stream, candidate: &mut Mix) -> Result<usize> {
         let g = v.bar.grid;
-        let end = g.tick(player.pos()).min(self.last);
         player.playing = false;
         player.end = v.len;
         player.keyboard = None;
         player.seek(self.start)?;
-        ensure!(self.input.take.count() > 0, "No notes recorded");
-        let layer = self.input.take.finish(end, g)?;
-        v.panel.roll.current().unwrap().1.overdub(layer, g)
+        if player.cycle.is_none() {
+            ensure!(self.input.take.count() > 0, "No notes recorded");
+            let layer = self.input.take.finish(self.end_tick, g)?;
+            candidate.nodes[self.row].source =
+                crate::mix::Source::Midi(v.panel.roll.current().unwrap().1.overdub(layer, g)?);
+            return Ok(self.row);
+        }
+        let active = self.passes.len().saturating_sub(1);
+        if self.input.take.count() > 0 && self.passes.len() < self.capacity {
+            self.passes.push(self.input.take.finish(self.end_tick, g)?);
+        }
+        ensure!(!self.passes.is_empty(), "No notes recorded");
+        let selected = candidate.nodes.len() + active;
+        for (i, part) in self.passes.into_iter().enumerate() {
+            // Keep the original track untouched, including sends and inserts.
+            // Each alternate gets an independent copy of its signal path.
+            let mut row = candidate.nodes[self.row].clone();
+            candidate.midi_track("Loop")?;
+            let dst = candidate.nodes.last_mut().unwrap();
+            row.id = dst.id.clone();
+            row.source = crate::mix::Source::Midi(part);
+            row.arrangement.mute = i != active;
+            *dst = row;
+        }
+        Ok(selected)
     }
 }
 pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
@@ -464,13 +546,30 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut take: Option<Take> = None;
     let mut mic: Option<microphone::Mic> = None;
     let mut swapped = 0;
+    player.cue.grid = m.grid;
     loop {
         let auto_stop = take.as_mut().is_some_and(|t| t.poll(&v, &mut player));
         player.pump()?;
         let auto_stop = auto_stop || mic.as_mut().is_some_and(|m| m.poll(&player));
-        if let Some(m) = &mic {
-            let msg = m.status();
-            if msg != v.notice && player.pos() / 4800 != previous / 4800 {
+        if take.is_some() || mic.is_some() {
+            let lead = player.lead_left();
+            let msg = if lead > 0 {
+                format!("Count in   {:.1} s", lead as f32 / RATE as f32)
+            } else if let Some(t) = &take {
+                format!(
+                    "MIDI REC  {}   Take {}  B stop",
+                    t.input.take.count(),
+                    t.lap + 1
+                )
+            } else {
+                mic.as_ref().unwrap().status()
+            };
+            if msg != v.notice
+                && (lead > 0
+                    || take.is_some()
+                    || v.notice.starts_with("Count")
+                    || player.pos() / 4800 != previous / 4800)
+            {
                 v.notice = msg;
                 repaint = true;
             }
@@ -596,10 +695,12 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     } => *keycode,
                     Event::MouseButtonDown {
                         mouse_btn: MouseButton::Left,
-                        x: x @ 578..=1012,
+                        x: x @ 413..=1012,
                         y: 51..=76,
                         ..
                     } => Some(match x {
+                        413..=493 => Keycode::K,
+                        494..=577 => Keycode::C,
                         578..=673 => Keycode::R,
                         674..=799 => Keycode::L,
                         800..=903 => Keycode::F5,
@@ -639,6 +740,31 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         focus = 0;
                         interrupted = lost;
                         recorded = true;
+                    }
+                    Some(Keycode::K) => {
+                        v.click = !v.click;
+                        player.cue.click = v.click;
+                        if !player.playing {
+                            player.seek(pos)?;
+                        }
+                        v.notice = if v.click {
+                            "Click on / headphones"
+                        } else {
+                            "Click off"
+                        }
+                        .into();
+                        return Ok(());
+                    }
+                    Some(Keycode::C) => {
+                        v.count = !v.count;
+                        player.cue.count = v.count;
+                        v.notice = if v.count {
+                            "Count in / 1 bar"
+                        } else {
+                            "Count in off"
+                        }
+                        .into();
+                        return Ok(());
                     }
                     Some(Keycode::F9) => {
                         player.tap();
@@ -704,10 +830,11 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     _ if take.is_some() => {
                         let mut t = take.take().unwrap();
                         t.poll(&v, &mut player);
-                        let i = t.row;
                         interrupted = t.interrupted;
-                        candidate.nodes[i].source =
-                            crate::mix::Source::Midi(t.finish(&v, &mut player)?);
+                        let i = t.finish(&v, &mut player, &mut candidate)?;
+                        if player.cycle.is_some() {
+                            focus = 0;
+                        }
                         selected = Some((i, 0));
                         recorded = true;
                     }
@@ -945,6 +1072,9 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 next.top = v.top.min(candidate.nodes.len().saturating_sub(VISIBLE));
                 if candidate.nodes.len() > m.nodes.len() {
                     next.top = candidate.nodes.len().saturating_sub(VISIBLE);
+                    if recorded && let Some((i, _)) = selected {
+                        next.top = next.top.min(i);
+                    }
                 }
                 next.bar = v.bar;
                 next.bar.grid = candidate.grid;
@@ -963,6 +1093,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 }
                 player.replace(reader, next.len, if recorded { player.pos() } else { pos })?;
                 next.playing = player.playing;
+                player.cue.grid = candidate.grid;
                 match history {
                     -1 => {
                         undo.pop();

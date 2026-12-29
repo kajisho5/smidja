@@ -24,15 +24,7 @@ impl Monitor {
     pub fn begin_take(&mut self, start: usize) -> usize {
         self.preview = None;
         self.recording = Some(start);
-        let (beats, unit) = self.grid.meter(self.grid.tick(start));
-        self.count_grid = Grid {
-            beats,
-            unit,
-            bpm: self.grid.tempo(self.grid.tick(start)),
-            changes: Default::default(),
-            meters: Default::default(),
-            ..self.grid
-        };
+        self.count_grid = count_grid(self.grid, start);
         self.lead_left = if self.count_in {
             self.count_grid.at(self.count_grid.beats as usize, 1)
         } else {
@@ -103,9 +95,24 @@ impl Monitor {
     }
 }
 
+/// Freeze the signature and quarter-note tempo of the punch point
+/// for one bar. Never carry later tempo or meter changes into the count.
+pub fn count_grid(grid: Grid, start: usize) -> Grid {
+    let tick = grid.tick(start);
+    let (beats, unit) = grid.meter(tick);
+    Grid {
+        beats,
+        unit,
+        bpm: grid.tempo(tick),
+        changes: Default::default(),
+        meters: Default::default(),
+        ..grid
+    }
+}
+
 /// Short, decaying pulses. Phase comes from the absolute frame so starting
 /// halfway through a pulse or splitting a callback yields the same samples.
-fn ticks(grid: Grid, at: usize, out: &mut [f32]) {
+pub fn ticks(grid: Grid, at: usize, out: &mut [f32]) {
     let mut beat = grid.beat_at(at);
     let end = at + out.len() / 2;
     loop {

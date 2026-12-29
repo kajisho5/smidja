@@ -169,6 +169,7 @@ impl Mic {
         p.activate();
         p.end = LIMIT;
         p.seek(start)?;
+        device.lock().skip += p.cue.arm(start);
         p.playing = true;
         Ok(Self {
             device,
@@ -188,7 +189,7 @@ impl Mic {
             self.progress.1 = Instant::now();
         }
         let input = self.device.lock();
-        if input.frames != self.progress.0 {
+        if input.frames != self.progress.0 || input.skip > 0 && p.lead_left() > 0 {
             self.progress = (input.frames, Instant::now());
         }
         self.lost = input.lost
@@ -210,7 +211,7 @@ impl Mic {
     }
     pub fn finish(mut self, p: &mut Stream, len: usize, m: &mut Mix) -> Result<(usize, bool)> {
         p.queue.pause();
-        let elapsed = (p.next - p.buffered()).saturating_sub(self.start);
+        let elapsed = p.elapsed().saturating_sub(self.start);
         p.playing = false;
         p.end = len;
         p.seek(self.start)?;

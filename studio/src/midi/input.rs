@@ -153,6 +153,42 @@ impl Performance {
     pub fn count(&self) -> usize {
         self.part.notes.len()
     }
+    /// Close the pass at OUT, then seed the next one at IN. The raw
+    /// parser and monitoring synth stay live across the boundary.
+    pub fn wrap(&mut self, first: usize, last: usize, g: Grid) -> Result<Part> {
+        ensure!(first < last, "Empty MIDI loop");
+        let mut next = Self {
+            part: Part {
+                voice: self.part.voice,
+                length: last,
+                notes: vec![],
+                controls: vec![],
+            },
+            held: BTreeMap::new(),
+            recent: BTreeMap::new(),
+        };
+        let mut state = [[None; 2]; 16];
+        for point in &self.part.controls {
+            let kind = usize::from(matches!(point.value, Change::Bend(_)));
+            state[point.channel as usize][kind] = Some(*point);
+        }
+        for point in state.into_iter().flatten().flatten() {
+            if !matches!(point.value, Change::Bend(0) | Change::Pedal(0..=63)) {
+                next.part.controls.push(Point { at: first, ..point });
+            }
+        }
+        for (&key, &i) in &self.held {
+            let slot = next.part.notes.len();
+            next.part.notes.push(Note {
+                at: first,
+                len: 1,
+                ..self.part.notes[i]
+            });
+            next.held.insert(key, slot);
+            next.recent.insert(key, slot);
+        }
+        std::mem::replace(self, next).finish(last, g)
+    }
     pub fn finish(mut self, at: usize, g: Grid) -> Result<Part> {
         while let Some((&(ch, key), _)) = self.held.first_key_value() {
             self.release(at, ch, key)
@@ -302,6 +338,29 @@ mod tests {
         io::Write,
         os::{fd::OwnedFd, unix::net::UnixStream},
     };
+    #[test]
+    fn held_key_and_controls_roll_to_independent_passes() -> Result<()> {
+        let g = Grid::default();
+        let (mut tx, rx) = UnixStream::pair()?;
+        rx.set_nonblocking(true)?;
+        let mut input = Input::new(File::from(OwnedFd::from(rx)), Part::empty(g));
+        tx.write_all(&[0x91, 60, 95, 0xb1, 64, 120, 0xe1, 0, 96])?;
+        input.drain(Some(3600), |_, _| {})?;
+        let first = input.take.wrap(1920, 3840, g)?;
+        assert_eq!(first.notes[0].len, 240);
+        assert_eq!(first.controls.last().unwrap().value, Change::Bend(0));
+        let second = input.take.wrap(1920, 3840, g)?;
+        assert_eq!(second.notes[0].len, 1920);
+        assert_eq!(second.controls[0].value, Change::Pedal(120));
+        assert_eq!(second.controls[1].value, Change::Bend(4096));
+        tx.write_all(&[0x81, 60, 0, 0xb1, 64, 0, 0xe1, 0, 64])?;
+        input.drain(Some(2100), |_, _| {})?;
+        let third = input.take.wrap(1920, 3840, g)?;
+        assert_eq!((third.notes[0].at, third.notes[0].len), (1920, 180));
+        assert_eq!(input.take.count(), 0);
+        assert!(input.take.finish(3840, g)?.controls.is_empty());
+        Ok(())
+    }
     #[test]
     fn raw_port_to_monitor_and_saved_take() -> Result<()> {
         let g = Grid::default();

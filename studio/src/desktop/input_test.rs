@@ -223,6 +223,8 @@ fn keyboard_and_disk_windows() -> Result<()> {
             Keycode::Right,
             Keycode::F6,
             Keycode::L,
+            Keycode::K,
+            Keycode::C,
             Keycode::F9,
             Keycode::R,
             Keycode::Space,
@@ -233,7 +235,7 @@ fn keyboard_and_disk_windows() -> Result<()> {
             Keycode::Escape,
         ] {
             std::thread::sleep(Duration::from_millis(if k == Keycode::Space {
-                1460
+                3410
             } else {
                 130
             }));
@@ -250,6 +252,9 @@ fn keyboard_and_disk_windows() -> Result<()> {
     assert!((48000..96000).contains(&total));
     let data = source.read(0, total)?;
     assert_eq!(&data[..total - 48000], &data[48000..]);
+    // Neither the count nor the monitor-only click belongs in the screen mix.
+    let mut original = crate::disk::Source::open(Path::new("reload.wav"))?;
+    assert_eq!(original.read(48000, 48000)?, data[..48000]);
     assert_eq!(
         std::fs::read_to_string(dir.join("screen.jsonl"))?
             .lines()
@@ -269,6 +274,63 @@ fn keyboard_and_disk_windows() -> Result<()> {
     }
     layered.disk_export(path, Path::new("mic.wav"), &[eq])?;
     assert_eq!(std::fs::read("mic.wav")?, std::fs::read("reload.wav")?);
+    let sender = events.event_sender();
+    let mut midi = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("test-port")?;
+    let controller = std::thread::spawn(move || {
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        for k in [
+            Keycode::Right,
+            Keycode::F5,
+            Keycode::Right,
+            Keycode::F6,
+            Keycode::L,
+            Keycode::C,
+            Keycode::P,
+            Keycode::B,
+        ] {
+            wait(130);
+            sender.push_event(key(k)).unwrap();
+        }
+        wait(320);
+        // Discard a complete input event during the count.
+        midi.write_all(&[0x90, 77, 110, 0x80, 77, 0]).unwrap();
+        wait(2000);
+        midi.write_all(&[0x91, 62, 95, 0xb1, 64, 120, 0xe1, 0, 96])
+            .unwrap();
+        wait(920);
+        midi.write_all(&[0x81, 62, 0, 0xb1, 64, 0, 0xe1, 0, 64])
+            .unwrap();
+        for k in [
+            Keycode::B,
+            Keycode::Z,
+            Keycode::Y,
+            Keycode::S,
+            Keycode::Escape,
+        ] {
+            wait(120);
+            sender.push_event(key(k)).unwrap();
+        }
+    });
+    stream::tracks::run(path, saved.clone(), &[eq])?;
+    controller.join().unwrap();
+    let result = Mix::read(Path::new("disk-002-002.json"))?;
+    assert_eq!(result.nodes.len(), 5);
+    assert!(result.nodes[2].chain() == saved.nodes[2].chain());
+    for (i, n) in result.nodes.iter().enumerate().skip(3) {
+        let Source::Midi(p) = &n.source else { panic!() };
+        assert_eq!(p.notes.len(), 1);
+        assert_eq!(p.notes[0].key, 62);
+        assert_eq!(n.arrangement.mute, i == 4);
+        assert!(n.chain() == saved.nodes[2].chain());
+        if i == 3 {
+            assert_eq!(p.notes[0].end(), 3840);
+        } else {
+            assert_eq!(p.notes[0].at, 1920);
+        }
+    }
     check_proposal_history(&sdl)?;
     Ok(())
 }

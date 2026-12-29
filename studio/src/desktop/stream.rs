@@ -1,6 +1,7 @@
 //! SDL owns a short queue. Read-ahead happens on one worker, never under
 //! the audio lock. Replacing the receiver cancels all old blocks on seek.
 mod microphone;
+use crate::{mix::grid::Grid, monitor};
 pub mod screen;
 pub mod tracks;
 use super::*;
@@ -164,7 +165,55 @@ fn dissolve(old: &[Frame], new: &mut [Frame]) {
         }
     }
 }
+#[derive(Default)]
+struct Cue {
+    grid: Grid,
+    click: bool,
+    count: bool,
+    lead_grid: Grid,
+    start: usize,
+    lead: usize,
+    remaining: usize,
+}
+impl Cue {
+    fn arm(&mut self, at: usize) -> usize {
+        self.start = at;
+        self.lead_grid = monitor::count_grid(self.grid, at);
+        self.lead = if self.count {
+            self.lead_grid.at(self.lead_grid.beats as usize, 1)
+        } else {
+            0
+        };
+        self.remaining = self.lead;
+        self.lead
+    }
+    fn preroll(&mut self, chunk: usize) -> Vec<Frame> {
+        let n = chunk.min(self.remaining);
+        let mut data = vec![[0.; 2]; n];
+        monitor::ticks(
+            self.lead_grid,
+            self.lead - self.remaining,
+            data.as_flattened_mut(),
+        );
+        self.remaining -= n;
+        data
+    }
+    fn overlay(&self, mut at: usize, cycle: Option<Cycle>, mut output: &mut [Frame]) {
+        if !self.click {
+            return;
+        }
+        while !output.is_empty() {
+            let pos = cycle.map_or(at, |c| c.map(at));
+            let n = cycle.map_or(output.len(), |c| output.len().min(c.last - pos));
+            let (part, tail) = output.split_at_mut(n);
+            monitor::ticks(self.grid, pos, part.as_flattened_mut());
+            at += n;
+            output = tail;
+        }
+    }
+}
 struct Stream {
+    cue: Cue,
     screen: screen::Screen,
     cycle: Option<Cycle>,
     pending: Option<Replacement>,
@@ -203,6 +252,7 @@ impl Stream {
         Ok(Self {
             reader,
             screen: Default::default(),
+            cue: Cue::default(),
             cycle: None,
             pending: None,
             swaps: 0,
@@ -224,9 +274,17 @@ impl Stream {
     fn buffered(&self) -> usize {
         self.queue.size() as usize / size_of::<Frame>()
     }
+    fn elapsed(&self) -> usize {
+        self.next
+            .saturating_sub(self.buffered())
+            .max(self.cue.start)
+    }
+    fn lead_left(&self) -> usize {
+        self.cue.remaining + self.buffered().saturating_sub(self.next - self.cue.start)
+    }
     fn pos(&self) -> usize {
         self.preview.unwrap_or_else(|| {
-            let at = self.next - self.buffered();
+            let at = self.elapsed();
             self.cycle.map_or(at, |c| c.map(at))
         })
     }
@@ -331,6 +389,8 @@ impl Stream {
             Some(c) if !(c.first..c.last).contains(&pos) => c.first,
             _ => pos.clamp(self.start, self.end),
         };
+        self.cue.start = self.next;
+        self.cue.remaining = 0;
         self.reader
             .range(self.next, self.horizon(), self.chunk(), self.cycle)
     }
@@ -368,6 +428,14 @@ impl Stream {
             self.refills += 1;
         }
         while self.buffered() < self.chunk() * 3 && self.next < self.horizon() {
+            if self.cue.remaining > 0 {
+                // Keep the count out of both the song clock and the screen mix.
+                let lead = self.cue.preroll(self.chunk());
+                self.queue
+                    .queue_audio(lead.as_flattened())
+                    .map_err(Error::msg)?;
+                continue;
+            }
             let mut data = match self.reader.blocks.try_recv() {
                 Ok(result) => result?,
                 Err(TryRecvError::Empty) => break,
@@ -384,10 +452,11 @@ impl Stream {
             for v in data.as_flattened_mut() {
                 *v = v.clamp(-1., 1.)
             }
+            self.screen.push(&data);
+            self.cue.overlay(self.next, self.cycle, &mut data);
             self.queue
                 .queue_audio(data.as_flattened())
                 .map_err(Error::msg)?;
-            self.screen.push(&data);
             self.next += n;
         }
         let buffered = self.buffered();
@@ -813,4 +882,45 @@ pub(super) fn check_live(sdl: &sdl2::Sdl, path: &Path, plugins: &[&str]) -> Resu
         assert_eq!(p.refills, 0);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cue_tests {
+    use super::*;
+    #[test]
+    fn count_uses_punch_meter_and_tempo_and_wraps_on_grid() -> Result<()> {
+        let mut cue = Cue {
+            click: true,
+            count: true,
+            ..Default::default()
+        };
+        cue.grid.set_meter(3840, 5, 8)?;
+        cue.grid.set(3840, Some(80))?;
+        cue.grid.set(4800, Some(100))?;
+        let start = cue.grid.frame(3840);
+        assert_eq!(cue.arm(start), 90000);
+        let mut count = Vec::new();
+        while cue.remaining > 0 {
+            count.extend(cue.preroll(512));
+        }
+        assert_eq!(count.len(), 90000);
+        assert_eq!(count[0][0], 0.27);
+        assert_eq!(count[18000][0], 0.17);
+        assert_eq!(count[72000][0], 0.17);
+        let cycle = Cycle {
+            first: start,
+            last: cue.grid.frame(6240),
+        };
+        let mut beats = vec![[0.; 2]; cycle.length() * 2];
+        cue.overlay(start, Some(cycle), &mut beats);
+        assert_eq!(&beats[..cycle.length()], &beats[cycle.length()..]);
+        let mut chunks = vec![[0.; 2]; beats.len()];
+        for (i, block) in chunks.chunks_mut(513).enumerate() {
+            cue.overlay(start + i * 513, Some(cycle), block);
+        }
+        assert_eq!(beats, chunks);
+        cue.count = false;
+        assert_eq!(cue.arm(start), 0);
+        Ok(())
+    }
 }
