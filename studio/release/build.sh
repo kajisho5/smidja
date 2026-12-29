@@ -18,7 +18,7 @@ export RUSTC_WRAPPER=sccache LC_ALL=C TZ=UTC
 : "${SOURCE_DATE_EPOCH:=$(git log -1 --format=%ct)}"
 [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]
 export SOURCE_DATE_EPOCH
-cargo build --release --locked --features desktop
+release/compile.sh
 exe=$(realpath "${CARGO_TARGET_DIR:-target}/release/smidja")
 version=$("$exe" --version | cut -d' ' -f2)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]

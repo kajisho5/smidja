@@ -16,7 +16,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 assets="$tmp/assets"
 player_template="$PWD/release/tempo-player.json.in"
 mkdir -p "$assets/FX" "$assets/Example"
-cargo build --locked --release --features desktop
+release/compile.sh
 exe=$(realpath "${CARGO_TARGET_DIR:-target}/release/smidja")
 (cd "$VOLUND_ROOT" && cargo build --locked --release --target-dir target)
 tool="$VOLUND_ROOT/target/release/volund"

@@ -2,6 +2,7 @@
 # Check a trusted build locally, without installing files in the host OS.
 set -euo pipefail
 site=$(realpath "${1:?pass a site directory}")
+source_root=$(realpath "$(dirname "$0")/../..")
 cd "$site"
 sha256sum --check SHA256SUMS
 deb=(smidja_*_amd64.deb)
@@ -15,6 +16,9 @@ dpkg-deb -x "$deb" "$tmp/installed"
 desktop-file-validate "$tmp/installed/usr/share/applications/smidja.desktop"
 app="$tmp/installed/usr/bin/smidja"
 test "$("$app" --version)" = "SMIDJA $version"
+for prefix in "$HOME/" "$source_root/"; do
+    if LC_ALL=C grep -Fqa -- "$prefix" "$app" "$tmp/installed/usr/lib/smidja/FX/"*.clap; then echo "build path leaked into package" >&2; exit 1; fi
+done
 "$app" update-check release.json "$deb"
 "$app" update-check release.json "$archive"
 "$app" doctor
