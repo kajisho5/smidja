@@ -215,7 +215,12 @@ pub fn scan(src: &Path, page: usize, out: &Path) -> Result<()> {
         bpm: 120,
         bars: detect(w, &bits)?,
     };
+    let mut mix = Mix::empty();
+    mix.midi_track("Score")?;
     let body = include_str!("review.html")
+        .replace("@WASM@", &STANDARD.encode(include_bytes!("player.wasm")))
+        .replace("@MIX@", &serde_json::to_string(&mix)?)
+        .replace("@GRID@", &serde_json::to_string(&Grid::default())?)
         .replace("@DATA@", &serde_json::to_string(&review)?)
         .replace("@PNG@", &STANDARD.encode(&bytes));
     fs::create_dir(out)?;

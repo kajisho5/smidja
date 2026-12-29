@@ -1,6 +1,7 @@
 //! Bounded capture via the PipeWire CLI. Never monitor the input automatically.
 pub mod alignment;
 pub mod long;
+pub mod meter;
 pub mod retry;
 use crate::{
     audio::{Frame, MAX_FRAMES},
@@ -35,6 +36,8 @@ struct Capture {
     input_stalls: Vec<Gap>,
     #[serde(skip)]
     audio: Vec<Frame>,
+    #[serde(skip)]
+    levels: meter::Meter,
 }
 
 impl Capture {
@@ -47,6 +50,7 @@ impl Capture {
             end_reason: String::new(),
             input_stalls: vec![],
             audio: Vec::with_capacity(frames),
+            levels: meter::Meter::default(),
         }
     }
 
@@ -91,6 +95,7 @@ impl Capture {
                 if frame.iter().any(|x| !x.is_finite()) {
                     return Ok("invalid sample");
                 }
+                self.levels.observe(frame[0].abs().max(frame[1].abs()));
                 self.audio.push(frame);
             }
             rem = rest.len();
@@ -160,9 +165,14 @@ fn input_device(target: &str, frames: usize, latency: usize) -> Result<std::proc
 }
 
 pub fn record(target: &str, out: &Path, frames: usize) -> Result<()> {
-    attempt(target, out, frames, &mut false)
+    attempt(target, out, frames, &mut Attempt::default())
 }
-fn attempt(target: &str, out: &Path, frames: usize, retry: &mut bool) -> Result<()> {
+#[derive(Default)]
+struct Attempt {
+    retry: bool,
+    levels: meter::Meter,
+}
+fn attempt(target: &str, out: &Path, frames: usize, report: &mut Attempt) -> Result<()> {
     ensure!(
         (1..=MAX_FRAMES).contains(&frames),
         "recording must be between one frame and fifteen minutes"
@@ -185,8 +195,9 @@ fn attempt(target: &str, out: &Path, frames: usize, retry: &mut bool) -> Result<
         .unwrap_or_else(|e| format!("read error: {e}"));
     let lost = matches!(reason.as_str(), "timeout" | "disconnected");
     let empty = capture.audio.is_empty();
+    report.levels = capture.levels;
     let result = capture.finish(out, reason);
-    *retry = lost && (empty || out.join("receipt.json").is_file());
+    report.retry = lost && (empty || out.join("receipt.json").is_file());
     result
 }
 

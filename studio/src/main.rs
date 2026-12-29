@@ -26,6 +26,8 @@ use project::Project;
 use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
+  smidja take-check INPUT.wav
+  smidja recover-mic Mic-partial-*.wav NEW.wav
   smidja record-retry PIPEWIRE_TARGET NEW_DIR FRAMES ATTEMPTS
   smidja record-long PIPEWIRE_TARGET NEW_DIR SECONDS
   smidja long-check DIR [PULSE_INTERVAL_FRAMES THRESHOLD [stereo]]
@@ -116,6 +118,8 @@ fn main() -> Result<()> {
         #[cfg(not(feature = "desktop"))]
         [] => println!("{HELP}"),
         ["--velocity-worker"] => study::extension::worker()?,
+        ["take-check", path] => println!("{}", record::meter::inspect(Path::new(path))?.stats()),
+        ["recover-mic", src, out] => record::meter::recover(Path::new(src), Path::new(out))?,
         ["--help"] | ["help"] => println!("{HELP}"),
         #[cfg(feature = "desktop")]
         ["screen-video", folder, out] => {

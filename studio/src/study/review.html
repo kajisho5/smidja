@@ -1,5 +1,5 @@
 <!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>SMIDJA · 譜面の確認 / Score review</title>
 <style>
 *{box-sizing:border-box}body{margin:auto;max-width:860px;background:#101619;color:#eff4f7;font:17px/1.55 system-ui,sans-serif;padding:18px clamp(14px,4vw,32px) 64px;color-scheme:dark}
@@ -7,20 +7,28 @@ header,nav,.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}header{bo
 h1{font-size:clamp(26px,5vw,36px);margin:24px 0 4px}h2{font-size:20px}p{color:#c1cdd1;margin:6px 0 16px}
 img{background:white;display:block;width:100%;border-radius:6px;margin:14px 0}button,select{font:inherit;font-weight:550;min-height:46px;min-width:46px;padding:7px 12px;border:1px solid #526369;border-radius:6px;color:inherit;background:#202c31}
 button:enabled{cursor:pointer}button:enabled:hover{border-color:#9be3cb}button:disabled{opacity:.45}button:focus-visible,select:focus-visible{outline:4px solid #ffcb73;outline-offset:2px}
-#confirm,#save{background:#a1e5cd;color:#0c2c24;font-weight:700}#flag{color:#ffcb73;font-size:16px}#flag.done{color:#a1e5cd}
+#confirm,#session{background:#a1e5cd;color:#0c2c24;font-weight:700}#flag{color:#ffcb73;font-size:16px}#flag.done{color:#a1e5cd}
 section{border-top:1px solid #3b474d;margin-top:18px;padding:14px 0}.row{margin:8px 0}.row span{flex:1;min-width:90px}.row output{min-width:52px;text-align:center;font-variant-numeric:tabular-nums;color:#a1e5cd;font-weight:700}
 #live{min-height:1.6em;color:#a1e5cd}small{color:#b1c0c7}#note{max-width:100%}footer{margin-top:20px}
+.listen{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 18px}
+.listen button{padding-inline:4px;border-color:#679989;color:#b6f6e0}
+button[aria-pressed=true]{background:#a1e5cd;color:#0c2c24}
+nav+nav{margin-top:10px}#scan{margin-bottom:10px}button:focus,select:focus{scroll-margin-block:14vh}
+body.scanning :focus{outline:4px solid #ffcb73;outline-offset:2px}
+@media(max-width:420px){button,select{padding:6px 9px;font-size:16px}#bar{font-size:16px}.row{gap:5px}}
 </style>
 <header><b>SMIDJA</b><button id="lang" lang="en">English</button></header>
 <main><h1 id="heading"></h1><p id="help"></p>
 <img src="data:image/png;base64,@PNG@" alt="原譜" id="image">
 <nav><button id="prev"></button><strong id="bar"></strong><button id="next"></button></nav>
 <p id="flag"></p>
+<nav class="listen"><button id="before"></button><button id="play"></button></nav>
 <nav><select id="note"></select><button id="add"></button><button id="del"></button></nav>
 <section id="controls"></section>
-<nav><button id="confirm"></button><button id="undo"></button><button id="save"></button></nav>
+<nav><button id="confirm"></button><button id="undo"></button></nav>
+<nav><button id="session"></button><button id="save"></button></nav>
 <p role="status" id="live" aria-atomic="true"></p>
-<footer><small id="keys"></small></footer></main>
+<footer><button id="scan" aria-pressed="false"></button><br><small id="keys"></small></footer></main>
 <script>
 'use strict';
 const data=@DATA@;
@@ -32,11 +40,52 @@ const fields=[
  ['key','音高','MIDI pitch',1,0,127],['at','開始','Start',240,0,3600],
  ['len','長さ','Duration',240,240,3840],['velocity','強さ','Velocity',1,1,127],
  ['bpm','テンポ','Tempo',1,20,400]];
+const original=JSON.parse(JSON.stringify(data));
+const byTime=(a,b)=>a.at-b.at||a.key-b.key;
+let ctx,player,request=0,source,active;
+function transport(){
+ for(const [id,ja,english] of [['before','読み取り時','Original'],['play','編集中','Edited']]){
+  $(id).textContent=active===id?t('■ 停止','■ Stop'):'▶ '+t(ja,english);
+  $(id).setAttribute('aria-pressed',String(active===id));
+ }
+}
+function stop(){
+ request++;
+ if(source){source.onended=null;source.stop();source.disconnect();source=null}
+ active=null;transport();
+}
+async function listen(id){
+ const same=active===id;
+ stop();
+ if(same)return;
+ const token=request;
+ active=id;transport();
+ try{
+  ctx??=new AudioContext();
+  player??=WebAssembly.instantiate(Uint8Array.from(atob('@WASM@'),c=>c.charCodeAt(0)));
+  const [{instance}]=await Promise.all([player,ctx.resume()]);
+  if(token!==request)return;
+  const score=id==='before'?original:data, synth=instance.exports;
+  const frames=synth.begin(score.bpm,bar);
+  for(const n of [...score.bars[bar].notes].sort(byTime))synth.add_note(n.at,n.len,n.key,n.velocity);
+  const buffer=ctx.createBuffer(1,frames,48000);
+  buffer.copyToChannel(new Float32Array(synth.memory.buffer,synth.samples(),frames),0);
+  source=ctx.createBufferSource();source.buffer=buffer;
+  source.connect(ctx.destination);
+  source.onended=()=>{if(token===request)stop()};
+  source.start();
+ }catch(err){
+  if(token!==request)return;
+  player=null;stop();$('live').textContent=t('このブラウザでは試聴できません。編集と保存は続けられます。','Audio unavailable. Editing and saving still work.');
+ }
+}
+for(const id of ['before','play'])$(id).onclick=()=>listen(id);
 function remember(){
  if(historyStack.length>=64)historyStack.shift();
  historyStack.push({bar,note,bpm:data.bpm,value:structuredClone(current())});
 }
 function render(msg=''){
+ stop();
  const focused=document.activeElement.id;
  document.documentElement.lang=en?'en':'ja';
  $('lang').textContent=t('English','日本語'); $('lang').lang=t('en','ja');
@@ -49,6 +98,9 @@ function render(msg=''){
  for(const [id,ja,english] of [['prev','前へ','Previous'],['next','次へ','Next'],['add','音を追加','Add note'],['del','削除','Delete'],['confirm','この小節を確認','Confirm bar'],['undo','元に戻す','Undo'],['save','確認結果を保存','Save review']])$(id).textContent=t(ja,english);
  $('prev').disabled=!bar;$('next').disabled=bar===data.bars.length-1;
  $('save').disabled=data.bars.some(b=>!b.checked)||!data.bars.some(b=>b.notes.length);
+ $('session').disabled=$('save').disabled;
+ $('session').textContent=t('曲を保存','Save project');
+ $('scan').textContent=timer?t('自動移動を停止','Stop scanning'):t('自動移動を開始','Start scanning');
  $('undo').disabled=!historyStack.length;$('del').disabled=!notes().length;$('add').disabled=notes().length>=64;
  $('note').setAttribute('aria-label',t('音符を選択','Select note'));
  $('note').replaceChildren(...notes().map((n,i)=>new Option(t('音符 ','Note ')+(i+1)+' · MIDI '+n.key,i)));
@@ -69,7 +121,7 @@ function render(msg=''){
   }
   $('controls').append(row)
  }
- $('keys').textContent=t('Tabで移動、Enterで決定。スイッチにはF8で次へ、F9で決定を割り当てられます。保存したapproved.jsonを元のdraft.jsonと一緒に使います。','Tab to move, Enter to select. Map switches to F8 for next and F9 for select. Use approved.json with the original draft.json.');
+ $('keys').textContent=t('全小節を確認すると、曲をScore.jsonで保存できます。確認結果のapproved.jsonは元のdraft.jsonと組み合わせて使います。F8で次へ、F9で決定。自動移動中は1.5秒ごとに選択が進み、スペースでも決定できます。Escで停止。','Review every bar to save Score.json. Pair approved.json with the original draft.json. F8 moves and F9 selects. Scanning advances every 1.5 seconds. Space also selects while scanning. Esc stops.');
  $('live').textContent=msg;
  if(focused&&$(focused)&&!$(focused).disabled)$(focused).focus({preventScroll:true});
 }
@@ -84,14 +136,43 @@ $('confirm').onclick=()=>{
   $('live').textContent=t('同じ高さの音が重なっています','Notes of the same pitch overlap');return}
  remember();current().checked=true;render(t('確認済み','Reviewed'));
 };
-$('save').onclick=()=>{
- const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='approved.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+function download(name,value){
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(value)],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+}
+$('save').onclick=()=>download('approved.json',data);
+$('session').onclick=()=>{
+ const mix=@MIX@, grid=@GRID@;
+ if(data.bpm!==grid.bpm)mix.grid={...grid,bpm:data.bpm};
+ const part=mix.nodes[0].source.midi;
+ part.length=3840*data.bars.length;
+ part.notes=data.bars.flatMap((b,i)=>b.notes.map(n=>({...n,at:n.at+3840*i}))).sort(byTime);
+ if(part.notes.reduce((sum,n)=>sum+n.len,0)>part.length*32){
+  $('live').textContent=t('音の合計時間が曲の長さの32倍を超えました。','Total note duration exceeds 32 times the score length.');return;
+ }
+ download('Score.json',mix);
 };
+let timer=0;
+function advance(){
+ const items=[...document.querySelectorAll('button:enabled,select:enabled')];
+ items[(items.indexOf(document.activeElement)+1)%items.length].focus();
+}
+function scan(on){
+ clearInterval(timer);timer=on?setInterval(advance,1500):0;
+ document.body.classList.toggle('scanning',on);
+ $('scan').setAttribute('aria-pressed',String(on));
+ render(on?t('自動移動中','Scanning'):t('自動移動を停止しました','Scanning stopped'));
+ if(on)$('lang').focus();
+}
+$('scan').onclick=()=>scan(!timer);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();if(timer)scan(false)}});
 document.addEventListener('keydown',e=>{
- if(!['F8','F9'].includes(e.key)||e.repeat)return;
- e.preventDefault();const items=[...document.querySelectorAll('button:enabled,select:enabled')],i=items.indexOf(document.activeElement);
- if(e.key==='F8')items[(i+1)%items.length].focus();
- else if(i>=0){if(items[i]===$('note')){note=(note+1)%notes().length;render(t('音符 ','Note ')+(note+1))}else items[i].click()}
+ if(e.key==='Escape'){stop();if(timer)scan(false);return}
+ if(!['F8','F9'].includes(e.key)&&!(timer&&e.key===' '))return;
+ e.preventDefault();if(e.repeat)return;
+ if(e.key==='F8'){advance();return}
+ const item=document.activeElement;
+ if(item===$('note')&&notes().length){note=(note+1)%notes().length;render(t('音符 ','Note ')+(note+1))}
+ else if(item.matches('button:enabled'))item.click();
 });
 render();
 </script></html>

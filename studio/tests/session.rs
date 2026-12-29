@@ -2656,3 +2656,56 @@ fn mix_send_edit_cannot_add_a_route_or_change_the_main_output() {
     doc["nodes"][0]["sends"][0]["level"] = 0.5.into();
     assert_eq!(doc, after);
 }
+
+#[test]
+fn recover_only_complete_dual_mono_frames_after_checkpoint() {
+    let l = Lab::new();
+    let name = "Mic-partial-test.wav";
+    let p = l.file(name);
+    let mut writer = WavWriter::create(
+        &p,
+        WavSpec {
+            channels: 2,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for sample in [0.25f32; 2] {
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut damaged = fs::read(&p).unwrap();
+    for i in 1..9000 {
+        let sample = if i == 8500 { -1.0f32 } else { 0.0 };
+        for _ in 0..2 {
+            damaged.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    damaged.extend_from_slice(&[3, 4, 5]);
+    fs::write(&p, &damaged).unwrap();
+    let args = ["recover-mic", name, "rescued.wav"];
+    let lock = fs::File::open(&p).unwrap();
+    lock.try_lock().unwrap();
+    l.run(&args, false);
+    drop(lock);
+    let receipt = l.json(&args, true);
+    assert_eq!(receipt["discarded_tail_bytes"], 3);
+    assert_eq!(receipt["frames"], 9000);
+    assert_eq!(receipt["full_scale_frames"], 1);
+    assert_eq!(receipt["first_full_scale"], 8500);
+    assert_eq!(receipt["longest_below_minus80_frames"], 8499);
+    let stats = l.json(&["take-check", "rescued.wav"], true);
+    assert_eq!(stats["frames"], 9000);
+    assert_eq!(stats["first_full_scale"], 8500);
+    assert_eq!(stats["peak_dbfs"], 0.);
+    assert_eq!(fs::read(&p).unwrap(), damaged);
+    l.run(&args, false);
+    let n = damaged.len();
+    damaged[n - 4] = 1;
+    fs::write(&p, &damaged).unwrap();
+    l.run(&["recover-mic", name, "bad.wav"], false);
+    assert!(!l.file("bad.wav").exists());
+    l.run(&["recover-mic", "a.wav", "bad.wav"], false);
+}

@@ -20,6 +20,7 @@ struct View {
     click: bool,
     count: bool,
     recording: bool,
+    mic_level: microphone::Level,
     screen: bool,
 }
 impl View {
@@ -117,6 +118,7 @@ impl View {
             click: old.is_some_and(|v| v.click),
             count: old.is_some_and(|v| v.count),
             recording: false,
+            mic_level: Default::default(),
             screen: false,
         };
         v.bar.grid = m.grid;
@@ -215,7 +217,12 @@ impl Piece for View {
             (if self.playing { "Pause" } else { "Play" }, 818.),
             ("Stop", 926.),
         ] {
-            to.text(text, at(x, 40.), TITLE, INK, Side::Left);
+            if !self.recording || x >= 800. {
+                to.text(text, at(x, 40.), TITLE, INK, Side::Left);
+            }
+        }
+        if self.recording {
+            self.mic_level.draw(to);
         }
         to.line(at(0., 76.), at(W as f32, 76.), 1., HINT);
         if self.panel.view == 3 {
@@ -551,6 +558,12 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         let auto_stop = take.as_mut().is_some_and(|t| t.poll(&v, &mut player));
         player.pump()?;
         let auto_stop = auto_stop || mic.as_mut().is_some_and(|m| m.poll(&player));
+        if let Some(rec) = &mic
+            && v.mic_level != rec.level
+        {
+            v.mic_level = rec.level;
+            repaint = true;
+        }
         if take.is_some() || mic.is_some() {
             let lead = player.lead_left();
             let msg = if lead > 0 {
@@ -729,16 +742,24 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 let mut proposal = None;
                 let mut recorded = false;
                 let mut interrupted = false;
+                let mut mic_result = None;
                 match key {
                     _ if mic.is_some() => {
                         v.recording = false;
-                        let (i, lost) =
+                        let (i, lost, meter) =
                             mic.take()
                                 .unwrap()
                                 .finish(&mut player, v.len, &mut candidate)?;
                         selected = Some((i, 0));
                         focus = 0;
                         interrupted = lost;
+                        mic_result = Some(if meter.full_scale > 0 {
+                            format!("CLIP / {} frames / S save", meter.full_scale)
+                        } else if meter.peak < 0.0001 {
+                            "Quiet take / Check microphone".to_owned()
+                        } else {
+                            format!("Mic peak {:.1} dBFS / S save", 20. * meter.peak.log10())
+                        });
                         recorded = true;
                     }
                     Some(Keycode::K) => {
@@ -1127,18 +1148,22 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 m = candidate;
                 dirty = data != saved;
                 v = next;
-                v.notice = if proposal.is_some() {
-                    "Proposal / Space play / Z undo / S save copy"
-                } else if interrupted {
-                    "Input interrupted / partial take saved"
-                } else if player.pending.is_some() {
-                    "Preparing live change..."
-                } else if dirty {
-                    "Edited / S save"
+                v.notice = if let Some(summary) = mic_result.filter(|_| !interrupted) {
+                    summary
                 } else {
-                    "Saved"
-                }
-                .into();
+                    if proposal.is_some() {
+                        "Proposal / Space play / Z undo / S save copy"
+                    } else if interrupted {
+                        "Input interrupted / partial take saved"
+                    } else if player.pending.is_some() {
+                        "Preparing live change..."
+                    } else if dirty {
+                        "Edited / S save"
+                    } else {
+                        "Saved"
+                    }
+                    .into()
+                };
                 Ok(())
             })();
             if let Err(err) = action {
