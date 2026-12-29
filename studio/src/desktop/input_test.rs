@@ -219,9 +219,16 @@ fn keyboard_and_disk_windows() -> Result<()> {
     let controller = std::thread::spawn(move || {
         for k in [
             Keycode::Right,
+            Keycode::F7,
             Keycode::F5,
             Keycode::Right,
             Keycode::F6,
+            Keycode::F8,
+            Keycode::Z,
+            Keycode::Y,
+            Keycode::PageUp,
+            Keycode::F10,
+            Keycode::F12,
             Keycode::L,
             Keycode::K,
             Keycode::C,
@@ -266,6 +273,16 @@ fn keyboard_and_disk_windows() -> Result<()> {
     }
     let layered = Mix::read(Path::new("disk-002-001.json"))?;
     assert_eq!(layered.nodes.len(), 5);
+    assert_eq!(layered.cues.len(), 2);
+    assert_eq!(
+        std::fs::read("disk-002-stems-001/master.wav")?,
+        std::fs::read("reload.wav")?
+    );
+    assert_eq!(layered.cues[0].at, 48000);
+    assert_eq!(layered.cues[1].end, Some(96000));
+    let mut region = crate::disk::Source::open(Path::new("disk-002-regions-001/region-001.wav"))?;
+    assert_eq!(region.len(), 48000);
+    assert_eq!(region.read(0, 48000)?, data[..48000]);
     for (i, n) in layered.nodes[3..].iter().enumerate() {
         let c = n.clips(path)?[0];
         assert_eq!(c.start, 48000);

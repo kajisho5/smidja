@@ -2709,3 +2709,345 @@ fn recover_only_complete_dual_mono_frames_after_checkpoint() {
     assert!(!l.file("bad.wav").exists());
     l.run(&["recover-mic", "a.wav", "bad.wav"], false);
 }
+
+#[test]
+fn cue_regions_match_master_even_across_blocks_and_round_trip_rpp() {
+    let l = Lab::new();
+    input(&l.file("edge.wav"), 17000, true);
+    for mode in ["session", "session-disk"] {
+        let name = |ext: &str| format!("{mode}-{ext}");
+        let base = name("base.json");
+        l.run(&[mode, &base, "edge.wav"], true);
+        l.run(
+            &["mix-cue", &base, &name("m.json"), "marker", "100", "First"],
+            true,
+        );
+        l.run(
+            &[
+                "mix-cue",
+                &name("m.json"),
+                &name("r.json"),
+                "region",
+                "22",
+                "17000",
+                "Verse 1",
+            ],
+            true,
+        );
+        let mix = name("mix.json");
+        l.run(
+            &[
+                "mix-cue",
+                &name("r.json"),
+                &mix,
+                "region",
+                "16384",
+                "17000",
+                "日本語",
+            ],
+            true,
+        );
+        let cues = l.json(&["cues", &mix], true);
+        assert_eq!(cues[0]["name"], "Verse 1");
+        assert_eq!(cues[1]["at"], 100);
+        let dir = name("out");
+        l.run(&["render-regions", &mix, &dir], true);
+        l.run(&["render-regions", &mix, &dir], false);
+        l.run(&["mix", &mix, &name("all.wav")], true);
+        let full = samples(l.file(&name("all.wav")));
+        assert_eq!(
+            samples(l.file(&format!("{dir}/region-001.wav"))),
+            full[44..]
+        );
+        assert_eq!(
+            samples(l.file(&format!("{dir}/region-002.wav"))),
+            full[32768..]
+        );
+        l.run(
+            &[
+                "mix-cue",
+                &mix,
+                &name("bad.json"),
+                "move",
+                "region",
+                "1",
+                "220",
+                "220",
+            ],
+            false,
+        );
+        l.run(
+            &[
+                "mix-cue",
+                &mix,
+                &name("long.json"),
+                "move",
+                "region",
+                "1",
+                "0",
+                "17001",
+            ],
+            true,
+        );
+        l.run(
+            &["render-regions", &name("long.json"), &name("failed")],
+            false,
+        );
+        assert!(!l.file(&name("failed")).exists());
+        l.run(&["rpp-export", &mix, &name("out.rpp")], true);
+        l.run(&["rpp-import", &name("out.rpp"), &name("back.json")], true);
+        assert_eq!(l.json(&["cues", &name("back.json")], true), cues);
+        let rpp = fs::read_to_string(l.file(&name("out.rpp"))).unwrap();
+        for text in [
+            rpp.replace("First", "!40157"),
+            rpp.replace(" 1 0 1 B", " 1 0 1 C"),
+            rpp.replace("\"\" 1", "broken 1"),
+        ] {
+            fs::write(l.file("bad.rpp"), text).unwrap();
+            l.run(&["rpp-import", "bad.rpp", "bad.json"], false);
+        }
+        l.run(
+            &["mix-cue", &mix, &name("del.json"), "delete", "region", "1"],
+            true,
+        );
+        l.run(
+            &[
+                "mix-cue",
+                &name("del.json"),
+                &name("final.json"),
+                "rename",
+                "marker",
+                "1",
+                "New",
+            ],
+            true,
+        );
+        let edited = l.json(&["cues", &name("final.json")], true);
+        assert_eq!(edited[0]["name"], "New");
+        assert_eq!(edited[1]["id"], 2);
+    }
+}
+
+#[test]
+fn routing_edits_preserve_existing_audio_and_reject_cycles_and_orphans() {
+    let l = Lab::new();
+    l.run(&["session-disk", "song.json", "a.wav", "b.wav"], true);
+    let orig = fs::read(l.file("song.json")).unwrap();
+    l.run(
+        &[
+            "mix-route",
+            "song.json",
+            "bus.json",
+            "bus",
+            "Group",
+            "a",
+            "b",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "mix-route",
+            "bus.json",
+            "send.json",
+            "aux",
+            "Echo",
+            "b",
+            "0.5",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "mix-route",
+            "send.json",
+            "more.json",
+            "send",
+            "a",
+            "Echo",
+            "0.25",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "mix-route",
+            "more.json",
+            "less.json",
+            "send",
+            "a",
+            "Echo",
+            "remove",
+        ],
+        true,
+    );
+    l.run(
+        &["mix-route", "less.json", "dry.json", "remove-aux", "Echo"],
+        true,
+    );
+    l.run(
+        &[
+            "mix-route",
+            "dry.json",
+            "restored.json",
+            "dissolve",
+            "Group",
+        ],
+        true,
+    );
+    assert_eq!(orig, fs::read(l.file("restored.json")).unwrap());
+    for name in ["song", "bus", "send", "more", "dry"] {
+        l.run(
+            &["mix", &format!("{name}.json"), &format!("{name}.wav")],
+            true,
+        );
+    }
+    let base = samples(l.file("song.wav"));
+    assert_eq!(base, samples(l.file("bus.wav")));
+    assert_eq!(base, samples(l.file("dry.wav")));
+    let wet = samples(l.file("send.wav"));
+    assert_eq!(wet, samples(l.file("more.wav")));
+    assert_ne!(wet, base);
+    assert_eq!(wet[2048], base[2048] * 1.5);
+    for args in [
+        ["output", "Group", "Echo"],
+        ["send", "Group", "Echo"],
+        ["output", "b", "Echo"],
+    ] {
+        let mut cmd = vec!["mix-route", "send.json", "failed.json"];
+        cmd.extend(args);
+        if args[0] == "send" {
+            cmd.push("0.5")
+        }
+        l.run(&cmd, false);
+    }
+    l.run(
+        &[
+            "mix-route",
+            "send.json",
+            "failed.json",
+            "remove-aux",
+            "Group",
+        ],
+        false,
+    );
+    l.run(
+        &[
+            "mix-route",
+            "send.json",
+            "failed.json",
+            "send",
+            "b",
+            "Echo",
+            "remove",
+        ],
+        false,
+    );
+    assert!(!l.file("failed.json").exists());
+    assert_eq!(orig, fs::read(l.file("song.json")).unwrap());
+}
+
+#[test]
+fn ripple_slip_and_gap_move_only_the_selected_track() {
+    let l = Lab::new();
+    l.run(&["session-disk", "start.json", "b.wav", "a.wav"], true);
+    let edit = |from: &str, to: &str, cmd: &[&str], ok| {
+        let mut args = vec!["mix-edit", from, to, "b"];
+        args.extend(cmd);
+        l.run(&args, ok);
+    };
+    edit("start.json", "split.json", &["split", "1", "500"], true);
+    edit("split.json", "gap.json", &["insert-gap", "2", "90"], true);
+    edit("gap.json", "ripple.json", &["ripple-delete", "1"], true);
+    let doc =
+        |name: &str| serde_json::from_slice::<Value>(&fs::read(l.file(name)).unwrap()).unwrap();
+    let next = doc("ripple.json");
+    assert_eq!(next["nodes"][1], doc("start.json")["nodes"][1]);
+    let clip = &next["nodes"][0]["arrangement"]["clips"][0];
+    assert_eq!(clip["start"], 90);
+    assert_eq!(clip["offset"], 500);
+    edit("ripple.json", "bad.json", &["slip", "1", "1"], false);
+    edit("ripple.json", "bad.json", &["slip", "1", "-501"], false);
+    edit("ripple.json", "slip.json", &["slip", "1", "-500"], true);
+    edit("slip.json", "back.json", &["slip", "1", "500"], true);
+    assert_eq!(doc("back.json"), next);
+    edit("split.json", "cross.json", &["crossfade", "1", "10"], true);
+    edit("cross.json", "bad.json", &["ripple-delete", "1"], false);
+    l.run(&["mix", "ripple.json", "r.wav"], true);
+    l.run(&["mix", "slip.json", "s.wav"], true);
+    let r = samples(l.file("r.wav"));
+    assert_ne!(r[2 * 614], 0.);
+    assert!(samples(l.file("s.wav")).iter().all(|x| *x == 0.));
+}
+
+#[test]
+fn render_matrix_is_aligned_post_fader_and_commits_only_complete_sets() {
+    for mode in ["session", "session-disk"] {
+        let l = Lab::new();
+        input(&l.file("long.wav"), 5000, true);
+        l.run(&[mode, "song.json", "b.wav", "long.wav"], true);
+        l.run(
+            &[
+                "mix-route",
+                "song.json",
+                "r.json",
+                "bus",
+                "Band",
+                "b",
+                "long",
+            ],
+            true,
+        );
+        l.run(&["mix-level", "r.json", "p.json", "b", "0.5"], true);
+        l.run(
+            &[
+                "mix-cue",
+                "p.json",
+                "with.json",
+                "region",
+                "1023",
+                "4502",
+                "../try",
+            ],
+            true,
+        );
+        l.run(&["mix", "with.json", "full.wav"], true);
+        l.run(&["render-stems", "with.json", "stems"], true);
+        let master = samples(l.file("full.wav"));
+        assert_eq!(samples(l.file("stems/master.wav")), master);
+        assert_eq!(samples(l.file("stems/stem-003.wav")), master);
+        let first = samples(l.file("stems/stem-001.wav"));
+        assert_eq!(first.len(), 10000);
+        assert_eq!(first[2048], 500000.0 / 8388608.);
+        assert!(first[2050..].iter().all(|x| *x == 0.));
+        let jobs = l.file("jobs.json");
+        fs::write(
+            &jobs,
+            r#"[{"node":"b","region":1},{"node":"Band","region":1},{"node":"master"}]"#,
+        )
+        .unwrap();
+        l.run(&["render-matrix", "with.json", "matrix", "jobs.json"], true);
+        assert_eq!(
+            samples(l.file("matrix/region-001-stem-001.wav")),
+            first[2046..9004]
+        );
+        assert_eq!(
+            samples(l.file("matrix/region-001-stem-003.wav")),
+            master[2046..9004]
+        );
+        assert_eq!(samples(l.file("matrix/master.wav")), master);
+        for bad in [
+            r#"[{"node":"none"}]"#,
+            r#"[{"node":"master","region":2}]"#,
+            r#"[{"node":"b"},{"node":"b"}]"#,
+            r#"[{"node":"b","unknown":7}]"#,
+        ] {
+            fs::write(&jobs, bad).unwrap();
+            l.run(
+                &["render-matrix", "with.json", "failed", "jobs.json"],
+                false,
+            );
+            assert!(!l.file("failed").exists());
+        }
+    }
+}

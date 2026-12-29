@@ -252,10 +252,28 @@ impl Timeline {
             }
             Event::KeyDown {
                 keycode: Some(k),
+                keymod,
                 repeat: false,
                 ..
             } => {
                 self.drag = None;
+                if keymod
+                    .intersects(sdl2::keyboard::Mod::LSHIFTMOD | sdl2::keyboard::Mod::RSHIFTMOD)
+                    && let Some((i, j)) = self.selected
+                {
+                    let num = (j + 1).to_string();
+                    let args = match k {
+                        Keycode::Delete | Keycode::Backspace => {
+                            Some(vec!["ripple-delete".into(), num])
+                        }
+                        Keycode::LeftBracket => Some(vec!["slip".into(), num, "-480".into()]),
+                        Keycode::RightBracket => Some(vec!["slip".into(), num, "480".into()]),
+                        _ => None,
+                    };
+                    if let Some(args) = args {
+                        return Apply(Edit::Command(i, args));
+                    }
+                }
                 self.command(k, scale.grid.quantize(frame))
             }
             _ => Pass,

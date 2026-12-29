@@ -8,6 +8,7 @@ use transport::Bar;
 #[derive(Clone)]
 struct View {
     timeline: Timeline,
+    cues: Vec<crate::mix::cues::Cue>,
     panel: Panel,
     labels: Vec<(String, f32)>,
     peaks: Vec<Arc<(usize, Vec<f32>)>>,
@@ -90,6 +91,7 @@ impl View {
                 live: true,
                 ..Default::default()
             },
+            cues: m.cues.clone(),
             timeline: Timeline::load(m, path)?,
             peaks,
             labels: m.nodes.iter().map(|n| (n.id.clone(), n.level)).collect(),
@@ -338,10 +340,52 @@ impl Piece for View {
             }
             self.timeline.draw(to, i + 1, y, scale);
         }
+        let mut right = [0; 2];
+        for c in &self.cues {
+            let x = scale.pixel(c.at);
+            if let Some(end) = c.end {
+                let a = x.max(X as i32);
+                let b = scale.pixel(end).min(1000);
+                if a < b {
+                    to.line(at(a as f32, 117.), at(b as f32, 117.), 3., INK);
+                }
+            }
+            if (X as i32..=1000).contains(&x) {
+                let lane = usize::from(c.end.is_some());
+                let color = if lane == 1 { INK } else { SOFT };
+                let y = if lane == 1 { 610. } else { 590. };
+                let label = format!(
+                    "{}{}  {}",
+                    if lane == 1 { "R" } else { "M" },
+                    c.id,
+                    short(&c.name, 14)
+                );
+                let width = label.chars().count() as i32 * 9 + 10;
+                if x >= right[lane] && x + width <= 1018 {
+                    to.text(&label, at(x as f32 + 4., y), UNIT, color, Side::Left);
+                    right[lane] = x + width;
+                }
+                to.line(at(x as f32, y - 11.), at(x as f32, y), 2., color);
+                let x = x as f32;
+                to.line(at(x, 109.), at(x, 572.), 1., SOFT.times(0.7));
+                to.line(at(x, 109.), at((x + 6.).min(1000.), 109.), 4., INK);
+            }
+        }
         to.line(at(0., 572.), at(W as f32, 572.), 1., HINT);
-        to.text("Drag / trim     X Split     D Copy     Del Remove     F Fade     J Join     M Mute     [ ] Pan     Up / Down Gain     Z / Y Undo / redo",at(24.,599.),UNIT,SOFT,Side::Left);
+        if !self.cues.is_empty() {
+            to.text("Markers", at(24., 590.), UNIT, SOFT, Side::Left);
+            to.text("Regions", at(24., 610.), UNIT, INK, Side::Left);
+        } else {
+            to.text("Drag / trim     X Split     D Copy     Del Remove     F Fade     J Join     M Mute     [ ] Pan     Up / Down Gain     Z / Y Undo / redo",at(24.,599.),UNIT,SOFT,Side::Left);
+        }
         to.line(at(0., 618.), at(W as f32, 618.), 1., HINT);
-        to.text("Space  Play / pause      Arrows  Seek      Wheel  Tracks      +/-  Zoom      , / .  Scroll      G  Snap",at(24.,655.),NAME,INK,Side::Left);
+        to.text(
+            "Space Play   +/- Zoom   F7 Marker   F8 Region   PgUp/Dn Jump   F10 Regions   F11 Bus   F12 Stems",
+            at(24., 655.),
+            NAME,
+            INK,
+            Side::Left,
+        );
         to.text(
             if self.bar.grid.snap == 0 {
                 "Snap off"
@@ -743,6 +787,8 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 let mut recorded = false;
                 let mut interrupted = false;
                 let mut mic_result = None;
+                let mut cue_notice = None;
+                let shift = matches!(e,Event::KeyDown{keymod,..} if keymod.intersects(sdl2::keyboard::Mod::LSHIFTMOD|sdl2::keyboard::Mod::RSHIFTMOD));
                 match key {
                     _ if mic.is_some() => {
                         v.recording = false;
@@ -893,6 +939,97 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         }
                         v.panel.roll.cancel();
                         v.panel.rack.cancel_drag();
+                        return Ok(());
+                    }
+                    Some(k @ (Keycode::F7 | Keycode::F8)) => {
+                        let region = k == Keycode::F8;
+                        let kind = if region { "Region" } else { "Marker" };
+                        let start = if region { v.marks.first } else { pos };
+                        let end = region.then_some(v.marks.last);
+                        let existing = m.cues.iter().position(|c| c.at == start && c.end == end);
+                        if shift {
+                            let c = candidate.cues.remove(existing.context("No matching cue")?);
+                            cue_notice = Some(format!("Removed {kind} {} / Z undo", c.id));
+                        } else {
+                            ensure!(existing.is_none(), "Cue already exists");
+                            let id = candidate.add_cue(start, end, "")?;
+                            cue_notice = Some(format!("{kind} {id} / S save"));
+                        }
+                    }
+                    Some(k @ (Keycode::PageUp | Keycode::PageDown)) => {
+                        let mut targets: Vec<_> = m
+                            .cues
+                            .iter()
+                            .filter(|c| c.at < v.len && c.end.is_none_or(|t| t <= v.len))
+                            .collect();
+                        targets.sort_by_key(|c| (c.at, c.end, c.id));
+                        ensure!(!targets.is_empty(), "No cues in mix");
+                        let i = match k {
+                            Keycode::PageUp => targets
+                                .partition_point(|c| c.at < pos)
+                                .checked_sub(1)
+                                .unwrap_or(targets.len() - 1),
+                            _ => targets.partition_point(|c| c.at <= pos) % targets.len(),
+                        };
+                        let start = targets[i].at;
+                        let c = targets
+                            .iter()
+                            .find(|c| c.at == start && c.end.is_some())
+                            .copied()
+                            .unwrap_or(targets[i]);
+                        if let Some(end) = c.end {
+                            v.marks = Cycle {
+                                first: start,
+                                last: end,
+                            };
+                            v.bar.looping = v.bar.looping && v.marks.length() >= 480;
+                            player.cycle = v.bar.looping.then_some(v.marks);
+                        } else if player
+                            .cycle
+                            .is_some_and(|r| !(r.first..r.last).contains(&start))
+                        {
+                            player.cycle = None;
+                            v.bar.looping = false;
+                        }
+                        player.seek(start)?;
+                        v.notice = format!(
+                            "{} {}  {}",
+                            if c.end.is_some() { "Region" } else { "Marker" },
+                            c.id,
+                            short(&c.name, 20)
+                        );
+                        return Ok(());
+                    }
+                    Some(Keycode::F11) if focus == 0 => {
+                        let i = selected.context("Select a track for the new bus")?.0;
+                        let id = &m.nodes[i].id;
+                        let name = (1..=65)
+                            .map(|k| format!("Bus-{k}"))
+                            .find(|s| m.nodes.iter().all(|n| n.id != *s))
+                            .context("No free bus name")?;
+                        candidate.route(&["bus", &name, id])?;
+                        selected = Some((candidate.nodes.len() - 1, 0));
+                    }
+                    Some(k @ (Keycode::F10 | Keycode::F12)) => {
+                        let kind = if k == Keycode::F10 {
+                            "regions"
+                        } else {
+                            "stems"
+                        };
+                        if player.playing {
+                            player.toggle()?;
+                        }
+                        let stem = path.file_stem().unwrap().to_string_lossy();
+                        let dir = (1..=9999)
+                            .map(|i| path.with_file_name(format!("{stem}-{kind}-{i:03}")))
+                            .find(|p| !p.exists())
+                            .context("No free region directory")?;
+                        if k == Keycode::F10 {
+                            m.regions(path, &dir, plugins)?;
+                        } else {
+                            m.stems(path, &dir, plugins)?;
+                        }
+                        v.notice = format!("Saved {}", dir.file_name().unwrap().to_string_lossy());
                         return Ok(());
                     }
                     Some(Keycode::Z) => {
@@ -1081,6 +1218,38 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         },
                     },
                 }
+                let mut push_history = || match history {
+                    -1 => {
+                        undo.pop();
+                        redo.push(m.clone());
+                    }
+                    1 => {
+                        redo.pop();
+                        undo.push(m.clone());
+                    }
+                    _ => {
+                        redo.clear();
+                        undo.push(m.clone());
+                        if undo.len() > 64 {
+                            undo.remove(0);
+                        }
+                    }
+                };
+                // Cue-only edits must never replace the DSP graph or interrupt playback.
+                if candidate.cues != m.cues {
+                    let mut audio_only = candidate.clone();
+                    audio_only.cues.clone_from(&m.cues);
+                    if audio_only.document()? == m.document()? {
+                        let data = candidate.document()?;
+                        recovery.write(&candidate)?;
+                        v.cues.clone_from(&candidate.cues);
+                        push_history();
+                        m = candidate;
+                        dirty = data != saved;
+                        v.notice = cue_notice.unwrap_or_else(|| "Cues updated".into());
+                        return Ok(());
+                    }
+                }
                 // Plugin creation may take longer than the SDL queue. Keep
                 // feeding the active graph until the replacement is ready.
                 let mixer = if player.playing {
@@ -1128,23 +1297,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 player.replace(reader, next.len, if recorded { player.pos() } else { pos })?;
                 next.playing = player.playing;
                 player.cue.grid = candidate.grid;
-                match history {
-                    -1 => {
-                        undo.pop();
-                        redo.push(m.clone());
-                    }
-                    1 => {
-                        redo.pop();
-                        undo.push(m.clone());
-                    }
-                    _ => {
-                        redo.clear();
-                        undo.push(m.clone());
-                        if undo.len() > 64 {
-                            undo.remove(0);
-                        }
-                    }
-                }
+                push_history();
                 m = candidate;
                 dirty = data != saved;
                 v = next;

@@ -1,0 +1,7 @@
+[
+  {"node":"master"},
+  {"node":"Band","region":1},
+  {"node":"Band","region":2},
+  {"node":"Keys","region":2},
+  {"node":"Pulse","region":2}
+]

@@ -38,6 +38,35 @@ pub fn export(src: &Path, out: &Path) -> Result<()> {
         "<REAPER_PROJECT 0.1 \"7.0/linux-x86_64\" 0\n  SAMPLERATE 48000 1 0\n  TEMPO {} {} {}\n",
         g.bpm, g.beats, g.unit
     );
+    let mut events = Vec::new();
+    for c in &mix.cues {
+        ensure!(
+            !c.name.contains('"') && !c.name.trim_start().starts_with('!'),
+            "unsupported RPP cue name"
+        );
+        events.push((
+            c.at,
+            1,
+            format!(
+                "  MARKER {} {:.12} \"{}\" {} 0 1 B",
+                c.id,
+                seconds(c.at),
+                c.name,
+                u8::from(c.end.is_some())
+            ),
+        ));
+        if let Some(end) = c.end {
+            events.push((
+                end,
+                0,
+                format!("  MARKER {} {:.12} \"\" 1", c.id, seconds(end)),
+            ));
+        }
+    }
+    events.sort();
+    for (_, _, line) in events {
+        writeln!(text, "{line}")?;
+    }
     for n in &mix.nodes {
         let Source::Audio { sha256, frames } = &n.source else {
             bail!("{}: render MIDI, buses and projects to WAV first", n.id)
@@ -218,12 +247,82 @@ fn metadata(depth: usize, key: &str, line: &str) -> bool {
     }
 }
 
+// A region is two records with the same number. REAPER may remove
+// quotes on single words and add a GUID and lane information on save.
+#[derive(Default)]
+struct CueReader {
+    open: std::collections::BTreeMap<u32, (usize, String)>,
+}
+impl CueReader {
+    fn parse(&mut self, m: &mut Mix, text: &str) -> Result<()> {
+        use crate::mix::cues::Cue;
+        let word = |s: &str| s.find(char::is_whitespace).context("missing marker field");
+        let (id, rest) = text.split_at(word(text)?);
+        let id = id.parse::<u32>()?;
+        let rest = rest.trim_start();
+        let (at, rest) = rest.split_at(word(rest)?);
+        let at = frames(at)?;
+        let rest = rest.trim_start();
+        let (name, flags) = if let Some(label) = rest.strip_prefix('"') {
+            let (label, flags) = label.split_once('"').context("unclosed marker name")?;
+            ensure!(
+                flags.starts_with(char::is_whitespace),
+                "bad marker separator"
+            );
+            (label, flags)
+        } else {
+            let (name, flags) = rest.split_at(word(rest)?);
+            ensure!(
+                !name.contains(['"', '\'', '`']),
+                "unsupported marker quotes"
+            );
+            (name, flags)
+        };
+        ensure!(
+            !name.trim_start().starts_with('!'),
+            "action marker not supported"
+        );
+        let fields: Vec<_> = flags.split_whitespace().collect();
+        let (&kind, extra) = fields.split_first().context("missing marker type")?;
+        ensure!(
+            matches!(extra, [] | ["0", "1", "B"])
+                || matches!(extra,["0","1","B",guid,"0","1"|"2"] if guid.starts_with('{') && guid.ends_with('}')),
+            "unsupported marker settings"
+        );
+        ensure!(m.cues.len() + self.open.len() <= 4096, "too many cues");
+        match kind {
+            "0" => m.cues.push(Cue {
+                id,
+                at,
+                end: None,
+                name: name.into(),
+            }),
+            "1" if extra.is_empty() && name.is_empty() => {
+                let (start, name) = self.open.remove(&id).context("unmatched region end")?;
+                m.cues.push(Cue {
+                    id,
+                    at: start,
+                    end: Some(at),
+                    name,
+                });
+            }
+            "1" => ensure!(
+                self.open.insert(id, (at, name.into())).is_none(),
+                "duplicate region start"
+            ),
+            _ => bail!("unsupported marker type"),
+        }
+        Ok(())
+    }
+}
+
 pub fn import(src: &Path, dest: &Path) -> Result<()> {
     ensure!(!dest.try_exists()?, "choose a new session");
     let data = project::read_file(src, 4 * 1024 * 1024)?;
     let mut m = Mix::empty();
     m.enable_disk();
     let mut stems = vec![];
+    let mut cues = CueReader::default();
     let mut depth = 0;
     let mut closed = false;
     let mut track = Stem::default();
@@ -280,6 +379,7 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
         let fields: Vec<_> = text.split_whitespace().collect();
         match (depth, key, fields.as_slice()) {
             (0, "<REAPER_PROJECT", ["0.1", ..]) => depth = 1,
+            (1, "MARKER", _) => cues.parse(&mut m, text)?,
             (1, "SAMPLERATE", ["48000", ..]) => {}
             (1, "TEMPO", [bpm, beats, unit] | [bpm, beats, unit, "0"]) => {
                 m.grid.bpm = bpm.parse()?;
@@ -366,6 +466,9 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
         }
     }
     ensure!(closed && !stems.is_empty(), "incomplete RPP");
+    ensure!(cues.open.is_empty(), "unclosed region");
+    m.cues.sort_by_key(|c| (c.at, c.end, c.id));
+    crate::mix::cues::validate(&m.cues)?;
     for t in stems {
         let file = src.with_file_name(&t.file);
         ensure!(
@@ -395,6 +498,7 @@ pub fn print_mix(src: &Path, dir: &Path, plugins: &[&str]) -> Result<()> {
     let path = dir.join("print.json");
     let mut mix = Mix::empty();
     mix.enable_disk();
+    mix.cues.clone_from(&m.cues);
     mix.grid.bpm = m.grid.bpm;
     mix.grid.unit = m.grid.unit;
     mix.grid.beats = m.grid.beats;

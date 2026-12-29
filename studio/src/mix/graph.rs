@@ -459,7 +459,6 @@ impl Graph {
         }
         Ok(())
     }
-    #[cfg(feature = "desktop")]
     pub fn listen(&self, row: usize, buf: &mut [Frame]) {
         if row > self.display.len() {
             buf.fill([0.; 2]);

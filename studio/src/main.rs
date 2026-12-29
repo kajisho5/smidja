@@ -26,6 +26,15 @@ use project::Project;
 use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
+  smidja mix-route MIX.json COPY.json bus NEW_NAME TRACK ... | aux NEW_NAME FROM GAIN
+  smidja mix-route MIX.json COPY.json output FROM BUS | send FROM BUS GAIN|remove | dissolve BUS | remove-aux BUS
+  smidja cues MIX.json
+  smidja mix-cue MIX.json COPY.json marker FRAME NAME | region START END NAME
+  smidja mix-cue MIX.json COPY.json rename marker|region ID NAME | delete marker|region ID
+  smidja mix-cue MIX.json COPY.json move marker ID FRAME | move region ID START END
+  smidja render-stems MIX.json NEW_DIR [TRUSTED.clap ...]
+  smidja render-matrix MIX.json NEW_DIR JOBS.json [TRUSTED.clap ...]
+  smidja render-regions MIX.json NEW_DIR [TRUSTED.clap ...]
   smidja take-check INPUT.wav
   smidja recover-mic Mic-partial-*.wav NEW.wav
   smidja record-retry PIPEWIRE_TARGET NEW_DIR FRAMES ATTEMPTS
@@ -83,6 +92,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja midi-edit MIX.json COPY.json NODE quantize | transpose SEMITONES
   smidja midi-export MIX.json OUT.mid
   smidja mix-edit MIX.json COPY.json NODE split|move CLIP FRAME | trim CLIP START END
+  smidja mix-edit MIX.json COPY.json NODE ripple-delete CLIP | slip CLIP SIGNED_FRAMES | insert-gap CLIP FRAMES
   smidja mix-edit MIX.json COPY.json NODE duplicate|delete CLIP | reset | mute on|off | pan -1..1
   smidja mix-edit MIX.json COPY.json NODE fade CLIP IN_FRAMES OUT_FRAMES | crossfade CLIP FRAMES
   smidja mix-grid MIX.json COPY.json BPM BEATS/UNIT SNAP(0|1|2|4)
@@ -118,6 +128,28 @@ fn main() -> Result<()> {
         #[cfg(not(feature = "desktop"))]
         [] => println!("{HELP}"),
         ["--velocity-worker"] => study::extension::worker()?,
+        ["mix-route", src, dest, args @ ..] => {
+            let path = Path::new(src);
+            let base = mix::Mix::read(path)?;
+            let mut next = base.clone();
+            next.route(args)?;
+            base.save_copy(path, Path::new(dest), &next)?;
+        }
+        ["cues", path] => println!(
+            "{}",
+            serde_json::to_string_pretty(&mix::Mix::read(Path::new(path))?.cues)?
+        ),
+        ["mix-cue", path, out, args @ ..] => {
+            mix::Mix::read(Path::new(path))?.cue_edit(Path::new(path), Path::new(out), args)?
+        }
+        ["render-stems", path, out, plugins @ ..] => {
+            mix::Mix::read(Path::new(path))?.stems(Path::new(path), Path::new(out), plugins)?
+        }
+        ["render-matrix", path, out, jobs, plugins @ ..] => mix::Mix::read(Path::new(path))?
+            .matrix(Path::new(path), Path::new(out), Path::new(jobs), plugins)?,
+        ["render-regions", path, out, plugins @ ..] => {
+            mix::Mix::read(Path::new(path))?.regions(Path::new(path), Path::new(out), plugins)?
+        }
         ["take-check", path] => println!("{}", record::meter::inspect(Path::new(path))?.stats()),
         ["recover-mic", src, out] => record::meter::recover(Path::new(src), Path::new(out))?,
         ["--help"] | ["help"] => println!("{HELP}"),

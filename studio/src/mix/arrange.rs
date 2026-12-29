@@ -300,6 +300,40 @@ impl Node {
                             },
                         );
                     }
+                    ("slip", [delta]) => {
+                        let Source::Audio { frames, .. } = self.source else {
+                            bail!("slip requires imported audio")
+                        };
+                        let offset = c
+                            .offset
+                            .checked_add_signed(delta.parse()?)
+                            .context("before start of media")?;
+                        ensure!(
+                            offset <= frames.saturating_sub(c.frames),
+                            "past end of media"
+                        );
+                        clips[i].offset = offset;
+                    }
+                    ("insert-gap", [length]) => {
+                        let gap = length.parse::<usize>()?;
+                        ensure!(
+                            gap > 0 && c.cross_in == 0,
+                            "select a boundary without a crossfade"
+                        );
+                        for tail in &mut clips[i..] {
+                            tail.start = tail.start.checked_add(gap).context("gap too large")?;
+                        }
+                    }
+                    ("ripple-delete", []) => {
+                        ensure!(
+                            c.cross_in == 0 && outgoing(&clips, i) == 0,
+                            "undo join before ripple delete"
+                        );
+                        clips.remove(i);
+                        for tail in &mut clips[i..] {
+                            tail.start -= c.frames;
+                        }
+                    }
                     ("delete", []) => {
                         clips.remove(i);
                         if let Some(next) = clips.get_mut(i) {
@@ -320,6 +354,7 @@ impl Mix {
     pub fn empty() -> Self {
         Self {
             version: 1,
+            cues: vec![],
             grid: Default::default(),
             nodes: vec![],
         }

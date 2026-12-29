@@ -1,8 +1,11 @@
 //! Each track pins a sibling project revision. Routing lives outside the editable songs.
 pub mod arrange;
+mod batch;
+pub mod cues;
 pub mod graph;
 pub mod grid;
 pub mod multitrack;
+mod routing;
 use crate::{
     audio::{self, Frame},
     host,
@@ -22,6 +25,8 @@ pub struct Mix {
     version: u8,
     #[serde(default, skip_serializing_if = "grid::Grid::unchanged")]
     pub grid: grid::Grid,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<cues::Cue>,
     pub nodes: Vec<Node>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -149,6 +154,7 @@ impl Mix {
     pub fn create(path: &Path, names: &[&str]) -> Result<()> {
         let mut mix = Self {
             version: 1,
+            cues: vec![],
             grid: Default::default(),
             nodes: vec![],
         };
@@ -178,6 +184,7 @@ impl Mix {
     pub fn read(path: &Path) -> Result<Self> {
         let mix: Self = serde_json::from_slice(&project::read_file(path, 4 * 1024 * 1024)?)?;
         mix.grid.validate()?;
+        cues::validate(&mix.cues)?;
         Ok(mix)
     }
     pub fn levels(&self) -> Vec<f32> {
@@ -257,6 +264,7 @@ impl Mix {
             "invalid mix version or size"
         );
         self.grid.validate()?;
+        cues::validate(&self.cues)?;
         let mut pending = BTreeMap::new();
         let mut inputs = Inputs::from([("master", vec![])]);
         for n in &self.nodes {
@@ -474,6 +482,7 @@ mod tests {
         let path = Path::new("mix.json");
         let mut m = Mix {
             version: 1,
+            cues: vec![],
             grid: Default::default(),
             nodes: vec![
                 Node {

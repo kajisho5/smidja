@@ -4,7 +4,7 @@ desktop構成では、外部プラグインを用意せずに録音、音声の�
 
 15分を超えるWAVや分割録音は起動画面にドロップするとディスクプレイヤーで開く。操作は27・28節を参照。MusicXMLやMXLの譜面はそのままドロップすると、Pianoで音符を編集できる（31節）。
 
-0.24の配布版は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の録音とループは37節、画面録画は38節、AIと音の照合は39節を参照。
+0.25の配布版は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の録音とループは37節、画面録画は38節、AIと音の照合は39節を参照。
 
 ## まず1曲を編集する
 
@@ -839,3 +839,75 @@ sh src/study/build-player.sh
 cargo build --release --locked --features desktop
 python3 tests/review.py
 ```
+
+## 49　再生位置の目印と、書き出す範囲を記録する
+
+配布版は `./RegionDemo`、ソースからは `./smidja studio 曲.json` でディスクセッションを開く。次のキーはDisk Editor用。通常セッションは `to-disk` で別名に変換できる。
+
+| キー | 動作 |
+|---|---|
+| F7 | 現在位置にマーカーを追加 |
+| F5、F6、F8 | 開始、終了を指定してリージョンを追加 |
+| PageUp、PageDown | 直前・直後の開始位置へ循環移動。リージョンなら範囲も呼び出す |
+| L | 呼び出した範囲のループを切り替える |
+| Shift＋F7、Shift＋F8 | 現在位置のマーカー、または現在の範囲と一致するリージョンを削除 |
+| Z、Y、S | 取消、やり直し、別名保存 |
+| F10、F12 | 全リージョンのマスター、または全長のマスターと全ステムを別フォルダーに書き出す |
+
+開始は0からの48 kHzフレーム番号、終了位置のサンプルは含めない。目印は曲のテンポを変更しても絶対時間を保つ。マーカーとリージョンで番号は独立。合計4,096件まで。同じ開始位置では最初のリージョンを優先し、重なって表示できない名前は省略する。短く編集して曲の外に残った範囲は移動または削除する。
+
+```sh
+./smidja mix-cue Example/disk.json Example/a.json marker 24000 "入口"
+./smidja mix-cue Example/a.json Example/b.json region 48000 96000 "A"
+./smidja mix-cue Example/b.json Example/c.json rename region 1 "Verse 1"
+./smidja mix-cue Example/c.json Example/d.json move region 1 48000 112000
+./smidja mix-cue Example/d.json Example/e.json delete marker 1
+./smidja cues Example/e.json
+./smidja rpp-export Example/e.json Example/with-region.rpp
+```
+
+46節の互換範囲に通常のマーカーとリージョンを追加した。ダブルクォートを含む名前の書き出し、動作命令を示す先頭の感嘆符、色や特殊設定を含む指定などは受け付けない。RPPへ渡せない曲はrpp-printでマスターにまとめると、絶対位置の目印も引き継げる。
+
+## 50　クリップを詰める、空白を入れる、中身をずらす
+
+音声クリップを選択してShift＋Deleteで削除すると、同じトラックの後続を削除した長さだけ前に詰める。通常のDeleteでは空白を残す。Shift＋[ または Shift＋] で読み出し位置を10 msずつ前後へずらす。スリップ編集は読み込んだ音声に限る。素材の外には動かせない。いずれも他の行、曲の目印、絶対位置のオートメーションは動かさない。
+
+```sh
+./smidja mix-edit Example/disk.json Example/cut.json Part-A split 1 48000
+./smidja mix-edit Example/cut.json Example/gap.json Part-A insert-gap 2 12000
+./smidja mix-edit Example/gap.json Example/slip.json Part-A slip 2 -2400
+./smidja mix-edit Example/slip.json Example/short.json Part-A ripple-delete 1
+```
+
+番号は1から。空白は指定クリップの直前に入る。クロスフェードの途中で切り離す操作は先に結合を解除する。
+
+## 51　バスとセンドの配線
+
+Disk EditorのTracks画面でトラックを選びF11を押すと、既存の送り先との間に新しいバスを挿入する。F4で機材を追加できる。Zで取り消す。複数行とセンドには次のコマンドを使う。
+
+```sh
+./smidja mix-route Example/disk.json Example/group.json bus Band Part-A Part-B
+./smidja mix-route Example/group.json Example/fx.json aux Return Part-A 0.25
+./smidja mix-route Example/fx.json Example/send.json send Part-B Return 0.15
+./smidja mix-route Example/send.json Example/less.json send Part-A Return remove
+./smidja mix-route Example/less.json Example/dry.json remove-aux Return
+./smidja mix-route Example/dry.json Example/back.json dissolve Band
+```
+
+busは元の主出力が同じ行をまとめる。auxは主出力を残してポストフェーダーの並列経路を作る。リターンの送り先は元の主出力。機材を挿すまで原音も加算されるため、音量に注意。sendで量を指定し直せる。outputで既存の主出力を変更できる。remove-auxは専用リターンとそこへ送るセンドを削除する。dissolveは機材や音量変更、センドなどがない中立なバスを解体して元の送り先につなぐ。曲は必ず別名に保存する。
+
+## 52　トラック、バス、リージョンを一括で書き出す
+
+```sh
+./smidja render-stems Example/sections.json Stems FX/*.clap
+./smidja render-regions Example/sections.json Regions FX/*.clap
+./smidja render-matrix Example/sections.json Chosen Example/jobs.json FX/*.clap
+```
+
+最後のコマンドは、次のようなJSON配列で出力を選ぶ。nodeには曲のトラック名、バス名またはmasterを指定する。regionを省略すると全長。各フォルダーにファイル名と範囲の対応表を保存する。
+
+```json
+[{"node":"master"},{"node":"Band","region":1},{"node":"Keys","region":2}]
+```
+
+ステムは各行の機材、音量、パン、ミュートを適用した後、送り先の処理より前のステレオ信号。同じ信号が個別トラックとバスの両方に含まれるので、再合成時は必要な経路だけを選ぶ。短いトラックの後ろには無音を補う。1回128ファイル、各3時間、総計48時間まで。48 kHz、32 bit浮動小数点WAV。新規フォルダーを指定し、空き容量を確認する。画面での書き出しは再生を止め、完了まで画面操作を待つ。
