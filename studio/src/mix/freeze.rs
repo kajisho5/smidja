@@ -10,6 +10,8 @@ use std::{io::Write, path::Path};
 struct Receipt {
     original: Node,
     rendered: Asset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external: Option<crate::external::Profile>,
 }
 
 impl Node {
@@ -35,10 +37,20 @@ impl Node {
 
 impl Mix {
     pub fn freeze(&mut self, path: &Path, row: usize, plugins: &[&str]) -> Result<()> {
+        self.freeze_with(path, row, plugins, None)
+    }
+    pub fn freeze_with(
+        &mut self,
+        path: &Path,
+        row: usize,
+        plugins: &[&str],
+        fx: Option<(&Path, &[&str])>,
+    ) -> Result<()> {
         self.check(path)?;
         let original = self.nodes[row].clone();
         ensure!(
             original.arrangement.frozen.is_none()
+                && original.arrangement.follow.is_none()
                 && original.sidechain.is_none()
                 && matches!(original.source, Source::Audio { .. } | Source::Midi(_)),
             "Freeze requires an audio or MIDI track without sidechain input"
@@ -61,10 +73,28 @@ impl Mix {
                 .filter(|d| !d.as_os_str().is_empty())
                 .unwrap_or(Path::new(".")),
         )?;
-        let wav = tmp.path().join("freeze.wav");
+        let wav = tmp.path().join("input.wav");
         isolated.export(path, &wav, plugins)?;
+        let (wav, external) = match fx {
+            Some((bundle, args)) => {
+                let p = crate::external::launch(bundle, tmp.path(), args)?;
+                let output = tmp.path().join("output.wav");
+                ensure!(
+                    output.symlink_metadata()?.is_file()
+                        && hound::WavReader::open(&output)?.duration() as usize
+                            == hound::WavReader::open(&wav)?.duration() as usize + p.tail,
+                    "unexpected plugin output"
+                );
+                (output, Some(p))
+            }
+            None => (wav, None),
+        };
         let rendered = self.load_asset(path, &wav)?;
-        let data = serde_json::to_vec(&Receipt { original, rendered })?;
+        let data = serde_json::to_vec(&Receipt {
+            original,
+            rendered,
+            external,
+        })?;
         ensure!(data.len() <= 5 * 1024 * 1024, "freeze receipt too large");
         let key = project::hash(&data);
         let file = path.with_file_name(format!("freeze-{key}.json"));
@@ -86,12 +116,13 @@ impl Mix {
         n.after.clear();
         n.bypass_original = false;
         n.arrangement.clips = None;
+        n.arrangement.lanes.clear();
         n.arrangement.frozen = Some(key);
         self.check(path)
     }
-    pub fn thaw(&mut self, path: &Path, row: usize) -> Result<()> {
+    fn receipt(&self, path: &Path, row: usize) -> Result<Receipt> {
         self.check(path)?;
-        let n = &mut self.nodes[row];
+        let n = &self.nodes[row];
         let key = n
             .arrangement
             .frozen
@@ -101,7 +132,9 @@ impl Mix {
         ensure!(file.symlink_metadata()?.is_file(), "expected local receipt");
         let data = project::read_file(&file, 5 * 1024 * 1024)?;
         ensure!(project::hash(&data) == *key, "modified freeze receipt");
-        let Receipt { original, rendered } = serde_json::from_slice(&data)?;
+        let receipt: Receipt = serde_json::from_slice(&data)?;
+        let original = &receipt.original;
+        let rendered = receipt.rendered;
         ensure!(
             original.id == n.id
                 && rendered == n.asset()?
@@ -110,17 +143,73 @@ impl Mix {
                 && matches!(original.source, Source::Audio { .. } | Source::Midi(_)),
             "freeze receipt does not match"
         );
+        Ok(receipt)
+    }
+    pub fn replay_fx(
+        &self,
+        path: &Path,
+        out: &Path,
+        id: &str,
+        bundle: &Path,
+        plugins: &[&str],
+    ) -> Result<()> {
+        let row = self.row(id)?;
+        let receipt = self.receipt(path, row)?;
+        let fx = receipt.external.context("no external effect")?;
+        let tmp = tempfile::tempdir()?;
+        let found = crate::external::launch(bundle, tmp.path(), &[])?;
+        ensure!(
+            found.binary_sha256 == fx.binary_sha256
+                && found.format == fx.format
+                && found.id == fx.id,
+            "wrong plugin binary or class"
+        );
+        let args: Vec<_> = fx
+            .settings
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        let params: Vec<_> = args.iter().map(String::as_str).collect();
+        let mut copy = self.clone();
+        copy.thaw(path, row)?;
+        copy.freeze_with(path, row, plugins, Some((bundle, &params)))?;
+        ensure!(
+            copy.nodes[row].asset()? == receipt.rendered,
+            "render differs from frozen WAV"
+        );
+        self.save_copy(path, out, &copy)
+    }
+    pub fn thaw(&mut self, path: &Path, row: usize) -> Result<()> {
+        let original = self.receipt(path, row)?.original;
+        let n = &mut self.nodes[row];
         n.source = original.source;
         n.insert = original.insert;
         n.after = original.after;
         n.bypass_original = original.bypass_original;
         n.arrangement.clips = original.arrangement.clips;
+        n.arrangement.lanes = original.arrangement.lanes;
         n.arrangement.frozen = None;
         self.check(path)?;
         if matches!(self.nodes[row].source, Source::Audio { .. }) {
             super::multitrack::Media::open(path, &self.nodes[row], self.grid, true)?;
         }
         Ok(())
+    }
+    pub fn print_fx(
+        &self,
+        path: &Path,
+        dest: &Path,
+        id: &str,
+        bundle: &Path,
+        args: &[&str],
+    ) -> Result<()> {
+        let mut copy = self.clone();
+        let row = self.row(id)?;
+        let (settings, plugins) =
+            args.split_at(args.iter().position(|s| *s == "--").unwrap_or(args.len()));
+        let plugins = plugins.strip_prefix(&["--"]).unwrap_or(plugins);
+        copy.freeze_with(path, row, plugins, Some((bundle, settings)))?;
+        self.save_copy(path, dest, &copy)
     }
     pub fn change_freeze(
         &self,

@@ -13,6 +13,7 @@ const PACKET: usize = 512;
 type Packet = ([f32; PACKET], usize);
 struct Input {
     send: SyncSender<Packet>,
+    phones: Option<headphones::Return>,
     frames: usize,
     skip: usize,
     limit: usize,
@@ -23,6 +24,9 @@ struct Input {
 impl AudioCallback for Input {
     type Channel = f32;
     fn callback(&mut self, data: &mut [f32]) {
+        if let Some(r) = &mut self.phones {
+            r.monitor(data);
+        }
         let skip = self.skip.min(data.len());
         self.skip -= skip;
         let count = (self.limit - self.frames).min(data.len() - skip);
@@ -220,6 +224,7 @@ impl Mic {
         } else {
             span
         };
+        let (feed, phones) = headphones::Feed::open()?.unzip();
         let (send, rx) = mpsc::sync_channel(256);
         let audio = sdl.audio().map_err(Error::msg)?;
         let mut device = audio
@@ -232,6 +237,7 @@ impl Mic {
                 },
                 move |_| Input {
                     send,
+                    phones,
                     frames: 0,
                     limit,
                     skip: 0,
@@ -251,6 +257,7 @@ impl Mic {
         p.end = punch.map_or(LIMIT, |c| c.last);
         p.seek(playback)?;
         device.lock().skip += p.cue.arm(playback) + start - playback;
+        p.phones = feed;
         p.playing = true;
         Ok(Self {
             device,
@@ -315,6 +322,11 @@ impl Mic {
         len: usize,
         m: &mut Mix,
     ) -> Result<(usize, bool, Meter)> {
+        if let Some(feed) = p.phones.take()
+            && feed.failed.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            eprintln!("Cue output overrun or disconnected. Check monitor only.");
+        }
         p.queue.pause();
         let elapsed = p.elapsed().saturating_sub(self.start);
         p.playing = false;
@@ -354,6 +366,7 @@ mod tests {
         let (send, rx) = mpsc::sync_channel(1);
         let mut input = Input {
             send,
+            phones: None,
             skip: 3,
             frames: 0,
             limit: 5000,
@@ -377,6 +390,7 @@ mod tests {
         let (send, _rx) = mpsc::sync_channel(2);
         let mut input = Input {
             send,
+            phones: None,
             frames: 0,
             skip: 1,
             limit: 5,

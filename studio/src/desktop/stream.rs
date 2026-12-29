@@ -1,6 +1,8 @@
 //! SDL owns a short queue. Read-ahead happens on one worker, never under
 //! the audio lock. Replacing the receiver cancels all old blocks on seek.
+mod headphones;
 mod microphone;
+mod write;
 use crate::{mix::grid::Grid, monitor};
 pub mod screen;
 pub mod tracks;
@@ -221,6 +223,8 @@ struct Stream {
     swaps: usize,
     reader: ReadAhead,
     queue: AudioQueue<f32>,
+    phones: Option<headphones::Feed>,
+    automating: bool,
     start: usize,
     next: usize,
     end: usize,
@@ -258,6 +262,8 @@ impl Stream {
             swaps: 0,
             swap_error: None,
             queue,
+            phones: None,
+            automating: false,
             start,
             next: start,
             end,
@@ -269,7 +275,11 @@ impl Stream {
         })
     }
     fn chunk(&self) -> usize {
-        if self.keyboard.is_some() { 512 } else { CHUNK }
+        if self.keyboard.is_some() || self.automating {
+            512
+        } else {
+            CHUNK
+        }
     }
     fn buffered(&self) -> usize {
         self.queue.size() as usize / size_of::<Frame>()
@@ -431,6 +441,9 @@ impl Stream {
             if self.cue.remaining > 0 {
                 // Keep the count out of both the song clock and the screen mix.
                 let lead = self.cue.preroll(self.chunk());
+                if let Some(feed) = &self.phones {
+                    feed.push(&lead);
+                }
                 self.queue
                     .queue_audio(lead.as_flattened())
                     .map_err(Error::msg)?;
@@ -454,6 +467,9 @@ impl Stream {
             }
             self.screen.push(&data);
             self.cue.overlay(self.next, self.cycle, &mut data);
+            if let Some(feed) = &self.phones {
+                feed.push(&data);
+            }
             self.queue
                 .queue_audio(data.as_flattened())
                 .map_err(Error::msg)?;

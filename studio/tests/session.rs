@@ -3564,3 +3564,243 @@ fn glue_preserves_samples_and_relink_only_accepts_exact_backups() {
     l.run(&["mix-relink", "glue.json", "backup"], false);
     assert_eq!(fs::read(asset).unwrap(), b"local change");
 }
+
+#[test]
+fn lane_swipe_spans_adjacent_edits_without_erasing_gaps() {
+    let l = Lab::new();
+    l.run(&["session-disk", "base.json", "a.wav", "b.wav"], true);
+    l.run(
+        &[
+            "mix-edit",
+            "base.json",
+            "split.json",
+            "b",
+            "split",
+            "1",
+            "400",
+        ],
+        true,
+    );
+    l.run(
+        &["mix-lanes", "split.json", "fixed.json", "a", "add", "b"],
+        true,
+    );
+    l.run(
+        &[
+            "mix-lanes",
+            "fixed.json",
+            "edit.json",
+            "a",
+            "comp",
+            "2",
+            "300",
+            "1025",
+        ],
+        true,
+    );
+    l.run(&["mix", "edit.json", "out.wav"], true);
+    l.run(&["mix", "base.json", "ref.wav"], true);
+    let out = samples(l.file("out.wav"));
+    let reference = samples(l.file("ref.wav"));
+    assert_eq!(out[600..], reference[600..]);
+    let mut mix: Value = serde_json::from_slice(&fs::read(l.file("fixed.json")).unwrap()).unwrap();
+    mix["nodes"][0]["arrangement"]["lanes"][1]["clips"][0]["frames"] = 399.into();
+    fs::write(l.file("gap.json"), serde_json::to_vec(&mix).unwrap()).unwrap();
+    l.run(
+        &[
+            "mix-lanes",
+            "gap.json",
+            "bad.json",
+            "a",
+            "comp",
+            "2",
+            "300",
+            "1025",
+        ],
+        false,
+    );
+    assert!(!l.file("bad.json").exists());
+}
+
+#[test]
+fn fixed_lanes_keep_independent_takes_and_thaw_restores_them() {
+    let l = Lab::new();
+    l.run(&["session-disk", "base.json", "a.wav", "b.wav"], true);
+    l.run(
+        &["mix-lanes", "base.json", "fixed.json", "a", "add", "b"],
+        true,
+    );
+    let doc = |p: &str| serde_json::from_slice::<Value>(&fs::read(l.file(p)).unwrap()).unwrap();
+    let fixed = doc("fixed.json");
+    let original = &fixed["nodes"][0]["arrangement"]["lanes"];
+    assert_eq!(original.as_array().unwrap().len(), 2);
+    assert_eq!(fixed["nodes"][1]["arrangement"]["mute"], true);
+    l.run(
+        &[
+            "mix-lanes",
+            "fixed.json",
+            "bad.json",
+            "a",
+            "comp",
+            "2",
+            "0",
+            "1026",
+        ],
+        false,
+    );
+    assert!(!l.file("bad.json").exists());
+    l.run(
+        &[
+            "mix-lanes",
+            "fixed.json",
+            "edit.json",
+            "a",
+            "comp",
+            "2",
+            "1024",
+            "1025",
+        ],
+        true,
+    );
+    l.run(&["mix", "edit.json", "comp.wav"], true);
+    let samples_out = samples(l.file("comp.wav"));
+    assert_eq!(samples_out.len(), 2050);
+    assert_ne!(samples_out[2048], 0.);
+    assert_eq!(
+        &doc("edit.json")["nodes"][0]["arrangement"]["lanes"],
+        original
+    );
+    l.run(&["mix-freeze", "edit.json", "ice.json", "a"], true);
+    l.run(&["mix-thaw", "ice.json", "dry.json", "a"], true);
+    assert_eq!(doc("dry.json"), doc("edit.json"));
+    l.run(
+        &["mix-lanes", "edit.json", "reset.json", "a", "use", "1"],
+        true,
+    );
+    l.run(&["mix", "reset.json", "back.wav"], true);
+    assert!(samples(l.file("back.wav")).iter().all(|&v| v == 0.));
+    l.run(
+        &["mix-lanes", "reset.json", "drop.json", "a", "remove", "2"],
+        true,
+    );
+    assert_eq!(
+        doc("drop.json")["nodes"][0]["arrangement"]["lanes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "needs ffmpeg rubberband"]
+fn tempo_follow_rebuilds_from_original_and_obeys_mid_clip_changes() {
+    let l = Lab::new();
+    input(&l.file("long.wav"), 96000, true);
+    l.run(&["session-disk", "base.json", "long.wav", "b.wav"], true);
+    l.run(&["mix-follow", "base.json", "on.json", "long", "on"], true);
+    l.run(&["mix-tempo", "on.json", "slow.json", "1920", "80"], true);
+    let doc = |p: &str| serde_json::from_slice::<Value>(&fs::read(l.file(p)).unwrap()).unwrap();
+    let slow = doc("slow.json");
+    let clips = &slow["nodes"][0]["arrangement"]["clips"];
+    assert_eq!(clips[0]["frames"], 48000);
+    assert_eq!(clips[1]["start"], 48000);
+    assert_eq!(clips[1]["frames"], 72000);
+    assert_eq!(slow["nodes"][1], doc("base.json")["nodes"][1]);
+    l.run(&["mix", "slow.json", "slow.wav"], true);
+    assert_eq!(samples(l.file("slow.wav")).len(), 240000);
+    l.run(
+        &[
+            "mix-edit",
+            "slow.json",
+            "protected.json",
+            "long",
+            "delete",
+            "1",
+        ],
+        false,
+    );
+    l.run(
+        &["mix-tempo", "slow.json", "invalid.json", "1920", "20"],
+        false,
+    );
+    l.run(
+        &["mix-tempo", "slow.json", "reset.json", "1920", "remove"],
+        true,
+    );
+    l.run(&["mix", "reset.json", "reset.wav"], true);
+    l.run(&["mix", "base.json", "orig.wav"], true);
+    assert_eq!(samples(l.file("orig.wav")), samples(l.file("reset.wav")));
+    l.run(
+        &["mix-follow", "slow.json", "off.json", "long", "off"],
+        true,
+    );
+    l.run(
+        &["mix-grid", "off.json", "new.json", "140", "4/4", "2"],
+        true,
+    );
+    assert_eq!(doc("new.json")["nodes"][0]["arrangement"]["clips"], *clips);
+}
+
+#[test]
+#[ignore = "requires VOLUND Plain Gain.vst3"]
+fn native_print_preserves_track_and_replays_explicit_settings() {
+    let l = Lab::new();
+    let vst = root().join("examples/plain-gain/build/Plain Gain.vst3");
+    let mut bundles = vec![("vst", vst, "2=0.75", "2=1.25")];
+    if let Some(path) = env::var_os("SMIDJA_TEST_LV2") {
+        bundles.push(("lv", path.into(), "gain=-6", "gain=1000"));
+    }
+    input(&l.file("signal.wav"), 48000, true);
+    l.run(&["session-disk", "base.json", "signal.wav"], true);
+    l.run(&["mix", "base.json", "ref.wav"], true);
+    let reference = samples(l.file("ref.wav"));
+    for (name, path, setting, invalid) in bundles {
+        let bundle = path.to_str().unwrap();
+        let metadata = l.json(&["fx-probe", bundle], true);
+        assert!(
+            metadata["controls"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        );
+        let saved = format!("{name}.json");
+        let output = format!("{name}.wav");
+        l.run(
+            &[
+                "fx-print",
+                "base.json",
+                "bad.json",
+                "signal",
+                bundle,
+                invalid,
+            ],
+            false,
+        );
+        assert!(!l.file("bad.json").exists());
+        l.run(
+            &["fx-print", "base.json", &saved, "signal", bundle, setting],
+            true,
+        );
+        l.run(&["mix", &saved, &output], true);
+        let wet = samples(l.file(&output));
+        let ratio = wet[95998] / reference[95998];
+        assert!((ratio - 0.5011872).abs() < 0.002, "{name} gain {ratio}");
+        assert_eq!(wet[95999], -wet[95998]);
+        l.run(
+            &[
+                "fx-replay",
+                &saved,
+                &format!("{name}-again.json"),
+                "signal",
+                bundle,
+            ],
+            true,
+        );
+        let thaw = format!("{name}-back.json");
+        l.run(&["mix-thaw", &saved, &thaw, "signal"], true);
+        assert_eq!(
+            fs::read(l.file("base.json")).unwrap(),
+            fs::read(l.file(&thaw)).unwrap()
+        );
+    }
+}

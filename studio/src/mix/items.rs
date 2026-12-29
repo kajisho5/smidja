@@ -97,20 +97,30 @@ impl Clip {
 }
 impl Node {
     pub fn splice(&mut self, path: &Path, incoming: Clip, mode: &str) -> Result<()> {
+        self.splice_run(path, vec![incoming], mode)
+    }
+    pub(super) fn splice_run(
+        &mut self,
+        path: &Path,
+        mut incoming: Vec<Clip>,
+        mode: &str,
+    ) -> Result<()> {
         let base = self.asset()?;
-        let at = incoming.start;
-        let end = at
-            .checked_add(incoming.frames)
-            .context("invalid item position")?;
-        ensure!(
-            incoming.frames > 0 && end <= super::multitrack::LIMIT,
-            "invalid item range"
-        );
-        let mut next = vec![];
-        let mut incoming = incoming;
-        if incoming.asset == Some(base) {
-            incoming.asset = None
+        let at = incoming.first().context("empty range")?.start;
+        let mut end = at;
+        for c in &mut incoming {
+            ensure!(
+                c.start == end
+                    && c.frames > 0
+                    && c.start.saturating_add(c.frames) <= super::multitrack::LIMIT,
+                "choose consecutive items without gaps or overlaps"
+            );
+            end = c.end();
+            if c.asset == Some(base) {
+                c.asset = None
+            }
         }
+        let mut next = vec![];
         for c in self.clips(path)? {
             if c.end() <= at || mode == "place" || (mode == "replace" && c.start >= end) {
                 next.push(c);
@@ -122,7 +132,7 @@ impl Node {
             match mode {
                 "insert" => {
                     let mut tail = c.excerpt(c.start.max(at), c.end())?;
-                    tail.start = tail.start.saturating_add(incoming.frames);
+                    tail.start = tail.start.saturating_add(end - at);
                     next.push(tail);
                 }
                 "replace" => {
@@ -133,7 +143,7 @@ impl Node {
                 _ => bail!("expected place, insert or replace"),
             }
         }
-        next.push(incoming);
+        next.extend(incoming);
         next.sort_by_key(|c| c.start);
         self.arrangement.clips = Some(next);
         self.arrangement.check(false)

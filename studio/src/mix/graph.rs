@@ -44,6 +44,8 @@ struct Stage {
     warm_from: usize,
     trim: crate::automation::Lane,
     balance: [f32; 2],
+    #[cfg(feature = "desktop")]
+    touch: Arc<std::sync::atomic::AtomicU32>,
     level: f32,
     target: f32,
     ramp: usize,
@@ -175,6 +177,8 @@ impl Graph {
                     tap: n.sends.iter().any(|s| s.pre) && !n.arrangement.mute,
                     end: 0,
                     warm_from: 0,
+                    #[cfg(feature = "desktop")]
+                    touch: Arc::new(std::sync::atomic::AtomicU32::new(f32::NAN.to_bits())),
                     level: n.level,
                     trim: n.trim.clone(),
                     balance: n.arrangement.balance(),
@@ -433,6 +437,10 @@ impl Graph {
                 let start = delay - stage.lag;
                 stage.prefader[start..start + n].copy_from_slice(buf);
             }
+            #[cfg(feature = "desktop")]
+            let touch = f32::from_bits(stage.touch.load(std::sync::atomic::Ordering::Relaxed));
+            #[cfg(not(feature = "desktop"))]
+            let touch = f32::NAN;
             for (j, frame) in buf[stage.lag.saturating_sub(tick).min(n)..]
                 .iter_mut()
                 .enumerate()
@@ -445,7 +453,11 @@ impl Graph {
                     }
                 }
                 let gain = stage.level
-                    * crate::automation::gain(&stage.trim, tick.saturating_sub(stage.lag) + j);
+                    * if touch.is_finite() {
+                        touch
+                    } else {
+                        crate::automation::gain(&stage.trim, tick.saturating_sub(stage.lag) + j)
+                    };
                 for (v, b) in frame.iter_mut().zip(stage.balance) {
                     *v *= gain * b;
                     if !v.is_finite() {
@@ -535,6 +547,13 @@ impl Graph {
         if !playing {
             s.level = gain;
         }
+    }
+    #[cfg(feature = "desktop")]
+    pub(super) fn taps(&self) -> Vec<Arc<std::sync::atomic::AtomicU32>> {
+        self.display
+            .iter()
+            .map(|&i| self.stages[i].touch.clone())
+            .collect()
     }
     // Work backwards through the routing plan. A compressor may require its
     // key long before the destination, even after that source has ended.

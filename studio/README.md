@@ -4,7 +4,7 @@ desktop構成では、外部プラグインを用意せずに録音、音声の�
 
 15分を超えるWAVや分割録音は起動画面にドロップするとディスクプレイヤーで開く。操作は27・28節を参照。MusicXMLやMXLの譜面はそのままドロップすると、Pianoで音符を編集できる（31節）。
 
-0.26の配布版は複数素材の編集を `./ItemsDemo` で試せる。操作一覧はTracks画面で `/` を押す。MIDIと機材の例は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の録音とループは37節、画面録画は38節、AIと音の照合は39節を参照。
+0.27の配布版は固定レーンを `./LanesDemo` で開き、Oで切り替える（57〜61節）。複数素材の編集は `./ItemsDemo` で試せる。操作一覧はTracks画面で `/` を押す。MIDIと機材の例は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の録音とループは37節、画面録画は38節、AIと音の照合は39節を参照。
 
 ## まず1曲を編集する
 
@@ -93,6 +93,8 @@ cd studio
 cargo build --locked --release
 cargo test --locked --release -- --include-ignored
 ```
+
+外部機材の全件試験にはVOLUNDのPlain Gain.vst3も使用する。LV2のeg-amp.lv2も確認する場合は、実行前に `export SMIDJA_TEST_LV2=/usr/lib/lv2/eg-amp.lv2` のようにインストール先を指定する。
 
 VOLUNDがない環境でもstudioで通常のcargo testを実行できる。その場合は外部機材などが必要な試験を除外する。全件試験ではFFmpegも用意する。外部のvolund listenを独立した比較対象として使う。
 
@@ -986,3 +988,67 @@ mix-relinkは参照WAVの不足と破損を確認する。不足時は末尾に�
 変換にはrubberbandフィルター付きFFmpegを使う。指定長に合わせて末尾を切るか無音を補う。変換中は処理完了を待つ。変換結果は独立したWAVとして保存し、再生時のFFmpegは不要。繰り返し変換すると音質が変わるので、別の設定は取消後に試す。
 
 測定はFFmpegのebur128で48 kHzのモノラル・ステレオWAVに対して行う。統合ラウドネスはLUFS、レンジはLU、真ピークはdBTP。無音や測定時間が足りない項目はnull。0.4秒未満は統合値、3秒未満はレンジを出さない。書き出した音量は変更しない。
+
+## 57　VST3とLV2で音声を加工して凍結する
+
+Linux x86-64で、信頼できる機材のフォルダーを自分で指定する。検査だけでもネイティブコードが実行される。別プロセスでの実行にはタイムアウトがあるが、OSの権限は本人と同じ。プロジェクトを開くだけでこれらの機材をロードすることはない。
+
+手元の機材のパスに書き換えて使う。例はLV2のeg-amp。LV2にはliblilv-0.so.0が必要。
+
+```sh
+plugin=/usr/lib/lv2/eg-amp.lv2
+./smidja fx-probe "$plugin"
+./smidja fx-print Example/disk.json Example/printed.json Part-A "$plugin" gain=-6
+./smidja fx-replay Example/printed.json Example/repeated.json Part-A "$plugin"
+./smidja mix-thaw Example/printed.json Example/editable.json Part-A
+```
+
+- fx-probeでパラメーターを調べる。LV2は単一プラグインのモノ入出力（左右に各1台）かステレオ入出力で、記号と実単位を使う。イベント端子や可変遅延には非対応。
+- VST3はステレオ1組、単一音声クラス、コンポーネントとコントローラーが一体の機材が対象。数値IDと0〜1の正規化値を使う。例としてVOLUNDのPlain Gain.vst3なら `2=0.75`。申告遅延を補正し、有限の余韻を出力する。
+- fx-printはトラックの既存FXの後、フェーダーの前でオフライン処理する。既存CLAPのファイルは設定の後に `--` を置いて列挙する。fx-replayは機材のパスの後に既存CLAPを並べる。凍結時の記録から同じ機材と設定で処理し、出力の一致を検査する。機材独自の内部状態全体は保存しない。
+- 凍結行はその機材のない端末でもWAVで鳴る。解除には同じフォルダーの復元用JSONと元の素材が必要。解除後は今回の外部処理が外れる。VST3・LV2の常時挿入、専用GUI、楽器入力は今後の対象。
+
+## 58　固定レーンでテイクを組み合わせる
+
+`./LanesDemo` のFrontを選んでO。Roomの波形を左右にドラッグすると離した範囲だけをFrontに採用する。↑↓で選びEnterで全体、Shift＋EnterでF5〜F6の範囲を採用。Zで取消、Yでやり直し、Sで保存、Oで戻る。
+
+自分の録音では、Tracksで採用先をF2で指定し、別の音声行を選んでShift＋F3。ループ録音のグループはShift＋Oで集める。最初のレーンに元の編集を残し、素材と編集内容を最大64レーンまで保持する。追加元の行は二重再生を防ぐためミュートする。元の機材や配線は採用先にコピーしない。
+
+```sh
+./smidja mix-lanes Example/disk.json Example/lanes.json Part-A add Part-B
+./smidja mix-lanes Example/lanes.json Example/assembled.json Part-A comp 2 48000 96000
+./smidja mix-lanes Example/assembled.json Example/restored.json Part-A use 1
+./smidja mix-lanes Example/restored.json Example/one.json Part-A remove 2
+```
+
+番号は1始まり。compは開始を含み終了を含まない、1個または隙間も重なりもない連続クリップの区間を指定する。採用行と素材・再生位置・向きが一致する箇所を波形下の白線で示す。removeは保管したレーンを外す。採用済みの音と録音ファイルは残る。共有時には不採用の録音やテンポ追従の原音も素材に含まれ得るため、公開範囲と権利を確認する。
+
+## 59　録音用ヘッドホンに独立して返す
+
+初期状態は無効。PipeWireのpw-playを用意し、ヘッドホンを接続した専用出力のnode.nameまたはシリアルを指定する。スピーカーへの回り込みを避け、低い音量から試す。例の出力名は自分の環境に合わせる。
+
+```sh
+wpctl status -n
+SMIDJA_CUE_TARGET=studio_headphones SMIDJA_CUE_MIC=0.2 SMIDJA_CUE_MIX=0.5 ./LanesDemo
+```
+
+長尺画面のマイク録音中だけ、マイクと伴奏（クリックを含む）を別々の倍率でステレオ出力する。倍率は0〜1。録音する声と本線の出力にはこの倍率をかけない。別系統の音が詰まる場合は録音を優先する。遅延はデバイスとバッファーに依存する。各楽器の返しを個別に調整する機能は未対応。
+
+## 60　再生しながら連続して音量を書く
+
+Tracksで行を選択し、ループを切ってSpaceで再生。Ctrl＋T（Touch）またはCtrl＋L（Latch）を押し、マウスを左右に動かす。波形部分の左端が0倍、中央が等倍、右端が2倍。Touchは左ボタンを離すと元の曲線へ戻る。Latchは離した値を保ち、再び押すと調整を再開できる。Spaceで終了、Escで今回の書込を中止。Zで一連の書込をまとめて取り消す。
+
+対象は音量トリム。前後に最大10ミリ秒の接続区間を設ける。密な点は間引く。既存点を含む上限は2,048点。保存とWAV出力には同じ曲線を使う。
+
+## 61　音程を保ったままテンポに合わせる
+
+Tracksの停止中に対象の音声行でCtrl＋F。Alt＋↑↓でテンポ点を編集、Alt＋Deleteで削除する。追従を有効にしたときの素材とテンポ表を保存し、変更のたびにそこから作り直す。再度Ctrl＋Fでその時点の音を確定し、追従を解除する。原音に戻したい場合は解除の前にテンポ表を元に戻す。
+
+```sh
+./smidja mix-follow Example/disk.json Example/follow.json Part-A on
+./smidja mix-tempo Example/follow.json Example/slower.json 1920 80
+./smidja mix-tempo Example/slower.json Example/back.json 1920 remove
+./smidja mix-follow Example/back.json Example/final.json Part-A off
+```
+
+mix-gridでの基本テンポ変更にも対応する。長さを変更する区間にはFFmpegのrubberbandが必要。0.5〜2倍、最短0.1秒。長い素材では再計算に時間がかかる。逆再生、フェード、重なりは先に結合し、固定レーンと凍結は解除してから使う。追従中は元のクリップを直接編集できない。他の行やフレーム時刻で書いたオートメーションは移動しない。

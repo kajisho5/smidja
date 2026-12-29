@@ -29,6 +29,10 @@ struct View {
     mic_level: microphone::Level,
     screen: bool,
     help: bool,
+    taps: Vec<Arc<std::sync::atomic::AtomicU32>>,
+    writing: Option<(usize, f32)>,
+    lanes: Option<(usize, usize)>,
+    swipe: Option<(usize, usize)>,
 }
 impl View {
     fn load(
@@ -44,13 +48,10 @@ impl View {
         for node in &m.nodes {
             let base = node.asset().ok();
             bases.push(base);
-            for asset in base.into_iter().chain(
-                node.arrangement
-                    .clips
-                    .iter()
-                    .flatten()
-                    .filter_map(|c| c.asset),
-            ) {
+            for asset in base
+                .into_iter()
+                .chain(node.arrangement.all_clips().filter_map(|c| c.asset))
+            {
                 if let std::collections::btree_map::Entry::Vacant(e) = peaks.entry(asset) {
                     e.insert(match old.and_then(|v| v.peaks.get(&asset)) {
                         Some(p) => p.clone(),
@@ -114,7 +115,7 @@ impl View {
             bar: Bar::default(),
             len,
             top: 0,
-            notice: "Drop WAV, MIDI, MusicXML or takes".into(),
+            notice: "Drop files   / Help   O Fixed lanes".into(),
             playing: false,
             marks: old.map_or(
                 Cycle {
@@ -139,10 +140,156 @@ impl View {
             mic_level: Default::default(),
             screen: false,
             help: false,
+            taps: mixer.taps.clone(),
+            writing: None,
+            lanes: None,
+            swipe: None,
         };
         v.bar.grid = m.grid;
         v.timeline.selected = Some((0, 0));
         Ok(v)
+    }
+    fn draw_clips(
+        &self,
+        to: &mut Sheet,
+        scale: transport::Scale,
+        i: usize,
+        y: f32,
+        clips: &[crate::mix::arrange::Clip],
+    ) {
+        for (j, c) in clips.iter().enumerate() {
+            let l = scale.pixel(c.start).max(X as i32) as f32;
+            let r = scale.pixel(c.end()).min(1000) as f32;
+            if r > l + 3. {
+                if self.lanes.is_none() && self.selection.contains(&(i, j)) {
+                    to.line(at(l, y + 2.), at(r, y + 2.), 3., ALARM);
+                }
+                let shade = if c.mute || self.timeline.layout[i].mute {
+                    0.24
+                } else {
+                    0.78
+                };
+                to.line(
+                    at(l + 1., y + 38.),
+                    at(r - 1., y + 38.),
+                    60.,
+                    HINT.times(shade),
+                );
+                let (step, peaks) = self.peaks[&c.asset.or(self.bases[i]).unwrap()].as_ref();
+                for x in (l as usize + 1)..r as usize {
+                    let source = |px: usize| {
+                        (scale.start + (px - X) * scale.span / super::super::WIDTH)
+                            .clamp(c.start, c.end())
+                            - c.start
+                            + c.offset
+                    };
+                    let (a, b) = (source(x), source(x + 1));
+                    let (a, b) = if c.reverse {
+                        let end = 2 * c.offset + c.frames;
+                        (end - b, end - a)
+                    } else {
+                        (a, b)
+                    };
+                    let a = a / step;
+                    let b = b.div_ceil(*step);
+                    if a >= b {
+                        continue;
+                    }
+                    let h = peaks[a..b].iter().copied().fold(0., f32::max);
+                    let h = (h * c.amplitude()).min(1.).sqrt() * 19.;
+                    to.line(
+                        at(x as f32, y + 45. - h),
+                        at(x as f32, y + 45. + h.max(1.)),
+                        1.,
+                        INK.times(shade),
+                    );
+                }
+                if r - l > 130. {
+                    to.text(
+                        &format!(
+                            "{} {}{}{}",
+                            clock(c.frames),
+                            if r - l > 205. {
+                                c.gain.map_or(String::new(), |g| format!("x{g:.3} "))
+                            } else {
+                                String::new()
+                            },
+                            if c.reverse { "REV " } else { "" },
+                            if c.mute { "M" } else { "" }
+                        ),
+                        at(l + 10., y + 22.),
+                        UNIT,
+                        SOFT,
+                        Side::Left,
+                    );
+                }
+            }
+        }
+    }
+    fn draw_lanes(&self, to: &mut Sheet, scale: transport::Scale, i: usize, index: usize) {
+        let lanes = &self.timeline.layout[i].lanes;
+        let top = index / (VISIBLE - 1) * (VISIBLE - 1);
+        to.text("COMP", at(24., 148.), TITLE, INK, Side::Left);
+        to.text(
+            &short(&self.labels[i].0, 17),
+            at(24., 172.),
+            NAME,
+            SOFT,
+            Side::Left,
+        );
+        self.draw_clips(to, scale, i, TOP as f32, &self.timeline.clips[i]);
+        for (j, lane) in lanes.iter().enumerate().skip(top).take(VISIBLE - 1) {
+            let y = (TOP + (j - top + 1) * ROW) as f32;
+            to.line(at(0., y), at(1000., y), 1., HINT);
+            let color = if index == j { ALARM } else { SOFT };
+            to.text(
+                &format!("Lane {} / {}", j + 1, lanes.len()),
+                at(24., y + 28.),
+                UNIT,
+                color,
+                Side::Left,
+            );
+            to.text(
+                &short(&lane.name, 16),
+                at(24., y + 52.),
+                NAME,
+                INK,
+                Side::Left,
+            );
+            self.draw_clips(to, scale, i, y, &lane.clips);
+            // Show where the comp references the same take and source frames.
+            for c in &self.timeline.clips[i] {
+                let x = scale.pixel(c.start).max(X as i32);
+                let end = scale.pixel(c.end()).min(1000);
+                if x < end
+                    && lane.clips.iter().any(|s| {
+                        s.asset == c.asset
+                            && c.start >= s.start
+                            && c.end() <= s.end()
+                            && c.reverse == s.reverse
+                            && s.offset_for(c.start, c.end()) == c.offset
+                    })
+                {
+                    to.line(at(x as f32, y + 69.), at(end as f32, y + 69.), 3., INK);
+                }
+            }
+            if index == j {
+                let (a, b) = self.swipe.unwrap_or((self.marks.first, self.marks.last));
+                let left = scale.pixel(a.min(b)).clamp(X as i32, 1000) as f32;
+                let right = scale.pixel(a.max(b)).clamp(X as i32, 1000) as f32;
+                to.line(at(left, y + 6.), at(right, y + 6.), 3., ALARM);
+                to.line(at(left, y + 6.), at(left, y + 68.), 2., ALARM);
+                to.line(at(right, y + 6.), at(right, y + 68.), 2., ALARM);
+            }
+        }
+        to.text("Swipe a lane to copy a range     Up / Down  Select     Enter  Use lane     Shift + Enter  In to Out",at(25.,601.),NAME,INK,Side::Left);
+        to.text(
+            "O  Tracks     Space  Play     Z / Y  Undo / Redo     S  Save copy",
+            at(25., 648.),
+            NAME,
+            SOFT,
+            Side::Left,
+        );
     }
     fn pixels(&self) -> Vec<u8> {
         let mut page = self.clone();
@@ -162,9 +309,9 @@ fn shortcuts(to: &mut Sheet) {
         Side::Left,
     );
     to.text(
-        "Press / or Esc to return",
+        "Shift+F3 Add lane    O Lanes    Ctrl+T Touch    Ctrl+L Latch    Ctrl+F Follow    Esc Back",
         at(994., 44.),
-        NAME,
+        UNIT,
         SOFT,
         Side::Right,
     );
@@ -368,6 +515,10 @@ impl Piece for View {
                 if self.bar.looping { ALARM } else { SOFT },
             );
         }
+        if let Some((i, index)) = self.lanes {
+            self.draw_lanes(to, scale, i, index);
+            return;
+        }
         for (i, (name, level)) in self.labels.iter().enumerate().skip(self.top).take(VISIBLE) {
             let y = (TOP + (i - self.top) * ROW) as f32;
             to.line(at(0., y), at(W as f32, y), 1., HINT);
@@ -379,6 +530,18 @@ impl Piece for View {
                 SOFT,
                 Side::Left,
             );
+            if self.timeline.layout[i].follow.is_some() {
+                to.text("BPM", at(109., y + 53.), UNIT, ALARM, Side::Left);
+            }
+            if !self.timeline.layout[i].lanes.is_empty() {
+                to.text(
+                    &format!("L{}", self.timeline.layout[i].lanes.len()),
+                    at(109., y + 53.),
+                    UNIT,
+                    ALARM,
+                    Side::Left,
+                );
+            }
             if self.timeline.layout[i].frozen.is_some() {
                 to.text("FRZ", at(109., y + 53.), UNIT, SOFT, Side::Left);
             }
@@ -393,75 +556,15 @@ impl Piece for View {
                 }
                 to.text("MIDI", at(109., y + 53.), UNIT, SOFT, Side::Left);
             }
-            for (j, c) in self.timeline.clips[i].iter().enumerate() {
-                let l = scale.pixel(c.start).max(X as i32) as f32;
-                let r = scale.pixel(c.end()).min(1000) as f32;
-                if r > l + 3. {
-                    if self.selection.contains(&(i, j)) {
-                        to.line(at(l, y + 2.), at(r, y + 2.), 3., ALARM);
-                    }
-                    let shade = if c.mute || self.timeline.layout[i].mute {
-                        0.24
-                    } else {
-                        0.78
-                    };
-                    to.line(
-                        at(l + 1., y + 38.),
-                        at(r - 1., y + 38.),
-                        60.,
-                        HINT.times(shade),
-                    );
-                    let (step, peaks) = self.peaks[&c.asset.or(self.bases[i]).unwrap()].as_ref();
-                    for x in (l as usize + 1)..r as usize {
-                        let source = |px: usize| {
-                            (scale.start + (px - X) * scale.span / super::super::WIDTH)
-                                .clamp(c.start, c.end())
-                                - c.start
-                                + c.offset
-                        };
-                        let (a, b) = (source(x), source(x + 1));
-                        let (a, b) = if c.reverse {
-                            let end = 2 * c.offset + c.frames;
-                            (end - b, end - a)
-                        } else {
-                            (a, b)
-                        };
-                        let a = a / step;
-                        let b = b.div_ceil(*step);
-                        if a >= b {
-                            continue;
-                        }
-                        let h = peaks[a..b].iter().copied().fold(0., f32::max);
-                        let h = (h * c.amplitude()).min(1.).sqrt() * 19.;
-                        to.line(
-                            at(x as f32, y + 45. - h),
-                            at(x as f32, y + 45. + h.max(1.)),
-                            1.,
-                            INK.times(shade),
-                        );
-                    }
-                    if r - l > 130. {
-                        to.text(
-                            &format!(
-                                "{} {}{}{}",
-                                clock(c.frames),
-                                if r - l > 205. {
-                                    c.gain.map_or(String::new(), |g| format!("x{g:.3} "))
-                                } else {
-                                    String::new()
-                                },
-                                if c.reverse { "REV " } else { "" },
-                                if c.mute { "M" } else { "" }
-                            ),
-                            at(l + 10., y + 22.),
-                            UNIT,
-                            SOFT,
-                            Side::Left,
-                        );
-                    }
-                }
-            }
+            self.draw_clips(to, scale, i, y, &self.timeline.clips[i]);
             self.timeline.draw(to, i + 1, y, scale);
+            if let Some((row, value)) = self.writing
+                && row == i
+            {
+                let x = X as f32 + value * 396.;
+                to.line(at(X as f32, y + 65.), at(x, y + 65.), 4., ALARM);
+                to.line(at(x, y + 5.), at(x, y + 68.), 2., ALARM);
+            }
             let lane = &self.panel.rack.slots[i].trim;
             if !lane.is_empty() {
                 let xy = |frame, value: f32| at(scale.pixel(frame) as f32, y + 68. - value * 15.);
@@ -551,6 +654,15 @@ pub fn snapshot(path: &Path, m: &Mix, out: &Path, view: &str, plugins: &[&str]) 
         .map_or((view, None), |(a, b)| (a, Some(b)));
     v.panel.view = match page {
         "Timeline" => 0,
+        "Lanes" => {
+            let i = m
+                .nodes
+                .iter()
+                .position(|n| target.is_none_or(|id| id == n.id) && !n.arrangement.lanes.is_empty())
+                .context("select a comp track")?;
+            v.lanes = Some((i, 0));
+            0
+        }
         "Shortcuts" => {
             v.help = true;
             0
@@ -752,6 +864,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut mic: Option<microphone::Mic> = None;
     let mut swapped = 0;
     let mut send_target: Option<String> = None;
+    let mut writing: Option<write::Pass> = None;
     let mut comp_target: Option<String> = None;
     player.cue.grid = m.grid;
     loop {
@@ -828,11 +941,74 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         }
         canvas.present();
         // Keep edits frozen until the complete take is validated and committed.
-        for e in auto_stop
+        for e in (auto_stop || (writing.is_some() && !player.playing))
             .then_some(Event::Quit { timestamp: 0 })
             .into_iter()
             .chain(events.poll_iter())
         {
+            let mut completed = None;
+            if let Some(pass) = &mut writing {
+                let frame = player.pos().min(v.len - 1);
+                match e {
+                    Event::KeyDown {
+                        keycode: Some(Keycode::Escape),
+                        ..
+                    } => {
+                        writing = None;
+                        player.automating = false;
+                        v.writing = None;
+                        v.notice = "Trim pass cancelled".into();
+                        repaint = true;
+                        continue;
+                    }
+                    Event::MouseMotion { x, .. } if !pass.held => {
+                        pass.update(frame, x);
+                        let val = pass.points.last().unwrap().value;
+                        v.writing = Some((pass.row, val));
+                        v.notice = format!(
+                            "{} {:.2} / Esc cancel",
+                            if pass.latch { "Latch" } else { "Touch" },
+                            val
+                        );
+                        repaint = true;
+                        continue;
+                    }
+                    Event::MouseButtonUp {
+                        mouse_btn: MouseButton::Left,
+                        ..
+                    } if pass.latch => {
+                        pass.held = true;
+                        v.notice = "Latched / Space to finish".into();
+                        repaint = true;
+                        continue;
+                    }
+                    Event::MouseButtonDown {
+                        mouse_btn: MouseButton::Left,
+                        ..
+                    } => {
+                        pass.held = false;
+                        continue;
+                    }
+                    Event::MouseButtonUp {
+                        mouse_btn: MouseButton::Left,
+                        ..
+                    } => {}
+                    Event::Quit { .. }
+                    | Event::KeyDown {
+                        keycode: Some(Keycode::Space),
+                        repeat: false,
+                        ..
+                    } => {
+                        if player.playing {
+                            player.toggle()?;
+                        }
+                    }
+                    _ => continue,
+                }
+                completed = writing.take();
+                player.automating = false;
+                v.writing = None;
+            }
             if v.panel.view == 0 && take.is_none() && mic.is_none() {
                 if matches!(
                     e,
@@ -899,12 +1075,12 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 {
                     continue;
                 }
-            } else if capture::quit(&e) && player.screen.active() {
+            } else if completed.is_none() && capture::quit(&e) && player.screen.active() {
                 player.tap();
                 v.notice = player.screen.finish().unwrap_or_else(|e| e.to_string());
                 repaint = true;
                 continue;
-            } else if capture::quit(&e) {
+            } else if completed.is_none() && capture::quit(&e) {
                 if !dirty || warned {
                     recovery.clear()?;
                     return Ok(());
@@ -922,7 +1098,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
             if v.panel.view == 3 && fx.idle_motion(&e, &v.panel.rack) {
                 continue;
             }
-            if v.panel.view == 0 && matches!(e, Event::MouseMotion { .. }) {
+            if v.lanes.is_none() && v.panel.view == 0 && matches!(e, Event::MouseMotion { .. }) {
                 if matches!(
                     v.timeline.handle(&e, v.top + 1, scale, pos),
                     Response::Redraw
@@ -982,7 +1158,102 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 let mut cue_notice = None;
                 let mut edit_notice = None;
                 let shift = matches!(e,Event::KeyDown{keymod,..} if keymod.intersects(sdl2::keyboard::Mod::LSHIFTMOD|sdl2::keyboard::Mod::RSHIFTMOD));
+                let mut lane_view = v.lanes;
+                let mut adopt = None;
+                if let Some((i, j)) = v.lanes {
+                    let count = m.nodes[i].arrangement.lanes.len();
+                    let t = |x: i32| scale.time(x.clamp(X as i32, 1000) as usize).min(v.len);
+                    match e {
+                        Event::MouseButtonDown {
+                            mouse_btn: MouseButton::Left,
+                            x,
+                            y,
+                            ..
+                        } if (192..572).contains(&y) => {
+                            let lane =
+                                j / (VISIBLE - 1) * (VISIBLE - 1) + (y as usize - TOP) / ROW - 1;
+                            if lane < count {
+                                v.lanes = Some((i, lane));
+                                if x >= X as i32 {
+                                    v.swipe = Some((t(x), t(x)));
+                                }
+                            }
+                            return Ok(());
+                        }
+                        Event::MouseMotion { x, .. } => {
+                            if let Some((_, b)) = &mut v.swipe {
+                                *b = t(x);
+                            }
+                            return Ok(());
+                        }
+                        Event::MouseButtonUp {
+                            mouse_btn: MouseButton::Left,
+                            x,
+                            ..
+                        } if v.swipe.is_some() => {
+                            let (a, _) = v.swipe.take().unwrap();
+                            let b = t(x);
+                            if a == b {
+                                return Ok(());
+                            }
+                            adopt = Some((i, j, Some((a.min(b), a.max(b)))));
+                        }
+                        _ => match key {
+                            Some(Keycode::O | Keycode::T) => {
+                                v.lanes = None;
+                                v.swipe = None;
+                                v.notice = "Tracks".into();
+                                return Ok(());
+                            }
+                            Some(k @ (Keycode::Up | Keycode::Down)) => {
+                                v.swipe = None;
+                                v.lanes = Some((
+                                    i,
+                                    if k == Keycode::Up {
+                                        j.saturating_sub(1)
+                                    } else {
+                                        (j + 1).min(count - 1)
+                                    },
+                                ));
+                                return Ok(());
+                            }
+                            Some(Keycode::Return) => {
+                                adopt = Some((i, j, shift.then_some((v.marks.first, v.marks.last))))
+                            }
+                            Some(
+                                Keycode::Z
+                                | Keycode::Y
+                                | Keycode::Space
+                                | Keycode::Home
+                                | Keycode::S
+                                | Keycode::E
+                                | Keycode::F5
+                                | Keycode::F6
+                                | Keycode::Left
+                                | Keycode::Right
+                                | Keycode::Minus
+                                | Keycode::Equals
+                                | Keycode::Plus
+                                | Keycode::Comma
+                                | Keycode::Period,
+                            ) => {}
+                            _ => return Ok(()),
+                        },
+                    }
+                }
                 match key {
+                    _ if completed.is_some() => {
+                        let pass = completed.take().unwrap();
+                        candidate.nodes[pass.row].trim = pass.commit(pos, v.len)?;
+                        edit_notice =
+                            Some(format!("Trim pass / {} points / Z undo", pass.points.len()));
+                    }
+                    _ if adopt.is_some() => {
+                        let (i, j, range) = adopt.unwrap();
+                        candidate.use_lane(path, i, j, range)?;
+                        selected = Some((i, 0));
+                        edit_notice = Some(format!("Lane {} to comp / Z undo", j + 1));
+                    }
                     _ if mic.is_some() => {
                         v.recording = false;
                         let (i, lost, meter) =
@@ -1000,6 +1271,32 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             format!("Mic peak {:.1} dBFS / S save", 20. * meter.peak.log10())
                         });
                         recorded = true;
+                    }
+                    Some(k @ (Keycode::T | Keycode::L)) if ctrl && focus == 0 && take.is_none() => {
+                        ensure!(
+                            player.playing && !v.bar.looping && player.pending.is_none(),
+                            "Play without loop before writing"
+                        );
+                        let i = selected.context("Select track")?.0;
+                        let latch = k == Keycode::L;
+                        player.automating = true;
+                        player
+                            .reader
+                            .range(player.next, player.horizon(), player.chunk(), None)?;
+                        writing = Some(write::Pass::begin(
+                            i,
+                            pos.min(v.len - 1),
+                            &m.nodes[i].trim,
+                            latch,
+                            v.taps[i].clone(),
+                        ));
+                        v.notice = if latch {
+                            "Latch / Move mouse / Space stop"
+                        } else {
+                            "Touch / Move mouse / Click end"
+                        }
+                        .into();
+                        return Ok(());
                     }
                     Some(Keycode::K) => {
                         v.click = !v.click;
@@ -1104,6 +1401,47 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         v.notice = "MIDI REC    /    B or Space to stop".into();
                         return Ok(());
                     }
+                    Some(Keycode::O) if focus == 0 => {
+                        let i = selected.context("Select comp row")?.0;
+                        if shift {
+                            let group = m.nodes[i]
+                                .arrangement
+                                .take_group
+                                .context("Select loop recording")?;
+                            candidate.choose_take(i)?;
+                            for (j, n) in m.nodes.iter().enumerate() {
+                                if j != i && n.arrangement.take_group == Some(group) {
+                                    candidate.add_lane(path, i, j)?;
+                                }
+                            }
+                            ensure!(
+                                !candidate.nodes[i].arrangement.lanes.is_empty(),
+                                "No alternate passes"
+                            );
+                            lane_view = Some((i, 0));
+                        } else {
+                            ensure!(
+                                !m.nodes[i].arrangement.lanes.is_empty(),
+                                "Use F2 and Shift+F3 to add lanes"
+                            );
+                            v.lanes = Some((i, 0));
+                            v.notice = "Fixed lanes / Swipe to comp".into();
+                            return Ok(());
+                        }
+                    }
+                    Some(Keycode::F) if ctrl && focus == 0 => {
+                        let i = selected.context("Select audio row")?.0;
+                        let on = m.nodes[i].arrangement.follow.is_none();
+                        candidate.follow(path, i, on)?;
+                        edit_notice = Some(
+                            if on {
+                                "Tempo follow on"
+                            } else {
+                                "Tempo follow off"
+                            }
+                            .to_owned(),
+                        );
+                    }
                     Some(Keycode::T) if shift && focus == 0 => {
                         candidate.choose_take(selected.context("Select a take")?.0)?;
                     }
@@ -1190,7 +1528,13 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             .position(|n| n.id == *id)
                             .context("Missing comp destination")?;
                         let source = selected.context("Select source take")?.0;
-                        candidate.comp(path, target, source, v.marks.first, v.marks.last)?;
+                        if shift {
+                            candidate.add_lane(path, target, source)?;
+                            lane_view =
+                                Some((target, candidate.nodes[target].arrangement.lanes.len() - 1));
+                        } else {
+                            candidate.comp(path, target, source, v.marks.first, v.marks.last)?;
+                        }
                         let j = candidate.nodes[target]
                             .clips(path)?
                             .iter()
@@ -1487,6 +1831,14 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                                 _ => Some((bpm - 1).max(20)),
                             },
                         )?;
+                        if candidate
+                            .nodes
+                            .iter()
+                            .any(|n| n.arrangement.follow.is_some())
+                        {
+                            ensure!(!player.playing, "Pause to render tempo change");
+                            candidate.conform(path)?;
+                        }
                     }
                     Some(Keycode::S) => {
                         let dest = console::save(&base, path, &m)?;
@@ -1714,6 +2066,16 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     Mixer::open(path, &candidate, false, plugins)?
                 };
                 let mut next = View::load(&candidate, path, &mixer, Some(&v), plugins)?;
+                next.lanes = lane_view.and_then(|(i, j)| {
+                    candidate
+                        .nodes
+                        .get(i)?
+                        .arrangement
+                        .lanes
+                        .len()
+                        .checked_sub(1)
+                        .map(|last| (i, j.min(last)))
+                });
                 next.panel.view = focus;
                 if let Some(i) = proposal {
                     next.panel.roll.focus(&candidate, &candidate.nodes[i].id)?;

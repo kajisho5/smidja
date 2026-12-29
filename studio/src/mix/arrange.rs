@@ -64,6 +64,10 @@ impl Clip {
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Arrangement {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<super::lanes::Lane>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow: Option<super::lanes::Follow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frozen: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

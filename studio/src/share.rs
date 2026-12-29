@@ -29,7 +29,7 @@ fn template(m: &Mix) -> Result<Grant> {
                     "bad asset name"
                 );
                 files.insert(sha256.clone(), false);
-                for asset in n.arrangement.clips.iter().flatten().filter_map(|c| c.asset) {
+                for asset in n.arrangement.all_clips().filter_map(|c| c.asset) {
                     files.insert(asset.key(), false);
                 }
             }

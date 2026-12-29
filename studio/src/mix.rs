@@ -6,6 +6,7 @@ mod freeze;
 pub mod graph;
 pub mod grid;
 pub mod items;
+pub mod lanes;
 pub mod multitrack;
 mod relink;
 mod routing;
@@ -288,6 +289,7 @@ impl Mix {
             } else {
                 audio::MAX_FRAMES
             };
+            n.check_layers(self.grid, limit)?;
             if let Some(clips) = &n.arrangement.clips {
                 let mut assets = BTreeSet::new();
                 for c in clips {

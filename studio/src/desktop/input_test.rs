@@ -402,7 +402,7 @@ fn keyboard_and_disk_windows() -> Result<()> {
             *keymod = sdl2::keyboard::Mod::LCTRLMOD;
         }
         sender.push_event(point).unwrap();
-        for k in [Keycode::Space, Keycode::S, Keycode::Escape, Keycode::Escape] {
+        for k in [Keycode::Space, Keycode::S, Keycode::Escape] {
             press(k)
         }
     });
@@ -422,6 +422,84 @@ fn keyboard_and_disk_windows() -> Result<()> {
     assert_eq!(spans.len(), 3);
     assert_eq!(spans[1].asset, Some(punch.nodes[1].asset()?));
     assert_eq!((spans[2].start, spans[2].offset), (96000, 96000));
+    let lanes = Path::new("lanes.json");
+    let mut song = Mix::disk_session(lanes, &["keys-001.wav", "keys-001.wav"])?;
+    song.add_lane(lanes, 0, 1)?;
+    let base = Mix::read(lanes)?;
+    base.save_copy(lanes, Path::new("fixed.json"), &song)?;
+    let sender = events.event_sender();
+    let ctl = std::thread::spawn(move || {
+        let send = |event| {
+            std::thread::sleep(Duration::from_millis(145));
+            sender.push_event(event).unwrap();
+        };
+        let ctrl = |k| {
+            let mut e = key(k);
+            if let Event::KeyDown { keymod, .. } = &mut e {
+                *keymod = sdl2::keyboard::Mod::LCTRLMOD;
+            }
+            e
+        };
+        let up = |x| Event::MouseButtonUp {
+            timestamp: 0,
+            window_id: 1,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x,
+            y: 295,
+        };
+        let motion = |x| Event::MouseMotion {
+            timestamp: 0,
+            window_id: 1,
+            which: 0,
+            mousestate: sdl2::mouse::MouseState::from_sdl_state(1),
+            x,
+            y: 295,
+            xrel: 0,
+            yrel: 0,
+        };
+        send(key(Keycode::O));
+        send(Event::MouseButtonDown {
+            timestamp: 0,
+            window_id: 1,
+            which: 0,
+            mouse_btn: MouseButton::Left,
+            clicks: 1,
+            x: 307,
+            y: 295,
+        });
+        send(motion(505));
+        send(up(505));
+        send(key(Keycode::O));
+        send(key(Keycode::Space));
+        send(ctrl(Keycode::T));
+        send(motion(406));
+        send(motion(604));
+        send(up(604));
+        std::thread::sleep(Duration::from_millis(400));
+        send(ctrl(Keycode::L));
+        send(motion(802));
+        send(up(802));
+        send(key(Keycode::Space));
+        send(key(Keycode::Z));
+        send(key(Keycode::Y));
+        send(key(Keycode::S));
+        send(key(Keycode::Escape));
+        send(key(Keycode::Escape));
+    });
+    stream::tracks::run(Path::new("fixed.json"), song, &[])?;
+    ctl.join().unwrap();
+    let saved = Mix::read(Path::new("fixed-001.json"))?;
+    assert_eq!(saved.nodes[0].clips(lanes)?.len(), 3);
+    assert_eq!(saved.nodes[0].arrangement.lanes.len(), 2);
+    for gain in [0.5, 1.5] {
+        assert!(
+            saved.nodes[0].trim.iter().any(|p| p.value == gain),
+            "trim {gain}: {:?}",
+            saved.nodes[0].trim
+        );
+    }
     Ok(())
 }
 

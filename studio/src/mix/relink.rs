@@ -16,7 +16,7 @@ impl Mix {
         for n in &self.nodes {
             if matches!(n.source, Source::Audio { .. }) {
                 wanted.insert(n.asset()?.key());
-                for c in n.arrangement.clips.iter().flatten() {
+                for c in n.arrangement.all_clips() {
                     if let Some(src) = c.asset {
                         wanted.insert(src.key());
                     }

@@ -24,6 +24,8 @@ midly = { version = "0.5.3", default-features = false, features = ["std", "stric
 roxmltree = "0.21"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.22.1"
+vst3 = "0.3.0"
+libloading = "0.8.9"
 
 [features]
 desktop = ["dep:sdl2", "dep:volund"]

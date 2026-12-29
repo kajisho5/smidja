@@ -258,6 +258,8 @@ struct Request {
 /// Keep CLAP ownership, activation, and teardown on one thread. The SDL
 /// queue gets only rendered PCM. A newer seek cancels stale DSP warm-up.
 pub struct Mixer {
+    #[cfg(feature = "desktop")]
+    pub taps: Vec<Arc<std::sync::atomic::AtomicU32>>,
     tx: Option<mpsc::SyncSender<Request>>,
     worker: Option<std::thread::JoinHandle<()>>,
     pub generation: Arc<AtomicUsize>,
@@ -293,7 +295,11 @@ impl Mixer {
                         return;
                     }
                 };
-                let _ = init.send(Ok(graph.frames));
+                #[cfg(feature = "desktop")]
+                let info = (graph.frames, graph.taps());
+                #[cfg(not(feature = "desktop"))]
+                let info = graph.frames;
+                let _ = init.send(Ok(info));
                 let mut cursor = Some(0);
                 while let Ok(Request {
                     at,
@@ -323,8 +329,13 @@ impl Mixer {
                 }
                 graph.finish(owners);
             })?;
+        #[cfg(feature = "desktop")]
+        let (len, taps) = ready.recv()??;
+        #[cfg(not(feature = "desktop"))]
         let len = ready.recv()??;
         Ok(Self {
+            #[cfg(feature = "desktop")]
+            taps,
             tx: Some(tx),
             worker: Some(worker),
             generation,

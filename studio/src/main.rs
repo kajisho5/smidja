@@ -3,6 +3,7 @@ mod automation;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod disk;
+mod external;
 mod host;
 mod insert;
 #[cfg(feature = "desktop")]
@@ -26,6 +27,9 @@ use project::Project;
 use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
+  smidja fx-probe TRUSTED.vst3|TRUSTED.lv2
+  smidja fx-replay MIX.json COPY.json TRACK BUNDLE [TRUSTED.clap ...]
+  smidja fx-print MIX.json COPY.json TRACK BUNDLE [KEY=VALUE ...] [-- TRUSTED.clap ...]
   smidja mix-route MIX.json COPY.json bus NEW_NAME TRACK ... | aux NEW_NAME FROM GAIN
   smidja mix-route MIX.json COPY.json tap FROM BUS pre|post
   smidja mix-route MIX.json COPY.json output FROM BUS | send FROM BUS GAIN|remove | dissolve BUS | remove-aux BUS
@@ -82,6 +86,8 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja session-disk NEW.json WAV_OR_TAKE_DIR_OR_MIDI_OR_SCORE ...
   smidja session NEW.json INPUT.wav|INPUT.mid|INPUT.musicxml|INPUT.mxl [MORE ...]
   smidja midi-overdub MIX.json COPY.json NODE INPUT.mid
+  smidja mix-lanes MIX.json COPY.json TRACK add TAKE ... | use LANE | comp LANE START END | remove LANE
+  smidja mix-follow MIX.json COPY.json TRACK on|off
   smidja mix-tempo MIX.json COPY.json TICK BPM|remove
   smidja musicxml-import INPUT.musicxml|INPUT.mxl NEW.json
   smidja midi-inputs  (desktop)
@@ -121,7 +127,7 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja live-mix MIX.json OUT.wav|- [TRUSTED.clap ...]  (desktop)
   smidja live DIR TRUSTED.clap [REVISION [CAPTURE.wav]]  (desktop)
   smidja studio [MIX.json|INPUT.wav|--new [TRUSTED.clap ...]]  (build with --features desktop)
-  smidja snapshot MIX.json Timeline|Shortcuts(disk)|Console|Piano[:NODE]|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png [TRUSTED.clap ...]  (desktop)
+  smidja snapshot MIX.json Timeline|Lanes[:NODE]|Shortcuts(disk)|Console|Piano[:NODE]|Wire|FX[:NODE[:SLOT[:trim|CONTROL]]] OUT.png [TRUSTED.clap ...]  (desktop)
   smidja info DIR
   smidja gain DIR PARENT TRUSTED.clap DB
   smidja param DIR PARENT TRUSTED.clap drive|tone|shape|mix|output VALUE
@@ -136,6 +142,28 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["--external-worker", path, settings @ ..] => external::worker(Path::new(path), settings)?,
+        ["fx-replay", src, dest, id, bundle, plugins @ ..] => {
+            let path = Path::new(src);
+            mix::Mix::read(path)?.replay_fx(
+                path,
+                Path::new(dest),
+                id,
+                Path::new(bundle),
+                plugins,
+            )?
+        }
+        ["fx-print", src, dest, id, bundle, args @ ..] => {
+            let p = Path::new(src);
+            mix::Mix::read(p)?.print_fx(p, Path::new(dest), id, Path::new(bundle), args)?
+        }
+        ["fx-probe", path] => {
+            let tmp = tempfile::tempdir()?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&external::launch(Path::new(path), tmp.path(), &[])?)?
+            );
+        }
         #[cfg(feature = "desktop")]
         [] | ["studio"] => desktop::capture::launch(None, &[])?,
         #[cfg(not(feature = "desktop"))]
@@ -326,6 +354,14 @@ fn main() -> Result<()> {
             next.overdub_file(id, Path::new(file))?;
             m.save_copy(path, Path::new(dest), &next)?;
         }
+        ["mix-lanes", src, dest, id, args @ ..] => {
+            let p = Path::new(src);
+            mix::Mix::read(p)?.lane_edit(p, Path::new(dest), id, args)?;
+        }
+        ["mix-follow", src, dest, id, mode] => {
+            let p = Path::new(src);
+            mix::Mix::read(p)?.change_follow(p, Path::new(dest), id, mode)?;
+        }
         ["mix-tempo", src, dest, t, bpm] => {
             let path = Path::new(src);
             let m = mix::Mix::read(path)?;
@@ -338,6 +374,7 @@ fn main() -> Result<()> {
                     Some(bpm.parse()?)
                 },
             )?;
+            next.conform(path)?;
             m.save_copy(path, Path::new(dest), &next)?;
         }
         ["musicxml-import", score, dest] => {
@@ -481,6 +518,7 @@ fn main() -> Result<()> {
                 changes: base.grid.changes,
                 meters: base.grid.meters,
             };
+            next.conform(path)?;
             base.save_copy(path, Path::new(dest), &next)?;
         }
         ["mix-new", path, names @ ..] => mix::Mix::create(Path::new(path), names)?,

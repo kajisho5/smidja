@@ -265,7 +265,6 @@ impl Grid {
             .map_or(self.bpm, |p| p.bpm)
     }
 }
-#[cfg(any(feature = "desktop", test))]
 impl Grid {
     pub fn tick(&self, f: usize) -> usize {
         let (mut time, mut last, mut bpm) = (0u64, 0usize, self.bpm);
@@ -282,6 +281,9 @@ impl Grid {
         }
         last + (((target - time) * u64::from(bpm) + UNIT / 2) / UNIT) as usize
     }
+}
+#[cfg(any(feature = "desktop", test))]
+impl Grid {
     #[cfg(feature = "desktop")]
     pub fn bar_beat(&self, beat: usize) -> (usize, usize) {
         let s = self.segment(|p| p.beat <= beat);
