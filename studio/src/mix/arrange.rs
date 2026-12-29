@@ -440,7 +440,9 @@ impl Mix {
     }
     pub fn add_audio(&mut self, path: &Path, name: &str, pcm: &[Frame], at: usize) -> Result<()> {
         ensure!(
-            self.nodes.len() < 64 && !pcm.is_empty() && at.saturating_add(pcm.len()) <= MAX_FRAMES,
+            self.nodes.len() < super::MAX_NODES
+                && !pcm.is_empty()
+                && at.saturating_add(pcm.len()) <= MAX_FRAMES,
             "session limit exceeded"
         );
         let mut bytes = Cursor::new(Vec::new());
@@ -476,7 +478,7 @@ impl Mix {
         source: Source,
         clips: Option<Vec<Clip>>,
     ) -> Result<()> {
-        ensure!(self.nodes.len() < 64, "Track limit");
+        ensure!(self.nodes.len() < super::MAX_NODES, "Track limit");
         let mut stem: String = name
             .chars()
             .take(18)
@@ -517,8 +519,9 @@ impl Mix {
     }
     pub fn from_files(path: &Path, files: &[&str]) -> Result<Self> {
         ensure!(
-            !path.try_exists()? && (1..=64).contains(&files.len()),
-            "need a new session path and 1..64 files"
+            !path.try_exists()? && (1..=super::MAX_NODES).contains(&files.len()),
+            "need a new session path and 1..{} inputs",
+            super::MAX_NODES
         );
         let mut mix = Self::empty();
         if files

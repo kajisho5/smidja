@@ -70,8 +70,9 @@ impl Mix {
     }
     pub fn disk_session(path: &Path, files: &[&str]) -> Result<Self> {
         ensure!(
-            !path.try_exists()? && (1..=64).contains(&files.len()),
-            "choose a new session and 1..64 inputs"
+            !path.try_exists()? && (1..=super::MAX_NODES).contains(&files.len()),
+            "choose a new session and 1..{} inputs",
+            super::MAX_NODES
         );
         let mut m = Mix::empty();
         m.version = 2;
@@ -83,7 +84,7 @@ impl Mix {
     }
     pub fn add_disk(&mut self, path: &Path, input: &Path) -> Result<()> {
         ensure!(
-            self.on_disk() && self.nodes.len() < 64,
+            self.on_disk() && self.nodes.len() < super::MAX_NODES,
             "need a disk session with a free track"
         );
         let mut src = disk::Source::media(input)?;

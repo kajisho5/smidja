@@ -74,7 +74,11 @@ impl Mix {
     ) -> Result<()> {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
         ensure!(!dir.try_exists()?, "choose a new output directory");
-        ensure!((1..=128).contains(&jobs.len()), "expected 1..128 outputs");
+        let max_outputs = super::MAX_NODES + 1; // Include the master.
+        ensure!(
+            (1..=max_outputs).contains(&jobs.len()),
+            "expected 1..{max_outputs} outputs"
+        );
         self.check(path)?;
         let parent = dir
             .parent()

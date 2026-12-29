@@ -4055,3 +4055,63 @@ fn release_signature_binds_manifest_namespace_key_and_download() {
     signed("0.1.0", "smidja-release", false);
     signed("99.0.0", "other-product", false);
 }
+
+#[test]
+fn full_session_edits_last_track_and_exports_all_stems() {
+    for mode in ["session", "session-disk"] {
+        let l = Lab::new();
+        let mut args = vec![mode, "full.json"];
+        args.extend(["a.wav"; 255]);
+        args.push("b.wav");
+        l.run(&args, true);
+        l.run(&["mix-level", "full.json", "edited.json", "b", "0.5"], true);
+        l.run(&["mix", "edited.json", "mix.wav"], true);
+        let pcm = samples(l.file("mix.wav"));
+        assert_eq!(pcm.len(), 2050);
+        assert_eq!(pcm[2048], 500_000.0 / 8388608.);
+        l.run(&["render-stems", "edited.json", "stems"], true);
+        for file in ["master", "stem-256"] {
+            assert_eq!(samples(l.file(&format!("stems/{file}.wav"))), pcm);
+        }
+        assert!(
+            samples(l.file("stems/stem-128.wav"))
+                .iter()
+                .all(|x| *x == 0.)
+        );
+        l.run(
+            &[
+                "mix-route",
+                "edited.json",
+                "overflow.json",
+                "bus",
+                "Extra",
+                "b",
+            ],
+            false,
+        );
+        args[1] = "overflow.json";
+        args.push("b.wav");
+        l.run(&args, false);
+        assert!(!l.file("overflow.json").exists());
+    }
+}
+
+#[test]
+fn full_midi_session_round_trips_with_conductor_track() {
+    let l = Lab::new();
+    fs::write(
+        l.file("part.musicxml"),
+        include_bytes!("../examples/tempo.musicxml"),
+    )
+    .unwrap();
+    let mut args = vec!["session-disk", "score.json"];
+    args.extend(["part.musicxml"; 256]);
+    l.run(&args, true);
+    l.run(&["midi-export", "score.json", "all.mid"], true);
+    l.run(&["session-disk", "import.json", "all.mid"], true);
+    let doc: Value = serde_json::from_slice(&fs::read(l.file("import.json")).unwrap()).unwrap();
+    assert_eq!(doc["nodes"].as_array().unwrap().len(), 256);
+    assert_eq!(doc["nodes"][255]["id"], "Keys-256");
+    l.run(&["session-disk", "bad.json", "a.wav", "all.mid"], false);
+    assert!(!l.file("bad.json").exists());
+}

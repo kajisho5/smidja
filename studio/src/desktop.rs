@@ -724,7 +724,10 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                                 mic_backup = backup;
                                 return Ok(Response::Apply(Edit::Take(start, pcm)));
                             }
-                            anyhow::ensure!(working.nodes.len() < 64, "Track limit reached");
+                            anyhow::ensure!(
+                                working.nodes.len() < crate::mix::MAX_NODES,
+                                "Track limit reached"
+                            );
                             anyhow::ensure!(
                                 engine.seek.as_ref().and_then(|s| s.target()).is_none(),
                                 "Wait for seek"

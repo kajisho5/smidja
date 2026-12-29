@@ -719,7 +719,7 @@ impl Take {
         let last = player
             .cycle
             .map_or(max_tick, |c| g.tick(c.last).min(max_tick));
-        let capacity = 64 - v.labels.len();
+        let capacity = crate::mix::MAX_NODES - v.labels.len();
         ensure!(
             player.cycle.is_none() || capacity > 0,
             "Loop recording needs a free track"
@@ -1773,7 +1773,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     Some(Keycode::F11) if focus == 0 => {
                         let i = selected.context("Select a track for the new bus")?.0;
                         let id = &m.nodes[i].id;
-                        let name = (1..=65)
+                        let name = (1..=crate::mix::MAX_NODES)
                             .map(|k| format!("Bus-{k}"))
                             .find(|s| m.nodes.iter().all(|n| n.id != *s))
                             .context("No free bus name")?;

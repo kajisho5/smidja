@@ -450,7 +450,10 @@ impl Mix {
                 }
             }
         }
-        ensure!(parts.len() + self.nodes.len() <= 64, "Too many tracks");
+        ensure!(
+            parts.len() + self.nodes.len() <= crate::mix::MAX_NODES,
+            "Too many tracks"
+        );
         for (name, p) in parts {
             p.validate(self.grid)?;
             self.append(&name, Source::Midi(p), None)?;

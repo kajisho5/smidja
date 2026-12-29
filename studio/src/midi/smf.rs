@@ -24,7 +24,8 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
     let mut events = 0;
     let mut control_count = 0;
     for (i, track) in tracks.enumerate() {
-        ensure!(i < 128, "MIDI track limit");
+        // Type 1 exports include a separate tempo track.
+        ensure!(i <= crate::mix::MAX_NODES, "MIDI track limit");
         let mut time = 0u64;
         let mut notes = vec![];
         let mut controls = vec![];

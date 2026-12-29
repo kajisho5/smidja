@@ -1,4 +1,6 @@
 //! Each track pins a sibling project revision. Routing lives outside the editable songs.
+/// Tracks and buses share the same routing graph and display order.
+pub const MAX_NODES: usize = 256;
 pub mod arrange;
 mod batch;
 pub mod cues;
@@ -266,7 +268,7 @@ impl Mix {
     }
     fn plan(&self, path: &Path) -> Result<(Vec<&Node>, Inputs<'_>)> {
         ensure!(
-            matches!(self.version, 1 | 2) && (1..=64).contains(&self.nodes.len()),
+            matches!(self.version, 1 | 2) && (1..=MAX_NODES).contains(&self.nodes.len()),
             "invalid mix version or size"
         );
         self.grid.validate()?;

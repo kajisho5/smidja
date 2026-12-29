@@ -165,7 +165,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
         .filter(|n| n.tag_name().name() == "part")
         .enumerate()
     {
-        ensure!(i < 64, "too many parts");
+        ensure!(i < crate::mix::MAX_NODES, "too many parts");
         let id = part.attribute("id").context("missing part ID")?;
         let info = names.get(id).copied();
         let name = info

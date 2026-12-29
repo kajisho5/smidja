@@ -75,7 +75,7 @@ fn writer(
 fn place(m: &mut Mix, start: usize, span: usize, sha256: String, frames: usize) -> Result<usize> {
     let count = frames.div_ceil(span);
     ensure!(
-        count > 0 && count + m.nodes.len() <= 64,
+        count > 0 && count + m.nodes.len() <= crate::mix::MAX_NODES,
         "No free take tracks"
     );
     // Keep the most recent complete pass audible. A trailing partial
@@ -188,10 +188,13 @@ impl Mic {
         } else {
             start
         };
-        ensure!(tracks < 64 && start < LIMIT, "No space for recording");
+        ensure!(
+            tracks < crate::mix::MAX_NODES && start < LIMIT,
+            "No space for recording"
+        );
         let span = range.map_or(LIMIT - start, Cycle::length);
         let limit = if p.cycle.is_some() {
-            LIMIT.min(span * (64 - tracks))
+            LIMIT.min(span.saturating_mul(crate::mix::MAX_NODES - tracks))
         } else {
             span
         };

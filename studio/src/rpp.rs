@@ -393,7 +393,7 @@ pub fn import(src: &Path, dest: &Path) -> Result<()> {
                 m.grid.validate()?;
             }
             (1, "<TRACK", _) => {
-                ensure!(stems.len() < 64, "track limit");
+                ensure!(stems.len() < crate::mix::MAX_NODES, "track limit");
                 depth = 2;
             }
             (2, "NAME", _) => {
