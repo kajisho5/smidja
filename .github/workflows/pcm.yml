@@ -1,0 +1,37 @@
+name: Linux audio reproducibility
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/pcm.yml'
+      - 'studio/examples/tempo.proof.json'
+      - 'studio/examples/tempo.musicxml'
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build headless editor with sccache
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y sccache
+          uname -m
+          rustc -V
+          cargo build --locked --release
+      - name: Import and verify every sample
+        run: |
+          target/release/smidja session-disk "$RUNNER_TEMP/song.json" examples/tempo.musicxml
+          target/release/smidja mix-proof "$RUNNER_TEMP/song.json" "$RUNNER_TEMP/check.json" examples/tempo.proof.json
+          cat "$RUNNER_TEMP/check.json"
