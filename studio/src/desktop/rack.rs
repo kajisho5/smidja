@@ -124,6 +124,9 @@ impl Rack {
         }
         Ok(())
     }
+    pub fn selected_row(&self) -> usize {
+        self.selected
+    }
     pub fn select(&mut self, panel: &[super::Row], name: &str) -> Result<()> {
         let (name, slot) = name.split_once(':').unwrap_or((name, "1"));
         let (slot, target) = slot
@@ -252,7 +255,12 @@ impl Rack {
                 Side::Left,
             );
             if *id == active {
-                to.line(at(x, 130.), at(x + 92., 130.), 2., INK);
+                to.line(
+                    at(x, 130.),
+                    at(x + if *id == EQ { 28. } else { 92. }, 130.),
+                    2.,
+                    INK,
+                );
             }
         }
         let source = if self.slot == 0 {
@@ -415,6 +423,9 @@ fn curve(to: &mut Sheet, s: &Insert) {
 }
 
 impl History {
+    pub fn adjusting(&self) -> bool {
+        self.drag.is_some()
+    }
     pub fn idle_motion(&self, e: &Event, r: &Rack) -> bool {
         if r.moving || r.drawing.is_some() {
             return false;

@@ -126,6 +126,9 @@ impl Roll {
         roll.select(0);
         roll
     }
+    pub fn part(&self, row: usize) -> Option<&Part> {
+        self.parts.iter().find(|(i, _)| *i == row).map(|(_, p)| p)
+    }
     pub fn current(&self) -> Option<&(usize, Part)> {
         self.parts.get(self.index)
     }
@@ -408,6 +411,18 @@ impl Roll {
         s: Scale,
         device: &mut AudioDevice<Player>,
     ) -> Result<Response> {
+        self.edit_event(event, s, |preview| {
+            let old = device.lock().monitor.preview.replace((preview, 0));
+            drop(old);
+            Ok(())
+        })
+    }
+    pub fn edit_event(
+        &mut self,
+        event: &Event,
+        s: Scale,
+        mut audition: impl FnMut(Vec<Frame>) -> Result<()>,
+    ) -> Result<Response> {
         use Response::*;
         if matches!(
             event,
@@ -601,8 +616,7 @@ impl Roll {
                 }
                 if y < BASE {
                     let preview = midi::preview(part.voice, key, hit.map_or(98, |n| n.velocity));
-                    let old = device.lock().monitor.preview.replace((preview, 0));
-                    drop(old);
+                    audition(preview)?;
                 }
                 if x < X as i32 {
                     return Ok(Redraw);

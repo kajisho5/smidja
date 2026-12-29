@@ -29,13 +29,52 @@ pub fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 pub fn compare(a: &Path, b: &Path, allowed: std::ops::Range<usize>) -> Result<audio::Difference> {
-    let a = read_file(a, MAX_WAV)?;
-    let b = read_file(b, MAX_WAV)?;
-    let spec = |v: &[u8]| -> Result<hound::WavSpec> {
-        Ok(hound::WavReader::new(std::io::Cursor::new(v))?.spec())
+    let mut a = hound::WavReader::open(a)?;
+    let mut b = hound::WavReader::open(b)?;
+    ensure!(a.spec() == b.spec(), "different WAV formats");
+    ensure!(
+        a.spec().sample_rate == RATE && matches!(a.spec().channels, 1 | 2),
+        "expected 48 kHz mono/stereo WAV"
+    );
+    let len = a.duration() as usize;
+    ensure!(
+        len > 0 && a.duration() == b.duration(),
+        "length mismatch or empty WAV"
+    );
+    ensure!(
+        allowed.start <= allowed.end && allowed.end <= len,
+        "invalid range"
+    );
+    let mut report = audio::Difference {
+        frames: len,
+        different_frames: 0,
+        first_difference: None,
+        first_outside: None,
+        peak_absolute_difference: 0.,
+        passed: true,
     };
-    ensure!(spec(&a)? == spec(&b)?, "different WAV formats");
-    audio::differences(&audio::decode(&a)?, &audio::decode(&b)?, allowed)
+    const BLOCK: usize = 16384;
+    for start in (0..len).step_by(BLOCK) {
+        let n = BLOCK.min(len - start);
+        let local = |v: usize| v.saturating_sub(start).min(n);
+        let part = audio::differences(
+            &audio::read_frames(&mut a, n)?,
+            &audio::read_frames(&mut b, n)?,
+            local(allowed.start)..local(allowed.end),
+        )?;
+        report.different_frames += part.different_frames;
+        report.first_difference = report
+            .first_difference
+            .or(part.first_difference.map(|i| start + i));
+        report.first_outside = report
+            .first_outside
+            .or(part.first_outside.map(|i| start + i));
+        report.peak_absolute_difference = report
+            .peak_absolute_difference
+            .max(part.peak_absolute_difference);
+        report.passed &= part.passed;
+    }
+    Ok(report)
 }
 pub fn publish(
     path: &Path,

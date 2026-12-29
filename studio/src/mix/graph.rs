@@ -1,4 +1,5 @@
-//! Compile the offline routing plan into allocation-free, topologically ordered blocks.
+//! Compile routing into ordered blocks. SDL graphs use preloaded inputs only.
+//! File access and dynamic MIDI lists are confined to the disk DSP worker.
 use super::{Mix, Source};
 use crate::{
     audio::{self, Frame},
@@ -14,6 +15,7 @@ type Edges = Vec<(usize, f32)>;
 type ProcessResult = std::result::Result<(), &'static str>;
 
 struct Unit {
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     slot: usize,
     stream: Box<Stream>,
     // In the chain's input clock. A processor receives no upstream
@@ -22,10 +24,12 @@ struct Unit {
     end: usize,
 }
 struct Track {
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     owner: usize,
     history: Option<usize>,
     units: Vec<Unit>,
     input: Arc<Vec<Frame>>,
+    media: Option<super::multitrack::Media>,
     start: usize,
     latency: usize,
     key: Option<usize>,
@@ -60,7 +64,11 @@ pub struct Graph {
 
 impl Track {
     fn feed(&mut self, at: usize, chunk: &mut [Frame], side: Option<&[Frame]>) -> ProcessResult {
-        if !self.input.is_empty() {
+        if let Some(media) = &mut self.media {
+            media
+                .fill(self.start + at, chunk)
+                .map_err(|_| "disk source read failed")?;
+        } else if !self.input.is_empty() {
             chunk.copy_from_slice(&self.input[at..at + chunk.len()]);
         }
         for (slot, unit) in self.units.iter_mut().enumerate() {
@@ -126,8 +134,17 @@ fn sum(inputs: &Edges, stages: &[Stage], offset: usize, out: &mut [Frame]) -> Pr
 
 impl Graph {
     // Main-thread CLAP instances stay with the caller. Only processors enter SDL.
+    #[cfg(feature = "desktop")]
     pub fn prepare(mix: &Mix, path: &Path, plugins: &[&str]) -> Result<(Self, Vec<Effect>)> {
         ensure!(!mix.on_disk(), "use the streaming mixer for disk sessions");
+        Self::compile(mix, path, plugins, true)
+    }
+    pub(super) fn compile(
+        mix: &Mix,
+        path: &Path,
+        plugins: &[&str],
+        verify: bool,
+    ) -> Result<(Self, Vec<Effect>)> {
         let (order, inputs) = mix.plan(path)?;
         let mut binaries = BTreeMap::new();
         for path in plugins.iter().map(Path::new) {
@@ -166,6 +183,7 @@ impl Graph {
                 };
                 let mut chain = vec![];
                 let mut input = vec![];
+                let mut media = None;
                 let mut key = None;
                 let mut origin = 0;
                 match n.source {
@@ -186,9 +204,24 @@ impl Graph {
                         }
                     }
                     Source::Track { .. } | Source::Audio { .. } | Source::Midi(_) => {
-                        let (source, effect, start) = n.material(path, &binaries, mix.grid)?;
-                        input = source;
-                        origin = start;
+                        let effect = if mix.on_disk() {
+                            let (src, start, end) =
+                                super::multitrack::Media::open(path, n, mix.grid, verify)?;
+                            media = Some(src);
+                            origin = start;
+                            stage.end = end;
+                            let mut first = n.first_effect(&binaries)?;
+                            if let (Some(e), Some(i)) = (&mut first, &n.insert) {
+                                e.automate(i, origin)?;
+                            }
+                            first
+                        } else {
+                            let (source, effect, start) = n.material(path, &binaries, mix.grid)?;
+                            input = source;
+                            origin = start;
+                            stage.end = start + input.len();
+                            effect
+                        };
                         if let Some(effect) = effect {
                             key = n.sidechain.as_ref().map(|id| ids[id.as_str()]);
                             if let Some(k) = key {
@@ -196,7 +229,6 @@ impl Graph {
                             }
                             chain.push((0, effect));
                         }
-                        stage.end = start + input.len();
                     }
                 }
                 for (j, i) in n.after.iter().enumerate().filter(|(_, i)| !i.bypassed) {
@@ -206,12 +238,13 @@ impl Graph {
                     chain.push((j + 1, i.at(bin, origin)?));
                 }
                 stage.lag = stage.upstream;
-                if !chain.is_empty() || !input.is_empty() {
+                if media.is_some() || !chain.is_empty() || !input.is_empty() {
                     stage.track = Some(Track {
                         owner: effects.len(),
                         history: Some(0),
                         units: vec![],
                         input: Arc::new(input),
+                        media,
                         start: origin,
                         latency: 0,
                         key,
@@ -245,10 +278,10 @@ impl Graph {
                         });
                         effects.push(effect);
                     }
-                    if current.inputs.is_empty() {
+                    if current.inputs.is_empty() && t.media.is_none() {
                         Arc::make_mut(&mut t.input)
                             .resize(current.end - origin + t.latency, [0.; 2]);
-                    } else {
+                    } else if !current.inputs.is_empty() {
                         current.lag += t.latency;
                     }
                     stage = graph.stages.pop().unwrap();
@@ -257,13 +290,20 @@ impl Graph {
                 ids.insert(n.id.as_str(), graph.stages.len());
                 graph.stages.push(stage);
                 let stage = graph.stages.last_mut().unwrap();
-                ensure!(
-                    stage.end <= audio::MAX_FRAMES + audio::MAX_TAIL,
-                    "mix too long"
-                );
-                budget = budget
-                    .checked_sub(stage.end)
-                    .context("mix exceeds buffer budget")?;
+                if mix.on_disk() {
+                    ensure!(
+                        stage.end <= super::multitrack::LIMIT + audio::MAX_TAIL,
+                        "disk mix too long"
+                    );
+                } else {
+                    ensure!(
+                        stage.end <= audio::MAX_FRAMES + audio::MAX_TAIL,
+                        "mix too long"
+                    );
+                    budget = budget
+                        .checked_sub(stage.end)
+                        .context("mix exceeds buffer budget")?;
+                }
                 if let Some(track) = &mut stage.track {
                     ensure!(
                         track.key.is_none() || track.latency == 0,
@@ -302,6 +342,7 @@ impl Graph {
     }
     // Independent DSP state, shared immutable media. Verify that opening the
     // same mix a second time did not race an edit on disk.
+    #[cfg(feature = "desktop")]
     pub fn standby(&self, mix: &Mix, path: &Path, plugins: &[&str]) -> Result<(Self, Vec<Effect>)> {
         let (mut other, owners) = Self::prepare(mix, path, plugins)?;
         let mut matches = self.frames == other.frames;
@@ -418,6 +459,7 @@ impl Graph {
         }
         Ok(())
     }
+    #[cfg(feature = "desktop")]
     pub fn listen(&self, row: usize, buf: &mut [Frame]) {
         if row > self.display.len() {
             buf.fill([0.; 2]);
@@ -425,12 +467,14 @@ impl Graph {
             buf.copy_from_slice(&self.stages[self.display[row - 1]].signal[..buf.len()]);
         }
     }
+    #[cfg(feature = "desktop")]
     pub fn peaks(&mut self, out: &mut [f32]) {
         out[0] = std::mem::take(&mut self.master_peak);
         for (dst, &i) in out[1..].iter_mut().zip(&self.display) {
             *dst = std::mem::take(&mut self.stages[i].peak);
         }
     }
+    #[cfg(feature = "desktop")]
     pub fn parameter(
         &mut self,
         effects: &mut [Effect],
@@ -455,6 +499,7 @@ impl Graph {
         self.edited = true;
         Ok(())
     }
+    #[cfg(feature = "desktop")]
     pub fn set_level(&mut self, index: usize, gain: f32, playing: bool) {
         let s = &mut self.stages[self.display[index]];
         self.edited = true;
@@ -518,6 +563,7 @@ impl Graph {
     }
     // Run with the device callback excluded. Reuse an uninterrupted prefix
     // only when all controls and levels are still the ones that produced it.
+    #[cfg(feature = "desktop")]
     pub fn seek(&mut self, to: usize) -> ProcessResult {
         self.seek_until(to, || false)
     }
@@ -563,13 +609,14 @@ impl Graph {
 
 // Diagnostic for a cold seek. Include reset and priming on both paths, but
 // exclude plugin loading and the full suffix comparison from the timings.
+#[cfg(feature = "desktop")]
 pub fn check_seek(path: &Path, to: usize, plugins: &[&str]) -> Result<()> {
     use std::time::Instant;
     let mix = Mix::read(path)?;
-    let (mut slow, owners) = Graph::prepare(&mix, path, plugins)?;
+    let (mut slow, owners) = Graph::compile(&mix, path, plugins, true)?;
     let result = (|| -> Result<()> {
         ensure!(to < slow.frames, "select a frame before the end");
-        let (mut fast, instances) = Graph::prepare(&mix, path, plugins)?;
+        let (mut fast, instances) = Graph::compile(&mix, path, plugins, true)?;
         let run = (|| -> Result<()> {
             let mut a = [[0.; 2]; BLOCK];
             let mut b = a;

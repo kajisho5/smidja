@@ -119,11 +119,14 @@ impl Part {
     }
     pub fn validate(&self, g: Grid) -> Result<usize> {
         ensure!(
-            self.length > 0 && self.length <= 6_000 * PPQ && self.notes.len() <= LIMIT,
+            self.length > 0 && self.length <= 72_000 * PPQ && self.notes.len() <= LIMIT,
             "Invalid MIDI length or note count"
         );
         let frames = frame(g, self.length);
-        ensure!(frames <= MAX_FRAMES, "MIDI exceeds fifteen minutes");
+        ensure!(
+            frames <= crate::mix::multitrack::LIMIT,
+            "MIDI exceeds three hours"
+        );
         ensure!(
             self.controls.len() <= CONTROL_LIMIT,
             "MIDI controller limit"
@@ -286,7 +289,14 @@ impl Part {
         Ok(())
     }
     pub fn render(&self, g: Grid) -> Result<Vec<Frame>> {
-        let mut audio = vec![[0.; 2]; self.validate(g)?];
+        let len = self.validate(g)?;
+        ensure!(len <= MAX_FRAMES, "use a disk session for long MIDI");
+        let mut audio = vec![[0.; 2]; len];
+        self.sequence(g)?.fill(0, &mut audio);
+        Ok(audio)
+    }
+    pub fn sequence(&self, g: Grid) -> Result<Sequence> {
+        self.validate(g)?;
         let mut channels: [Channel; 16] = Default::default();
         for p in &self.controls {
             let c = &mut channels[p.channel as usize];
@@ -318,27 +328,94 @@ impl Part {
             work += *end - n.at;
         }
         ensure!(work <= self.length * 32, "Sustained MIDI processing limit");
-        for (n, end) in self.notes.iter().zip(ends) {
-            let bends = &channels[n.channel as usize].bends;
-            let start = frame(g, n.at);
-            let end = frame(g, end);
-            let mut osc = Osc::new(self.voice, n.key, n.velocity);
-            let first = bends.partition_point(|&(t, _)| t <= start);
-            if first > 0 {
-                osc.bend(bends[first - 1].1)
-            }
-            let mut pos = start;
-            for &(t, bend) in &bends[first..] {
-                if t >= end {
-                    break;
+        let notes = self
+            .notes
+            .iter()
+            .zip(ends)
+            .map(|(n, end)| {
+                let start = frame(g, n.at);
+                Tone {
+                    start,
+                    end: frame(g, end),
+                    channel: n.channel as usize,
+                    initial: Osc::new(self.voice, n.key, n.velocity),
                 }
-                osc.render(&mut audio[pos..t], end - pos);
-                osc.bend(bend);
-                pos = t;
-            }
-            osc.render(&mut audio[pos..end], end - pos);
+            })
+            .collect();
+        Ok(Sequence {
+            notes,
+            channels: Box::new(channels),
+            active: Vec::new(),
+            next: 0,
+            cursor: Some(0),
+        })
+    }
+}
+
+struct Tone {
+    start: usize,
+    end: usize,
+    channel: usize,
+    initial: Osc,
+}
+struct Sounding {
+    index: usize,
+    osc: Osc,
+    bend: usize,
+}
+/// Retain oscillators between blocks. After a seek, advance phase over bend
+/// intervals analytically, without synthesizing the preceding audio.
+pub struct Sequence {
+    notes: Vec<Tone>,
+    channels: Box<[Channel; 16]>,
+    active: Vec<Sounding>,
+    next: usize,
+    cursor: Option<usize>,
+}
+impl Sequence {
+    pub fn fill(&mut self, at: usize, out: &mut [Frame]) {
+        let stop = at + out.len();
+        if self.cursor != Some(at) {
+            self.next = 0;
+            self.active.clear();
         }
-        Ok(audio)
+        while let Some(t) = self.notes.get(self.next).filter(|n| n.start < stop) {
+            let index = self.next;
+            self.next += 1;
+            if t.end <= at {
+                continue;
+            }
+            let mut osc = t.initial;
+            let changes = &self.channels[t.channel].bends;
+            let mut bend = changes.partition_point(|&(p, _)| p <= t.start);
+            if bend > 0 {
+                osc.bend(changes[bend - 1].1);
+            }
+            let mut pos = t.start;
+            while let Some(&(p, v)) = changes.get(bend).filter(|&&(p, _)| p <= at) {
+                osc.advance(p - pos);
+                pos = p;
+                osc.bend(v);
+                bend += 1;
+            }
+            osc.advance(at.saturating_sub(pos));
+            self.active.push(Sounding { index, osc, bend });
+        }
+        self.active.retain_mut(|s| {
+            let t = &self.notes[s.index];
+            let mut pos = at.max(t.start);
+            let end = t.end.min(stop);
+            let changes = &self.channels[t.channel].bends;
+            while let Some(&(p, v)) = changes.get(s.bend).filter(|&&(p, _)| p < end) {
+                s.osc.render(&mut out[pos - at..p - at], t.end - pos);
+                s.osc.bend(v);
+                s.bend += 1;
+                pos = p;
+            }
+            s.osc.render(&mut out[pos - at..end - at], t.end - pos);
+            end < t.end
+        });
+        self.cursor = Some(stop);
     }
 }
 
@@ -399,6 +476,12 @@ impl Osc {
             }
         }
         self.step = step as u64;
+    }
+    fn advance(&mut self, count: usize) {
+        self.phase = self
+            .phase
+            .wrapping_add(self.step.wrapping_mul(count as u64));
+        self.age += count;
     }
     fn render(&mut self, out: &mut [Frame], remaining: usize) {
         for (i, pair) in out.iter_mut().enumerate() {
@@ -470,6 +553,11 @@ impl Mix {
         };
         if self.nodes.is_empty() {
             self.grid = g;
+            for (_, part) in &parts {
+                if part.validate(g)? > MAX_FRAMES {
+                    self.enable_disk();
+                }
+            }
         }
         ensure!(parts.len() + self.nodes.len() <= 64, "Too many tracks");
         for (name, p) in parts {

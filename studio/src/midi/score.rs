@@ -336,7 +336,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
                 );
             }
             base += span;
-            ensure!(base <= 6000 * PPQ, "score too long");
+            ensure!(base <= 72_000 * PPQ, "score too long");
         }
         ensure!(ties.is_empty(), "unclosed tie");
         p.notes.sort_by_key(|n| (n.at, n.key, n.channel));

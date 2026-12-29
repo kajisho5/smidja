@@ -16,13 +16,19 @@ struct Request {
     start: usize,
     end: usize,
     send: SyncSender<Block>,
+    chunk: usize,
 }
 struct ReadAhead {
+    generation: Option<Arc<std::sync::atomic::AtomicUsize>>,
     requests: mpsc::Sender<Request>,
     blocks: Receiver<Block>,
 }
 impl ReadAhead {
     fn new(mut src: Source) -> Result<Self> {
+        let generation = match &src {
+            Source::Tracks(m) => Some(m.generation.clone()),
+            _ => None,
+        };
         let (requests, rx) = mpsc::channel::<Request>();
         thread::Builder::new()
             .name("smidja-read".into())
@@ -33,10 +39,19 @@ impl ReadAhead {
                         mut start,
                         end,
                         send,
+                        chunk,
                     } = rx.try_iter().last().unwrap_or(request);
                     while start < end {
-                        let n = CHUNK.min(end - start);
-                        let block = src.read(start, n);
+                        let n = chunk.min(end - start);
+                        // While recording MIDI the cursor can pass the final clip.
+                        let block = if start >= src.len() {
+                            Ok(vec![[0.; 2]; n])
+                        } else {
+                            src.read(start, n.min(src.len() - start)).map(|mut data| {
+                                data.resize(n, [0.; 2]);
+                                data
+                            })
+                        };
                         let failed = block.is_err();
                         if send.send(block).is_err() || failed {
                             break;
@@ -46,16 +61,32 @@ impl ReadAhead {
                 }
             })?;
         Ok(Self {
+            generation,
             requests,
             blocks: mpsc::channel().1,
         })
     }
-    fn request(&mut self, start: usize, end: usize) -> Result<()> {
+    fn request(&mut self, start: usize, end: usize, chunk: usize) -> Result<()> {
         let (send, blocks) = mpsc::sync_channel(4);
+        if let Some(g) = &self.generation {
+            g.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.blocks = blocks;
         self.requests
-            .send(Request { start, end, send })
+            .send(Request {
+                start,
+                end,
+                send,
+                chunk,
+            })
             .map_err(|_| anyhow::anyhow!("disk reader stopped"))
+    }
+}
+impl Drop for ReadAhead {
+    fn drop(&mut self) {
+        if let Some(g) = &self.generation {
+            g.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 struct Stream {
@@ -67,6 +98,8 @@ struct Stream {
     playing: bool,
     running: bool,
     refills: usize,
+    preview: Option<usize>,
+    keyboard: Option<Box<crate::midi::input::Keyboard>>,
 }
 impl Stream {
     fn new(src: Source, sdl: &sdl2::Sdl, start: usize, end: usize) -> Result<Self> {
@@ -86,7 +119,7 @@ impl Stream {
             "need 48 kHz stereo"
         );
         let mut reader = ReadAhead::new(src)?;
-        reader.request(start, end)?;
+        reader.request(start, end, CHUNK)?;
         Ok(Self {
             reader,
             queue,
@@ -96,22 +129,42 @@ impl Stream {
             playing: false,
             running: false,
             refills: 0,
+            preview: None,
+            keyboard: None,
         })
+    }
+    fn chunk(&self) -> usize {
+        if self.keyboard.is_some() { 512 } else { CHUNK }
     }
     fn buffered(&self) -> usize {
         self.queue.size() as usize / size_of::<Frame>()
     }
     fn pos(&self) -> usize {
-        self.next - self.buffered()
+        self.preview.unwrap_or_else(|| self.next - self.buffered())
+    }
+    fn audition(&mut self, pcm: Vec<Frame>) -> Result<()> {
+        if !self.playing {
+            self.preview = Some(self.pos());
+            self.queue.clear();
+            self.queue
+                .queue_audio(pcm.as_flattened())
+                .map_err(Error::msg)?;
+            self.queue.resume();
+        }
+        Ok(())
     }
     fn seek(&mut self, pos: usize) -> Result<()> {
         self.queue.pause();
         self.running = false;
         self.queue.clear();
+        self.preview = None;
         self.next = pos.clamp(self.start, self.end);
-        self.reader.request(self.next, self.end)
+        self.reader.request(self.next, self.end, self.chunk())
     }
     fn toggle(&mut self) -> Result<()> {
+        if let Some(pos) = self.preview {
+            self.seek(pos)?;
+        }
         if self.playing {
             self.queue.pause();
             self.running = false;
@@ -122,18 +175,27 @@ impl Stream {
         Ok(())
     }
     fn pump(&mut self) -> Result<()> {
+        if let Some(pos) = self.preview {
+            if self.buffered() > 0 {
+                return Ok(());
+            }
+            self.seek(pos)?;
+        }
         if self.running && self.buffered() == 0 && self.next < self.end {
             self.queue.pause();
             self.running = false;
             self.refills += 1;
         }
-        while self.buffered() < CHUNK * 3 && self.next < self.end {
+        while self.buffered() < self.chunk() * 3 && self.next < self.end {
             let mut data = match self.reader.blocks.try_recv() {
                 Ok(result) => result?,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => bail!("disk stream interrupted"),
             };
             let n = data.len();
+            if let Some(keyboard) = &mut self.keyboard {
+                keyboard.mix(data.as_flattened_mut());
+            }
             for v in data.as_flattened_mut() {
                 *v = v.clamp(-1., 1.)
             }
@@ -146,7 +208,9 @@ impl Stream {
         if buffered == 0 && self.next == self.end {
             self.playing = false;
             self.running = false;
-        } else if self.playing && !self.running && (buffered >= 2 * CHUNK || self.next == self.end)
+        } else if self.playing
+            && !self.running
+            && (buffered >= 2 * self.chunk() || self.next == self.end)
         {
             self.queue.resume();
             self.running = true;
@@ -154,8 +218,8 @@ impl Stream {
         Ok(())
     }
 }
-pub fn play(path: &Path, start: usize, end: Option<usize>) -> Result<()> {
-    let src = Source::open(path)?;
+pub fn play(path: &Path, start: usize, end: Option<usize>, plugins: &[&str]) -> Result<()> {
+    let src = Source::open_with(path, plugins)?;
     let end = end.unwrap_or(src.len());
     let sdl = sdl2::init().map_err(Error::msg)?;
     let mut stream = Stream::new(src, &sdl, start, end)?;
@@ -444,14 +508,14 @@ mod tests {
         crate::audio::encode(std::fs::File::create(&path)?, &audio)?;
         let mut reader = ReadAhead::new(Source::open(&path)?)?;
         for pos in [0, 500, 1, CHUNK * 19, 2, CHUNK * 7] {
-            reader.request(pos, audio.len())?;
+            reader.request(pos, audio.len(), CHUNK)?;
         }
         let mut got = vec![];
         for b in &reader.blocks {
             got.extend(b?)
         }
         assert_eq!(got, audio[CHUNK * 7..]);
-        reader.request(53, 125)?;
+        reader.request(53, 125, CHUNK)?;
         assert_eq!(reader.blocks.recv()??, audio[53..125]);
         Ok(())
     }

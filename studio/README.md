@@ -4,6 +4,8 @@ desktop構成では、外部プラグインを用意せずに録音、音声の�
 
 15分を超えるWAVや分割録音は起動画面にドロップするとディスクプレイヤーで開く。操作は27・28節を参照。MusicXMLやMXLの譜面はそのままドロップすると、Pianoで音符を編集できる（31節）。
 
+0.20の配布版は展開したフォルダーで `./DiskFXDemo` を起動する。Spaceで試聴、Pで音符、F4で機材、Tでトラック、Sで別名保存、EでWAV出力。長尺の使い方は32節、練習・AI連携・共有・動画・RPPは33〜36節を参照。
+
 ## まず1曲を編集する
 
 LinuxでRust 1.91以上、sccache、SDL2開発パッケージを用意し、書き込み可能な場所で実行する。初回ビルドにはネット接続が必要。
@@ -505,7 +507,7 @@ SMIDJA_MIDI_IN=/dev/snd/midiC2D0 "$s" studio
 | Enter | 選択範囲を新規セッションへコピーして編集。元の素材は保持 |
 | Esc | プレイヤーを閉じる |
 
-プレイヤーは素材の全長を試聴する。白線は編集用の範囲で再生を制限しない。Refillsは再生中にキューが空になって再充填した回数。0以外なら出力が途切れた可能性がある。通常のマルチトラック編集と録音の上限は15分。音声専用の長尺編集は28節を参照。
+プレイヤーは素材の全長を試聴する。白線は編集用の範囲で再生を制限しない。Refillsは再生中にキューが空になって再充填した回数。0以外なら出力が途切れた可能性がある。通常のマルチトラック編集と録音の上限は15分。MIDIとFXを含む長尺編集は28節を参照。
 
 ```sh
 s=./target/release/smidja
@@ -519,7 +521,7 @@ disk-playはウィンドウを開かずに既定の音声出力で再生する�
 
 ## 28　長い録音を複数並べて編集する
 
-ディスクプレイヤーでMを押すと、素材全体を新しいDisk Timelineに取り込む。別の48 kHz WAVまたは分割録音フォルダーをドロップすると先頭から並ぶ。64トラック、曲全体で最長3時間。録音、MIDI、バス、FX、オートメーションを使う場合は、プレイヤーでIとOを指定してEnterで通常モードへ移す。
+ディスクプレイヤーでMを押すと、素材全体を新しいDisk Editorに取り込む。別の48 kHz WAVまたは分割録音フォルダーをドロップすると先頭から並ぶ。バスを含む64経路で最長3時間。MIDI・MusicXML・FXも同じ曲に追加できる。操作は32節を参照。Rによるマイク録音を使う場合は、プレイヤーでIとOを指定してEnterで通常モードへ移す。
 
 - クリップをドラッグして移動、端をドラッグしてトリム。Xで分割、Dで複製、Deleteで削除、Fでフェード、Jでクロスフェード。Mでミュート、[ と ] でパン、上下でゲイン調整。
 - Spaceで再生・一時停止、左右で1秒移動。ホイールでトラック移動、＋と−でズーム、コンマとピリオドで横移動、Gでスナップを切り替える。
@@ -569,3 +571,84 @@ s=./target/release/smidja
 ```
 
 UTF-8のscore-partwiseを読み込む。ファイルとMXL内の楽譜はそれぞれ最大8 MiB。複数パート、和音、休符、声部、タイ、移調、テンポ指定、一部の強弱とペダルを扱う。反復記号はあらかじめ展開する。途中の拍子変更と微分音には未対応。装飾用のgrace音符は省略する。PDF・画像の認識、五線譜表示、MusicXMLへの再出力は未対応。元の譜面も保管しておく。
+
+## 32　長尺のMIDI、録音、機材と配線
+
+Disk EditorでTはトラック一覧、Pはピアノロール、F4は機材。上のタブからも移動できる。曲の素材をすべてメモリへ展開せず、再生と書き出しに同じ信号処理を使う。最大時間は音声とMIDIで共通の3時間、追加の余韻は最大20秒。64経路の上限は同時動作の保証値ではない。
+
+1. 15分を超える48 kHz WAVか分割録音フォルダーを起動画面にドロップしてM。短いファイルでも下のsession-diskを使える。通常形式からの移行はto-diskで同じ場所に別名保存する。外部のプロジェクトを参照するトラックはWAVにしてから取り込む。
+2. .mid、.midi、.xml、.musicxml、.mxlをドロップするか、Nで新規MIDIトラックを追加する。先に音声を取り込むと曲のテンポに従う。譜面のテンポを採用する場合は譜面を最初の入力にする。
+3. Pで鍵盤や音符をクリックして停止中に試聴。ドラッグで作成、移動、長さ変更。Vで音色、Qでクオンタイズ、Shift＋上下で移調。Gでスナップ、Alt＋上下とAlt＋Deleteでテンポ変更と解除。＋と−で最大2,048倍まで拡大縮小できる。
+4. MIDI入力を26節の手順で選び、Pの画面でB。再生が始まってから演奏し、BかSpaceで終了する。録音中は内蔵音源を直接モニターし、確定した演奏に機材をかける。前のテイクを残して重ね録りできる。クリック、カウントイン、ループ、Rによるオーディオ録音は通常モード用。入力時刻の精度は機器、SDLの待ち行列と画面更新に依存する。
+5. F4で対象行を選択し、EQやコンプを追加。各段のバイパス、入れ替え、パラメーター、Gain lane、FX laneを操作できる。既存のバス、センド、対応するサイドチェインも処理する。配線の新規作成はJSONで指定。新しい設定の反映には再生キューを作り直す。履歴が必要なFXやバスの場合、シークと編集の後に再生を待つことがある。
+6. ZとYで取り消しとやり直し、Sで別名保存、IでMIDI、EでWAV出力。別名保存したJSONは同じ場所の素材と一緒に保管する。配布版のStartは同梱する2種類の機材を渡す。CLIでFXを使う場合も信頼するファイルだけを明示する。
+
+次は配布版フォルダー内で実行する例。入力は同梱の機材付きの曲。フレームの指定は0起点で末尾を含まない。
+
+```sh
+./smidja to-disk Example/tempo-fx.json Example/edit.json
+./Start Example/edit.json
+./smidja disk-play Example/edit.json 96000 192000 FX/*.clap
+./smidja disk-extract Example/edit.json slice.wav 96000 192000 FX/*.clap
+./smidja mix Example/edit.json final.wav FX/*.clap
+./smidja session-disk score.json Example/tempo.musicxml Example/asset-f694*.wav
+```
+
+## 33　小節を指定して練習する
+
+```sh
+./smidja practice Example/tempo.json Keys 2 2 Lesson "2小節目の和音を同時に弾き始める"
+./Start Lesson/practice.json
+```
+
+最初と最後の小節番号は1起点で両端を含む。1回に1〜16小節、原速で60秒以内。選んだパートだけを70%、85%、100%の順で3回並べる。整数BPMに丸め、下限は20 BPM。練習メモと各段の時刻はlesson.json、編集用の曲はpractice.json。MIDIとWAVも作る。拍子と内蔵音色を引き継ぎ、原曲の素材や配線を変更しない。境界をまたぐ音符と直前からのペダル状態は持ち込まない。変更点の合計が24か所を超える場合は選択を短くする。
+
+## 34　譜面の一部をAIに渡して提案を比較する
+
+ローカルの標準入出力方式のMCPクライアントから、smidjaの実行ファイルと次の引数を指定する。ファイルと出力先には絶対パスを使い、出力先はまだ存在しないディレクトリとする。HTTPサーバーや外部のAI接続は自動で起動しない。
+
+```sh
+./smidja score-mcp Example/tempo.json Keys 1 1 Proposals
+```
+
+- score_readは指定パートの指定範囲に収まる音符、範囲内のペダル・ベンド、テンポと拍子などを返す。小節の指定上限は33節と同じ。読み出す音符の開始位置は選択先頭からのティック。AIサービスに送る内容と作品の権利を確認してから接続する。
+- score_previewは1操作ごとにローカルのproposal-01などへ2つの試聴WAV、levels.json、patch.jsonを作る。1接続16回まで。operationにadd、set、delete、quantize、transposeのいずれか、argsに24節の操作引数を文字列の配列で渡す。ノート番号は1起点。MCP側からファイル、範囲、採用先、プラグインを選ぶ機能はない。
+- 例の1小節目の最初の音を弱くする要求は `{"operation":"set","args":["1","0","1920","60","60"]}`。同じ処理を下のCLIからも使える。
+- 元の曲を開いてpatch.jsonまたは名前が.patch.jsonで終わる提案をドロップ。Spaceでミックスを確認し、Zで取り消し、Yでやり直し、残すならSで別名保存する。提案は事前に内容を確認する。曲が変わっていれば拒否する。試聴WAVは選択部分の内蔵音源だけを使うので、余韻や他パートへの影響は曲全体で確認する。
+
+```sh
+./smidja score-preview Example/tempo.json Keys 1 1 Suggestion set 1 0 1920 60 60
+./smidja score-apply Example/tempo.json Suggestion/patch.json Example/changed.json
+./smidja score-revert Example/changed.json Suggestion/patch.json Example/restored.json
+./smidja mix Example/tempo.json before.wav
+./smidja mix Example/changed.json after.wav
+./smidja review before.wav after.wav 0 96000 Review
+./smidja decide Review accept "変更を1小節目だけに限定できた"
+```
+
+reviewは同じ形式・長さのWAV全体をフレームごとに照合する。指定区間は最大60秒。両方に音があれば試聴時だけRMSをそろえる。知覚上の等ラウドネスは保証しない。範囲外で差を検出しても比較結果を残し、acceptは拒否する。rejectで理由を残せる。決定の記録は1回限りで、素材も曲も変更しない。
+
+## 35　オフラインで聴ける形にして渡す
+
+```sh
+./smidja share-plan Example/tempo.json rights.json
+# rights.json を編集して、作品名、クレジット、利用条件、許諾範囲を確認する
+./smidja share Example/tempo.json rights.json Preview
+```
+
+最初のコマンドが作るファイルでは許諾をすべてfalseにしている。title、credit、termsを記入し、完成音声を配布できる場合にだけmix_distributionをtrueにする。編集用の曲を渡すにはproject_distributionとcomplete_wav_filesの各素材の許諾もtrueにする。未使用部分、ミュートした音声も含む素材全体が入る。作者による申告と対象の一致を検査する。法的な許諾を自動判定する機能はない。
+
+Preview/index.htmlをブラウザーで開き、受け手が聴ける内容を確認する。出力先には完成WAVと内容一覧を含み、編集用を許可したときはsession.jsonと参照WAVを加える。必要な機材はmanifest.jsonに記録する。機材本体と権限ファイルは同梱しない。標準機材を使う場合はshareの最後にFX/*.clapを指定する。送信やWeb公開は実行しない。
+
+## 36　動画とREAPERへの受け渡し
+
+```sh
+./smidja video Example/disk-fx.json wide.mkv landscape Example/tempo.srt FX/*.clap
+./smidja video Example/disk-fx.json tall.mkv portrait Example/tempo.srt FX/*.clap
+./smidja rpp-export Example/disk.json Example/test.rpp
+./smidja rpp-import Example/test.rpp Example/return.json
+```
+
+動画にはFFmpegのlibx264とshowwavesが必要。48 kHzのステレオ音声を1,600フレーム単位で左右の波形にして、毎秒30コマで1280×720または720×1280に出力する。音声は32ビット浮動小数点PCM。字幕はUTF-8のSRTを独立したトラックに入れ、不要なときはファイル名を - にする。MKVでPCM再生に対応するプレイヤーを使う。映像編集タイムラインや画面録画は含まない。
+
+RPPはこの版が書き出す小さな構成を対象とする。48 kHz、固定テンポと拍子、各トラックで同じフォルダーのWAVを1種類使用、位置・長さ・素材オフセット・ゲイン・ミュートを扱う。RPPとWAVを一緒に渡す。パン、フェード、機材、MIDI、複雑な配線は書き出し前に音声化する。未知のフィールドを読み飛ばさず、読み込みで停止した行を表示する。一般のREAPER保存ファイルの読み込みやREAPER本体での音の一致は未検証。

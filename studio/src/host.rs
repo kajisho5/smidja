@@ -126,7 +126,6 @@ impl Effect {
         Ok(Self(plugin, id, Schedule::default()))
     }
 
-    #[cfg(feature = "desktop")]
     pub fn has_automation(&self) -> bool {
         !self.2.changes.is_empty()
     }
@@ -333,7 +332,6 @@ impl Stream {
         self.pending[index] = Some(value);
     }
 
-    #[cfg(feature = "desktop")]
     pub fn reset(&mut self) -> std::result::Result<(), &'static str> {
         // Settle edits queued while paused before resetting the DSP's history.
         for (v, base) in self.pending.iter_mut().zip(self.schedule.initial) {

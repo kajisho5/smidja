@@ -16,6 +16,9 @@ mod monitor;
 mod playback;
 mod project;
 mod record;
+mod rpp;
+mod share;
+mod study;
 mod take;
 use anyhow::{Result, bail, ensure};
 use project::Project;
@@ -25,8 +28,8 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja record-long PIPEWIRE_TARGET NEW_DIR SECONDS
   smidja long-check DIR [PULSE_INTERVAL_FRAMES THRESHOLD [stereo]]
   smidja long-extract DIR OUT.wav START_FRAME END_FRAME
-  smidja disk-extract WAV_OR_TAKE_DIR OUT.wav START_FRAME END_FRAME
-  smidja disk-play WAV_OR_TAKE_DIR [START_FRAME [END_FRAME]]   (desktop)
+  smidja disk-extract SOURCE OUT.wav START_FRAME END_FRAME [TRUSTED.clap ...]
+  smidja disk-play SOURCE [START_FRAME [END_FRAME]] [TRUSTED.clap ...]   (desktop)
   smidja disk WAV_OR_TAKE_DIR [TRUSTED.clap ...]   (desktop)
   smidja disk-snapshot WAV_OR_TAKE_DIR OUT.png   (desktop)
   smidja record PIPEWIRE_TARGET TAKE_DIR FRAMES
@@ -38,7 +41,17 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja media-gain ENGINE IN.wav TAKE_DIR START END AMPLITUDE
   smidja media-replay ENGINE IN.wav OLD_TAKE_DIR NEW_TAKE_DIR
   smidja new DIR TRUSTED.clap IN.wav [MORE.wav ...]
-  smidja session-disk NEW.json WAV_OR_TAKE_DIR ...
+  smidja rpp-export MIX.json OUT.rpp
+  smidja rpp-import INPUT.rpp NEW.json
+  smidja share-plan MIX.json NEW-PERMISSIONS.json
+  smidja share MIX.json PERMISSIONS.json NEW_DIR [TRUSTED.clap ...]
+  smidja video MIX.json OUT.mkv landscape|portrait CAPTIONS.srt|- [TRUSTED.clap ...]
+  smidja to-disk MIX.json COPY.json
+  smidja practice MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR MEMO
+  smidja score-preview MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR OP ARG ...
+  smidja score-mcp MIX.json NODE FIRST_BAR LAST_BAR NEW_DIR
+  smidja score-apply|score-revert MIX.json PATCH.json COPY.json
+  smidja session-disk NEW.json WAV_OR_TAKE_DIR_OR_MIDI_OR_SCORE ...
   smidja session NEW.json INPUT.wav|INPUT.mid|INPUT.musicxml|INPUT.mxl [MORE ...]
   smidja midi-overdub MIX.json COPY.json NODE INPUT.mid
   smidja mix-tempo MIX.json COPY.json TICK BPM|remove
@@ -75,6 +88,8 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja replace DIR PARENT TRUSTED.clap CLIP IN.wav [EXTRA_FRAMES]
   smidja restore DIR PARENT REVISION
   smidja render DIR TRUSTED.clap OUT.wav [REVISION [BLOCK [START END]]]
+  smidja review BEFORE.wav AFTER.wav START END NEW_DIR
+  smidja decide REVIEW_DIR accept|reject REASON
   smidja compare BEFORE.wav AFTER.wav [ALLOWED_START ALLOWED_END]
 PARENT must match the current revision. Supply only trusted local native plug-ins.";
 fn main() -> Result<()> {
@@ -114,16 +129,26 @@ fn main() -> Result<()> {
         #[cfg(feature = "desktop")]
         ["disk-snapshot", file, out] => desktop::stream::snapshot(Path::new(file), Path::new(out))?,
         #[cfg(feature = "desktop")]
-        ["disk-play", file, args @ ..] if args.len() <= 2 => desktop::stream::play(
-            Path::new(file),
-            args.first().map(|s| s.parse()).transpose()?.unwrap_or(0),
-            args.get(1).map(|s| s.parse()).transpose()?,
-        )?,
-        ["disk-extract", path, out, start, end] => disk::extract(
+        ["disk-play", file, args @ ..] => {
+            let first_plugin = args
+                .iter()
+                .position(|p| p.ends_with(".clap"))
+                .unwrap_or(args.len());
+            let (range, plugins) = args.split_at(first_plugin);
+            ensure!(range.len() <= 2, "expected start and end in frames");
+            desktop::stream::play(
+                Path::new(file),
+                range.first().map(|s| s.parse()).transpose()?.unwrap_or(0),
+                range.get(1).map(|s| s.parse()).transpose()?,
+                plugins,
+            )?
+        }
+        ["disk-extract", path, out, start, end, plugins @ ..] => disk::extract(
             Path::new(path),
             Path::new(out),
             start.parse()?,
             end.parse()?,
+            plugins,
         )?,
         ["long-extract", dir, file, start, end] => record::long::extract(
             Path::new(dir),
@@ -178,8 +203,7 @@ fn main() -> Result<()> {
             let path = Path::new(path);
             let m = mix::Mix::read(path)?;
             if m.on_disk() {
-                ensure!(*view == "Timeline", "disk sessions have a Timeline view");
-                return desktop::stream::tracks::snapshot(path, &m, Path::new(out));
+                return desktop::stream::tracks::snapshot(path, &m, Path::new(out), view, plugins);
             }
             let player = playback::Player::new(&m, m.render(path, plugins)?);
             desktop::snapshot(path, &m, &player, view, Path::new(out))?;
@@ -272,6 +296,46 @@ fn main() -> Result<()> {
         ["midi-export", src, dest] => {
             mix::Mix::read(Path::new(src))?.write_midi(Path::new(dest))?
         }
+        ["rpp-export", src, out] => rpp::export(Path::new(src), Path::new(out))?,
+        ["rpp-import", src, out] => rpp::import(Path::new(src), Path::new(out))?,
+        ["share-plan", src, out] => share::plan(Path::new(src), Path::new(out))?,
+        ["share", src, grant, out, plugins @ ..] => {
+            share::prepare(Path::new(src), Path::new(grant), Path::new(out), plugins)?
+        }
+        ["video", src, out, layout, captions, plugins @ ..] => {
+            media::video(Path::new(src), Path::new(out), layout, captions, plugins)?
+        }
+        ["to-disk", src, dest] => {
+            let m = mix::Mix::read(Path::new(src))?;
+            let mut copy = m.clone();
+            copy.enable_disk();
+            m.save_copy(Path::new(src), Path::new(dest), &copy)?;
+        }
+        [
+            op @ ("practice" | "score-preview" | "score-mcp"),
+            src,
+            id,
+            first,
+            last,
+            out,
+            rest @ ..,
+        ] => {
+            study::run(
+                op,
+                Path::new(src),
+                id,
+                first.parse()?,
+                last.parse()?,
+                Path::new(out),
+                rest,
+            )?;
+        }
+        [op @ ("score-apply" | "score-revert"), src, patch, dest] => study::apply(
+            Path::new(src),
+            Path::new(patch),
+            Path::new(dest),
+            *op == "score-revert",
+        )?,
         ["session-disk", path, files @ ..] => {
             mix::Mix::disk_session(Path::new(path), files)?;
         }
@@ -309,16 +373,7 @@ fn main() -> Result<()> {
         ["mix", path, out, plugins @ ..] => {
             let path = Path::new(path);
             let m = mix::Mix::read(path)?;
-            if m.on_disk() {
-                return m.disk_export(path, Path::new(out));
-            }
-            let result = m.render(path, plugins)?;
-            project::publish(Path::new(out), false, |f| audio::encode(f, &result.master))?;
-            println!(
-                "{} stems, {} frames",
-                result.stems.len(),
-                result.master.len()
-            );
+            m.export(path, Path::new(out), plugins)?;
         }
         ["info", dir] => println!(
             "{}",
@@ -344,6 +399,14 @@ fn main() -> Result<()> {
             p.render(dir, Path::new(plugin), rev, Path::new(out), block, range)?;
             println!("rendered revision {rev}");
         }
+        ["review", a, b, start, end, out] => study::review(
+            Path::new(a),
+            Path::new(b),
+            start.parse()?,
+            end.parse()?,
+            Path::new(out),
+        )?,
+        ["decide", dir, choice, reason] => study::decide(Path::new(dir), choice, reason)?,
         ["compare", a, b, r @ ..] => {
             let allowed = match r {
                 [] => 0..0,

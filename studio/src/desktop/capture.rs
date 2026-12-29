@@ -210,7 +210,7 @@ fn start(path: &Path, plugins: &[&str]) -> Result<()> {
     }
     let m = Mix::read(path)?;
     if m.on_disk() {
-        return stream::tracks::run(path, m);
+        return stream::tracks::run(path, m, plugins);
     }
     let result = m.render(path, plugins)?;
     println!("session {}", path.display());

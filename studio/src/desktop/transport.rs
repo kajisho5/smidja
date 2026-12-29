@@ -128,7 +128,13 @@ impl Bar {
             .map(|p| p.iter().copied().fold(0f32, f32::max))
     }
     pub(super) fn zoom(&mut self, delta: i8, frame: usize, len: usize) {
-        self.zoom = self.zoom.saturating_add_signed(delta).min(5);
+        self.recenter(delta, frame, len, 5);
+    }
+    pub(super) fn disk_zoom(&mut self, delta: i8, frame: usize, len: usize) {
+        self.recenter(delta, frame, len, 11);
+    }
+    fn recenter(&mut self, delta: i8, frame: usize, len: usize, max: u8) {
+        self.zoom = self.zoom.saturating_add_signed(delta).min(max);
         let span = BINS >> self.zoom;
         self.left = (frame * BINS / len)
             .saturating_sub(span / 2)
@@ -138,7 +144,7 @@ impl Bar {
         let s = self.scale(len);
         let in_view = |t| (s.start..s.start + s.span).contains(&t);
         if self.zoom > 0 && in_view(previous) && !in_view(now) && now < len {
-            self.zoom(0, now, len);
+            self.recenter(0, now, len, self.zoom);
             return true;
         }
         false

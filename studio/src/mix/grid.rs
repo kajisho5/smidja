@@ -32,7 +32,7 @@ impl TryFrom<Vec<Tempo>> for Changes {
         let mut last = 0;
         for p in &points {
             ensure!(
-                p.tick > last && p.tick <= 6_000 * PPQ as u32 && (20..=400).contains(&p.bpm),
+                p.tick > last && p.tick <= 72_000 * PPQ as u32 && (20..=400).contains(&p.bpm),
                 "bad tempo map"
             );
             last = p.tick;
@@ -121,9 +121,7 @@ impl Grid {
         ((time + (t - last) as u64 * UNIT / u64::from(bpm) + SCALE / 2) / SCALE) as usize
     }
 }
-#[cfg(any(feature = "desktop", test))]
 impl Grid {
-    #[cfg(feature = "desktop")]
     pub fn tempo(&self, tick: usize) -> u16 {
         self.changes
             .points()
@@ -132,6 +130,9 @@ impl Grid {
             .find(|p| p.tick as usize <= tick)
             .map_or(self.bpm, |p| p.bpm)
     }
+}
+#[cfg(any(feature = "desktop", test))]
+impl Grid {
     pub fn tick(&self, f: usize) -> usize {
         let (mut time, mut last, mut bpm) = (0u64, 0usize, self.bpm);
         let target = f as u64 * SCALE;

@@ -23,7 +23,11 @@ pub enum Source {
     Tracks(crate::mix::multitrack::Mixer),
 }
 impl Source {
+    #[cfg(any(feature = "desktop", test))]
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, &[])
+    }
+    pub fn open_with(path: &Path, plugins: &[&str]) -> Result<Self> {
         if path
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("json"))
@@ -32,6 +36,7 @@ impl Source {
                 path,
                 &crate::mix::Mix::read(path)?,
                 true,
+                plugins,
             )?));
         }
         Self::media(path)
@@ -85,12 +90,12 @@ impl Source {
         }
     }
 }
-pub fn extract(path: &Path, out: &Path, start: usize, end: usize) -> Result<()> {
+pub fn extract(path: &Path, out: &Path, start: usize, end: usize, plugins: &[&str]) -> Result<()> {
     ensure!(
         end > start && end - start <= MAX_FRAMES,
         "select up to fifteen minutes"
     );
-    let pcm = Source::open(path)?.read(start, end - start)?;
+    let pcm = Source::open_with(path, plugins)?.read(start, end - start)?;
     project::publish(out, false, |f| audio::encode(BufWriter::new(f), &pcm))
 }
 

@@ -1798,3 +1798,541 @@ fn loopback_calibration_keeps_previous_profile_on_silence() {
     assert!(!calibrate().status.success());
     assert_eq!(saved, fs::read(&profile).unwrap());
 }
+
+#[test]
+fn disk_midi_seeks_in_held_bent_note_at_three_hours() {
+    let l = Lab::new();
+    let last = 20_736_000;
+    l.run(&["midi-new", "ram.json", "Keys"], true);
+    let mut doc: Value = serde_json::from_slice(&fs::read(l.file("ram.json")).unwrap()).unwrap();
+    doc["version"] = 2.into();
+    fs::write(l.file("disk.json"), doc.to_string()).unwrap();
+    for (name, offset) in [("short", 0), ("end", last - 1920)] {
+        let mut src = "disk.json".to_owned();
+        for (i, (kind, tick, channel, val)) in [
+            ("add", 0, "960", "60"),
+            ("pedal", 700, "0", "127"),
+            ("bend", 800, "0", "4096"),
+            ("bend", 1200, "0", "-3100"),
+            ("pedal", 1900, "0", "0"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dst = format!("{name}{i}.json");
+            let t = (offset + tick).to_string();
+            let mut args = vec!["midi-edit", &src, &dst, "Keys", kind, &t, channel, val];
+            if i == 0 {
+                args.push("88");
+            }
+            l.run(&args, true);
+            src = dst;
+        }
+        let from = offset * 25 + 26_777;
+        l.run(
+            &[
+                "disk-extract",
+                &src,
+                &format!("{name}.wav"),
+                &from.to_string(),
+                &(from + 20000).to_string(),
+            ],
+            true,
+        );
+    }
+    l.run(&["compare", "short.wav", "end.wav"], true);
+    assert!(samples(l.file("end.wav")).iter().any(|v| *v != 0.));
+    l.run(
+        &[
+            "midi-edit",
+            "end4.json",
+            "past.json",
+            "Keys",
+            "length",
+            &(last + 1).to_string(),
+        ],
+        false,
+    );
+    l.run(
+        &[
+            "midi-edit",
+            "ram.json",
+            "too.json",
+            "Keys",
+            "length",
+            &last.to_string(),
+        ],
+        false,
+    );
+    l.run(&["midi-export", "end4.json", "long.mid"], true);
+    l.run(&["session-disk", "back.json", "long.mid"], true);
+    l.run(
+        &[
+            "disk-extract",
+            "back.json",
+            "round.wav",
+            "518378777",
+            "518398777",
+        ],
+        true,
+    );
+    l.run(&["compare", "end.wav", "round.wav"], true);
+}
+
+#[test]
+#[ignore = "requires EQ, compressor and delayed fixture"]
+fn disk_score_with_bus_automation_and_latency_matches_ram() {
+    let l = Lab::new();
+    let eq = &instrument("eq", "EQ");
+    let comp = &instrument("compressor", "Compressor");
+    let late = &fixture("late", "Late");
+    fs::write(
+        l.file("score.musicxml"),
+        include_bytes!("../examples/tempo.musicxml"),
+    )
+    .unwrap();
+    l.run(&["session", "ram.json", "score.musicxml", "b.wav"], true);
+    let mut doc: Value = serde_json::from_slice(&fs::read(l.file("ram.json")).unwrap()).unwrap();
+    doc["nodes"][0]["output"] = "Group".into();
+    doc["nodes"][1]["output"] = "Group".into();
+    doc["nodes"].as_array_mut().unwrap().push(serde_json::json!({"id":"Group","source":"bus","level":0.8,"output":"master","sends":[],"sidechain":null}));
+    fs::write(l.file("group.json"), doc.to_string()).unwrap();
+    l.run(
+        &[
+            "mix-chain",
+            "group.json",
+            "a.json",
+            "Keys",
+            "add",
+            eq,
+            "mid",
+            "4",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "mix-chain",
+            "a.json",
+            "b.json",
+            "Keys",
+            "add",
+            comp,
+            "threshold",
+            "-31",
+        ],
+        true,
+    );
+    l.run(
+        &["mix-chain", "b.json", "c.json", "Group", "add", late],
+        true,
+    );
+    l.run(
+        &[
+            "mix-auto", "c.json", "ref.json", "Keys", "2.mid", "set", "101010", "-6",
+        ],
+        true,
+    );
+    let mut doc: Value = serde_json::from_slice(&fs::read(l.file("ref.json")).unwrap()).unwrap();
+    doc["version"] = 2.into();
+    fs::write(l.file("disk.json"), doc.to_string()).unwrap();
+    l.run(&["mix", "ref.json", "ref.wav", eq, comp, late], true);
+    l.run(&["mix", "disk.json", "bad.wav", eq, comp], false);
+    assert!(!l.file("bad.wav").exists());
+    l.run(&["mix", "disk.json", "disk.wav", eq, comp, late], true);
+    l.run(&["compare", "ref.wav", "disk.wav"], true);
+    l.run(
+        &[
+            "disk-extract",
+            "disk.json",
+            "seek.wav",
+            "127699",
+            "223409",
+            eq,
+            comp,
+            late,
+        ],
+        true,
+    );
+    l.run(
+        &["disk-extract", "ref.wav", "slice.wav", "127699", "223409"],
+        true,
+    );
+    l.run(&["compare", "seek.wav", "slice.wav"], true);
+}
+
+#[test]
+fn scoped_score_tools_match_manual_edits_and_restore_with_conflict_detection() {
+    use std::{io::Write, process::Stdio};
+    let l = Lab::new();
+    fs::write(
+        l.file("exercise.musicxml"),
+        include_bytes!("../examples/tempo.musicxml"),
+    )
+    .unwrap();
+    l.run(
+        &["session-disk", "track.json", "exercise.musicxml", "a.wav"],
+        true,
+    );
+    l.run(
+        &[
+            "midi-edit",
+            "track.json",
+            "base.json",
+            "Keys",
+            "add",
+            "5000",
+            "300",
+            "89",
+            "65",
+        ],
+        true,
+    );
+    let original = fs::read(l.file("base.json")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_smidja"))
+        .current_dir(l.dir.path())
+        .args(["score-mcp", "base.json", "Keys", "1", "1", "requests"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let lines = [
+        (
+            "initialize",
+            serde_json::json!({"protocolVersion":"2025-03-26"}),
+        ),
+        ("tools/list", serde_json::json!({})),
+        (
+            "tools/call",
+            serde_json::json!({"name":"score_read","arguments":{}}),
+        ),
+        (
+            "tools/call",
+            serde_json::json!({"name":"score_preview","arguments":{"operation":"add","args":["4000","200","71","80"]}}),
+        ),
+        (
+            "tools/call",
+            serde_json::json!({"name":"score_preview","arguments":{"operation":"set","args":["1","0","1920","60","60"]}}),
+        ),
+        (
+            "tools/call",
+            serde_json::json!({"name":"score_apply","arguments":{}}),
+        ),
+    ];
+    for (id, (method, params)) in lines.into_iter().enumerate() {
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+    }
+    drop(input);
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    let results: Vec<_> = String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap()["result"].clone())
+        .collect();
+    assert_eq!(results[0]["protocolVersion"], "2025-03-26");
+    assert_eq!(results[1]["tools"].as_array().unwrap().len(), 2);
+    let projection: Value =
+        serde_json::from_str(results[2]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(projection["part"]["notes"].as_array().unwrap().len(), 3);
+    assert!(projection["grid"]["changes"].is_null());
+    assert_eq!(results[3]["isError"], true);
+    assert_eq!(results[4]["isError"], false);
+    assert_eq!(results[5]["isError"], true);
+    assert!(!l.file("requests/proposal-01").exists());
+    let patch = "requests/proposal-02/patch.json";
+    l.run(
+        &[
+            "score-preview",
+            "base.json",
+            "Keys",
+            "1",
+            "1",
+            "local",
+            "set",
+            "1",
+            "0",
+            "1920",
+            "60",
+            "60",
+        ],
+        true,
+    );
+    assert_eq!(
+        fs::read(l.file("local/patch.json")).unwrap(),
+        fs::read(l.file(patch)).unwrap()
+    );
+    let rms = |f| {
+        let x = samples(l.file(f));
+        (x.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+    };
+    assert!((rms("local/before.wav") - rms("local/after.wav")).abs() < 1e-6);
+    l.run(&["score-apply", "base.json", patch, "accepted.json"], true);
+    l.run(&["score-apply", "accepted.json", patch, "bad.json"], false);
+    l.run(
+        &[
+            "midi-edit",
+            "base.json",
+            "manual.json",
+            "Keys",
+            "set",
+            "1",
+            "0",
+            "1920",
+            "60",
+            "60",
+        ],
+        true,
+    );
+    assert_eq!(
+        fs::read(l.file("accepted.json")).unwrap(),
+        fs::read(l.file("manual.json")).unwrap()
+    );
+    l.run(&["score-revert", "accepted.json", patch, "undo.json"], true);
+    assert_eq!(fs::read(l.file("undo.json")).unwrap(), original);
+    assert_eq!(fs::read(l.file("base.json")).unwrap(), original);
+}
+
+#[test]
+fn practice_steps_keep_sources_and_routes_unchanged() {
+    let l = Lab::new();
+    fs::write(
+        l.file("exercise.musicxml"),
+        include_bytes!("../examples/tempo.musicxml"),
+    )
+    .unwrap();
+    l.run(
+        &["session-disk", "track.json", "exercise.musicxml", "a.wav"],
+        true,
+    );
+    let before = fs::read(l.file("track.json")).unwrap();
+    l.run(
+        &[
+            "practice",
+            "track.json",
+            "Keys",
+            "2",
+            "2",
+            "study",
+            "2拍目を確認",
+        ],
+        true,
+    );
+    let p: Value =
+        serde_json::from_slice(&fs::read(l.file("study/practice.json")).unwrap()).unwrap();
+    assert_eq!(p["grid"]["bpm"], 56);
+    assert_eq!(p["grid"]["changes"][0]["bpm"], 68);
+    assert_eq!(p["grid"]["changes"][1]["bpm"], 80);
+    assert_eq!(
+        p["nodes"][0]["source"]["midi"]["notes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        9
+    );
+    l.run(&["mix", "study/practice.json", "again.wav"], true);
+    l.run(&["compare", "study/practice.wav", "again.wav"], true);
+    l.run(
+        &["practice", "track.json", "Keys", "0", "1", "bad", "memo"],
+        false,
+    );
+    l.run(
+        &["practice", "track.json", "Keys", "1", "1", "study", "memo"],
+        false,
+    );
+    assert_eq!(fs::read(l.file("track.json")).unwrap(), before);
+}
+
+#[test]
+fn rpp_stems_preserve_pcm_and_report_unsupported_fields() {
+    let l = Lab::new();
+    l.run(&["session", "source.json", "a.wav", "b.wav"], true);
+    l.run(
+        &[
+            "mix-edit",
+            "source.json",
+            "split.json",
+            "a",
+            "split",
+            "1",
+            "417",
+        ],
+        true,
+    );
+    l.run(
+        &[
+            "mix-edit",
+            "split.json",
+            "moved.json",
+            "a",
+            "move",
+            "2",
+            "42427",
+        ],
+        true,
+    );
+    l.run(
+        &["mix-level", "moved.json", "gain.json", "b", "0.375"],
+        true,
+    );
+    l.run(&["rpp-export", "gain.json", "source.rpp"], true);
+    l.run(&["rpp-import", "source.rpp", "back.json"], true);
+    l.run(&["mix", "gain.json", "before.wav"], true);
+    l.run(&["mix", "back.json", "after.wav"], true);
+    l.run(&["compare", "before.wav", "after.wav"], true);
+    let text = fs::read_to_string(l.file("source.rpp")).unwrap();
+    for bad in [
+        text.replace("FILE \"asset-", "FILE \"../asset-"),
+        text.replace("LOOP 0", "LOOP 1"),
+        text.replace("<TRACK", "<TRACK\n    <FXCHAIN"),
+    ] {
+        fs::write(l.file("bad.rpp"), bad).unwrap();
+        assert!(
+            String::from_utf8(l.run(&["rpp-import", "bad.rpp", "bad.json"], false).stderr)
+                .unwrap()
+                .contains("Error:")
+        );
+        assert!(!l.file("bad.json").exists());
+    }
+    l.run(
+        &["mix-edit", "source.json", "pan.json", "a", "pan", "0.2"],
+        true,
+    );
+    l.run(&["rpp-export", "pan.json", "bad.rpp2"], false);
+}
+#[test]
+fn review_checks_block_boundaries_and_binds_decision_to_previews() {
+    let l = Lab::new();
+    input(&l.file("pre.wav"), 32769, false);
+    input(&l.file("post.wav"), 32769, true);
+    let ok = l.json(&["compare", "pre.wav", "post.wav", "32768", "32769"], true);
+    assert_eq!(ok["first_difference"], 32768);
+    l.run(
+        &["review", "pre.wav", "post.wav", "32768", "32769", "safe"],
+        true,
+    );
+    l.run(&["decide", "safe", "accept", "last frame only"], true);
+    l.run(&["decide", "safe", "reject", "changed mind"], false);
+    l.run(
+        &["review", "pre.wav", "post.wav", "0", "32768", "spill"],
+        false,
+    );
+    l.run(&["decide", "spill", "accept", "bad"], false);
+    l.run(&["decide", "spill", "reject", "outside range"], true);
+    l.run(
+        &["review", "pre.wav", "post.wav", "32768", "32769", "other"],
+        true,
+    );
+    fs::write(l.file("other/after.wav"), b"changed").unwrap();
+    l.run(&["decide", "other", "accept", "bad"], false);
+}
+
+#[test]
+fn share_preflight_respects_source_permissions_and_verifies_offline_render() {
+    let l = Lab::new();
+    l.run(&["session-disk", "track.json", "a.wav", "b.wav"], true);
+    l.run(&["share-plan", "track.json", "grant.json"], true);
+    let mut grant: Value =
+        serde_json::from_slice(&fs::read(l.file("grant.json")).unwrap()).unwrap();
+    let publish = |doc: &Value, path: &str, ok| {
+        fs::write(l.file("grant.json"), doc.to_string()).unwrap();
+        l.run(&["share", "track.json", "grant.json", path], ok);
+    };
+    publish(&grant, "denied", false);
+    grant["mix_distribution"] = true.into();
+    grant["title"] = "<script>unexpected()</script>".into();
+    grant["credit"] = "テスト".into();
+    grant["terms"] = "test only".into();
+    publish(&grant, "listen", true);
+    assert!(!l.file("listen/session.json").exists());
+    assert_eq!(fs::read_dir(l.file("listen")).unwrap().count(), 3);
+    let html = fs::read_to_string(l.file("listen/index.html")).unwrap();
+    assert!(!html.contains("<script>"));
+    grant["project_distribution"] = true.into();
+    publish(&grant, "denied", false);
+    assert!(!l.file("denied").exists());
+    for allow in grant["complete_wav_files"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        *allow = true.into();
+    }
+    publish(&grant, "editable", true);
+    l.run(&["mix", "editable/session.json", "copy.wav"], true);
+    l.run(&["compare", "editable/mix.wav", "copy.wav"], true);
+    grant["session_sha256"] = "old".into();
+    publish(&grant, "stale", false);
+    assert!(!l.file("stale").exists());
+}
+
+#[test]
+#[ignore = "requires FFmpeg with libx264 and ffprobe"]
+fn waveform_videos_have_matching_timestamps_and_verbatim_pcm() {
+    let l = Lab::new();
+    input(&l.file("short.wav"), 96000, true);
+    l.run(&["session-disk", "show.json", "short.wav"], true);
+    l.run(&["mix", "show.json", "mix.wav"], true);
+    fs::write(
+        l.file("cue.srt"),
+        "1\n00:00:00,000 --> 00:00:01,000\nSMIDJA\n",
+    )
+    .unwrap();
+    for (aspect, w, h) in [("portrait", 720, 1280), ("landscape", 1280, 720)] {
+        let out = format!("{aspect}.mkv");
+        l.run(&["video", "show.json", &out, aspect, "cue.srt"], true);
+        let meta = Command::new("ffprobe")
+            .current_dir(l.dir.path())
+            .args([
+                "-v",
+                "error",
+                "-of",
+                "json",
+                "-show_entries",
+                "stream=codec_name,start_time,width,height:frame=pts_time,media_type",
+                &out,
+            ])
+            .output()
+            .unwrap();
+        assert!(meta.status.success());
+        let doc: Value = serde_json::from_slice(&meta.stdout).unwrap();
+        let streams = doc["streams"].as_array().unwrap();
+        for name in ["subrip", "h264", "pcm_f32le"] {
+            let s = streams.iter().find(|s| s["codec_name"] == name).unwrap();
+            assert_eq!(s["start_time"], "0.000000");
+            if name == "h264" {
+                assert_eq!(s["width"], w);
+                assert_eq!(s["height"], h);
+            }
+        }
+        let frames = doc["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["media_type"] == "video")
+            .collect::<Vec<_>>();
+        assert_eq!(frames.len(), 60);
+        for (i, f) in frames.iter().enumerate() {
+            let t: f64 = f["pts_time"].as_str().unwrap().parse().unwrap();
+            assert!((t - i as f64 / 30.).abs() <= 0.00051);
+        }
+        let wav = format!("{aspect}.wav");
+        assert!(
+            Command::new("ffmpeg")
+                .current_dir(l.dir.path())
+                .args([
+                    "-v", "error", "-i", &out, "-map", "0:a:0", "-c:a", "copy", &wav
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        l.run(&["compare", "mix.wav", &wav], true);
+    }
+}

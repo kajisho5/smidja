@@ -24,7 +24,7 @@ pub fn validate(points: &[Point], min: f32, max: f32) -> Result<()> {
     );
     for p in points {
         ensure!(
-            p.frame < audio::MAX_FRAMES + audio::MAX_TAIL,
+            p.frame < crate::mix::multitrack::LIMIT + audio::MAX_TAIL,
             "automation time outside project range"
         );
         ensure!(

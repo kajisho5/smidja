@@ -8,6 +8,7 @@ use transport::Bar;
 #[derive(Clone)]
 struct View {
     timeline: Timeline,
+    panel: Panel,
     labels: Vec<(String, f32)>,
     peaks: Vec<Arc<(usize, Vec<f32>)>>,
     bar: Bar,
@@ -17,24 +18,74 @@ struct View {
     playing: bool,
 }
 impl View {
-    fn load(m: &Mix, path: &Path, mixer: &mut Mixer, old: Option<&Self>) -> Result<Self> {
+    fn load(
+        m: &Mix,
+        path: &Path,
+        mixer: &Mixer,
+        old: Option<&Self>,
+        plugins: &[&str],
+    ) -> Result<Self> {
         let len = mixer.len;
         let mut peaks = Vec::new();
-        for i in 0..m.nodes.len() {
+        for (i, node) in m.nodes.iter().enumerate() {
             // Tracks are append-only. History changes clip positions, never source data.
             peaks.push(match old.and_then(|v| v.peaks.get(i)) {
                 Some(p) => p.clone(),
-                None => Arc::new(mixer.overview(i, transport::BINS)?),
+                None => Arc::new(crate::mix::multitrack::overview(
+                    path,
+                    node,
+                    transport::BINS,
+                )?),
             });
         }
+        let mut rack = if let Some(prev) = old.filter(|v| {
+            v.panel.rack.slots.len() == m.nodes.len()
+                && v.panel
+                    .rack
+                    .slots
+                    .iter()
+                    .zip(&m.nodes)
+                    .all(|(c, n)| *c == n.chain())
+        }) {
+            prev.panel.rack.clone()
+        } else {
+            let mut rack = rack::Rack::new(m);
+            rack.discover(plugins)?;
+            rack
+        };
+        rack.span = len;
+        let mut roll = piano::Roll::load(m);
+        if let Some(prev) = old {
+            let mut current = prev.panel.roll.clone();
+            let focus = if m.nodes.len() > prev.labels.len() {
+                Some(m.nodes.len() - 1)
+            } else if current.current().is_some_and(|(i, _)| *i >= m.nodes.len()) {
+                m.nodes
+                    .iter()
+                    .position(|n| matches!(n.source, crate::mix::Source::Midi(_)))
+            } else {
+                None
+            };
+            current.refresh(roll, focus);
+            roll = current;
+        }
         let mut v = Self {
+            panel: Panel {
+                rows: Arc::new(rows(m, &vec![vec![]; m.nodes.len() + 1])),
+                view: old.map_or(0, |v| v.panel.view),
+                rack,
+                roll,
+                len,
+                live: true,
+                ..Default::default()
+            },
             timeline: Timeline::load(m, path)?,
             peaks,
             labels: m.nodes.iter().map(|n| (n.id.clone(), n.level)).collect(),
             bar: Bar::default(),
             len,
             top: 0,
-            notice: "Drop WAV or recording folder to add tracks".into(),
+            notice: "Drop WAV, MIDI, MusicXML or a recording folder".into(),
             playing: false,
         };
         v.bar.grid = m.grid;
@@ -42,7 +93,9 @@ impl View {
         Ok(v)
     }
     fn pixels(&self) -> Vec<u8> {
-        let mut stage = Stage::new(Box::new(self.clone()), DARK, 1.);
+        let mut page = self.clone();
+        page.panel.bar = self.bar;
+        let mut stage = Stage::new(Box::new(page), DARK, 1.);
         let mut pixels = vec![0; W * H];
         stage.paint(&mut pixels);
         pixels.into_iter().flat_map(u32::to_ne_bytes).collect()
@@ -54,11 +107,28 @@ impl Piece for View {
     }
     fn draw(&self, to: &mut Sheet) {
         to.text("SMIDJA", at(24., 36.), TITLE, INK, Side::Left);
-        to.text("DISK TIMELINE", at(24., 58.), UNIT, SOFT, Side::Left);
-        to.text(&clock(self.len), at(208., 35.), TITLE, INK, Side::Left);
+        to.text("DISK EDITOR", at(24., 58.), UNIT, SOFT, Side::Left);
+        for (i, label, x) in [
+            (0, "Tracks  T", 145.),
+            (4, "Piano  P", 245.),
+            (3, "FX  F4", 339.),
+        ] {
+            let active = self.panel.view == i;
+            to.text(
+                label,
+                at(x, 35.),
+                NAME,
+                if active { INK } else { SOFT },
+                Side::Left,
+            );
+            if active {
+                to.line(at(x, 42.), at(x + 54., 42.), 2., INK);
+            }
+        }
+        to.text(&clock(self.len), at(445., 35.), NAME, INK, Side::Left);
         to.text(
             &short(&self.notice, 60),
-            at(208., 58.),
+            at(145., 63.),
             UNIT,
             SOFT,
             Side::Left,
@@ -72,6 +142,23 @@ impl Piece for View {
             to.text(text, at(x, 40.), TITLE, INK, Side::Left);
         }
         to.line(at(0., 76.), at(W as f32, 76.), 1., HINT);
+        if self.panel.view == 3 {
+            self.panel.rack.draw(to, &self.panel);
+            return;
+        }
+        if self.panel.view == 4 {
+            self.panel.roll.draw(to, &self.panel);
+            to.line(at(0., 618.), at(W as f32, 618.), 1., HINT);
+            to.text("Space  Play / pause     +/-  Zoom     , / .  Scroll     G  Snap     Alt + Up / Down  Tempo",at(24.,655.),NAME,INK,Side::Left);
+            to.text(
+                &format!("{} BPM", self.bar.grid.bpm),
+                at(994., 655.),
+                NAME,
+                SOFT,
+                Side::Right,
+            );
+            return;
+        }
         to.text(
             &format!("{} tracks   /   48 kHz", self.labels.len()),
             at(24., 103.),
@@ -92,6 +179,17 @@ impl Piece for View {
                 SOFT,
                 Side::Left,
             );
+            if let Some(part) = self.panel.roll.part(i) {
+                for n in &part.notes {
+                    let x = scale.pixel(self.bar.grid.frame(n.at)).max(X as i32);
+                    let right = scale.pixel(self.bar.grid.frame(n.end())).min(1000);
+                    if x < 1000 && right >= x {
+                        let yy = y + 55. - (n.key as f32 - 40.).clamp(0., 40.);
+                        to.line(at(x as f32, yy), at(right.max(x + 1) as f32, yy), 3., INK);
+                    }
+                }
+                to.text("MIDI", at(144., y + 53.), UNIT, SOFT, Side::Left);
+            }
             for c in &self.timeline.clips[i] {
                 let l = scale.pixel(c.start).max(X as i32) as f32;
                 let r = scale.pixel(c.end()).min(1000) as f32;
@@ -164,29 +262,108 @@ impl Piece for View {
         );
     }
 }
-pub fn snapshot(path: &Path, m: &Mix, out: &Path) -> Result<()> {
-    let mut mixer = Mixer::open(path, m, true)?;
-    png_file(out, View::load(m, path, &mut mixer, None)?.pixels(), W, H)
+pub fn snapshot(path: &Path, m: &Mix, out: &Path, view: &str, plugins: &[&str]) -> Result<()> {
+    let mixer = Mixer::open(path, m, true, plugins)?;
+    let mut v = View::load(m, path, &mixer, None, plugins)?;
+    let (page, target) = view
+        .split_once(':')
+        .map_or((view, None), |(a, b)| (a, Some(b)));
+    v.panel.view = match page {
+        "Timeline" => 0,
+        "Piano" => {
+            if let Some(id) = target {
+                v.panel.roll.focus(m, id)?;
+            }
+            4
+        }
+        "FX" => {
+            if let Some(id) = target {
+                v.panel.rack.select(&v.panel.rows, id)?;
+            }
+            3
+        }
+        _ => bail!("expected Timeline, Piano or FX"),
+    };
+    png_file(out, v.pixels(), W, H)
 }
-fn export(m: &Mix, path: &Path) -> Result<PathBuf> {
+fn export(m: &Mix, path: &Path, plugins: &[&str]) -> Result<PathBuf> {
     let name = path.file_stem().unwrap().to_string_lossy();
     for i in 1..=9999 {
         let dest = path.with_file_name(format!("{name}-{i:03}.wav"));
         if !dest.try_exists()? {
-            m.disk_export(path, &dest)?;
+            m.disk_export(path, &dest, plugins)?;
             return Ok(dest);
         }
     }
     bail!("no free export path")
 }
-pub fn run(path: &Path, base: Mix) -> Result<()> {
+use crate::midi::{Part, input::Input};
+struct Take {
+    input: Input,
+    row: usize,
+    start: usize,
+    last: usize,
+    interrupted: bool,
+}
+impl Take {
+    fn begin(v: &View, player: &mut Stream) -> Result<Self> {
+        let (row, part) = v.panel.roll.current().context("Press N for MIDI")?;
+        let start = player.pos();
+        let max = crate::mix::multitrack::LIMIT;
+        ensure!(start < max, "Recording limit reached");
+        let g = v.bar.grid;
+        let tick = g.tick(max);
+        let last = tick - usize::from(g.frame(tick) > max);
+        let mut blank = Part::empty(g);
+        blank.voice = part.voice;
+        blank.length = part.length;
+        let input = Input::open(blank)?;
+        player.keyboard = Some(Box::default());
+        player.end = max;
+        player.seek(start)?;
+        player.playing = true;
+        Ok(Self {
+            row: *row,
+            input,
+            start,
+            last,
+            interrupted: false,
+        })
+    }
+    fn poll(&mut self, v: &View, player: &mut Stream) -> bool {
+        let pos = player.pos();
+        let t = player
+            .running
+            .then(|| v.bar.grid.tick(pos).min(self.last - 1));
+        let voice = v.panel.roll.current().unwrap().1.voice;
+        if let Err(e) = self.input.drain(t, |ch, msg| {
+            player.keyboard.as_mut().unwrap().message(voice, ch, msg)
+        }) {
+            eprintln!("MIDI input stopped: {e}");
+            self.interrupted = true;
+        }
+        self.interrupted || pos >= player.end
+    }
+    fn finish(self, v: &View, player: &mut Stream) -> Result<Part> {
+        let g = v.bar.grid;
+        let end = g.tick(player.pos()).min(self.last);
+        player.playing = false;
+        player.end = v.len;
+        player.keyboard = None;
+        player.seek(self.start)?;
+        ensure!(self.input.take.count() > 0, "No notes recorded");
+        let layer = self.input.take.finish(end, g)?;
+        v.panel.roll.current().unwrap().1.overdub(layer, g)
+    }
+}
+pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let sdl = sdl2::init().map_err(Error::msg)?;
     let mut recovery = recovery::Recovery::open(path)?;
     let mut m = recovery.load()?.unwrap_or_else(|| base.clone());
     let mut saved = base.document()?;
     let mut dirty = m.document()? != saved;
-    let mut mixer = Mixer::open(path, &m, true)?;
-    let mut v = View::load(&m, path, &mut mixer, None)?;
+    let mixer = Mixer::open(path, &m, true, plugins)?;
+    let mut v = View::load(&m, path, &mixer, None, plugins)?;
     if dirty {
         v.notice = "Recovered / S save copy".into()
     }
@@ -208,10 +385,13 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
     let mut events = sdl.event_pump().map_err(Error::msg)?;
     let mut undo: Vec<Mix> = vec![];
     let mut redo: Vec<Mix> = vec![];
+    let mut fx = rack::History::default();
     let mut repaint = true;
     let mut warned = false;
     let mut previous = 0;
+    let mut take: Option<Take> = None;
     loop {
+        let auto_stop = take.as_mut().is_some_and(|t| t.poll(&v, &mut player));
         player.pump()?;
         let pos = player.pos();
         if v.playing != player.playing || v.bar.follow(previous, pos, v.len) {
@@ -225,15 +405,38 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
         }
         canvas.copy(&texture, None, None).map_err(Error::msg)?;
         let x = v.bar.scale(v.len).pixel(pos);
-        if (X as i32..=1000).contains(&x) {
+        if v.panel.view != 3 && (X as i32..=1000).contains(&x) {
             canvas.set_draw_color(Color::RGB(255, 100, 65));
             canvas
                 .fill_rect(Rect::new(x, 109, 2, 463))
                 .map_err(Error::msg)?;
         }
         canvas.present();
-        for e in events.poll_iter() {
-            if capture::quit(&e) {
+        // Keep edits frozen until the complete take is validated and committed.
+        for e in auto_stop
+            .then_some(Event::Quit { timestamp: 0 })
+            .into_iter()
+            .chain(events.poll_iter())
+        {
+            if take.is_some() {
+                if !(capture::quit(&e)
+                    || keyboard::toggle(&e)
+                    || matches!(
+                        e,
+                        Event::KeyDown {
+                            keycode: Some(Keycode::Space),
+                            repeat: false,
+                            ..
+                        } | Event::MouseButtonDown {
+                            y: 0..=76,
+                            x: 800..=1012,
+                            ..
+                        }
+                    ))
+                {
+                    continue;
+                }
+            } else if capture::quit(&e) {
                 if !dirty || warned {
                     recovery.clear()?;
                     return Ok(());
@@ -248,7 +451,10 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
             }
             let pos = player.pos();
             let scale = v.bar.scale(v.len);
-            if matches!(e, Event::MouseMotion { .. }) {
+            if v.panel.view == 3 && fx.idle_motion(&e, &v.panel.rack) {
+                continue;
+            }
+            if v.panel.view == 0 && matches!(e, Event::MouseMotion { .. }) {
                 if matches!(
                     v.timeline.handle(&e, v.top + 1, scale, pos),
                     Response::Redraw
@@ -273,6 +479,9 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                         y: 0..=76,
                         ..
                     } => match x {
+                        133..=231 => Some(Keycode::T),
+                        232..=327 => Some(Keycode::P),
+                        328..=407 => Some(Keycode::F4),
                         578..=673 => Some(Keycode::S),
                         674..=799 => Some(Keycode::E),
                         800..=903 => Some(Keycode::Space),
@@ -281,7 +490,90 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                     },
                     _ => None,
                 };
+                let alt = matches!(e,Event::KeyDown{keymod,..} if keymod.intersects(sdl2::keyboard::Mod::LALTMOD|sdl2::keyboard::Mod::RALTMOD));
+                let mut focus = v.panel.view;
+                let mut proposal = None;
+                let mut recorded = false;
+                let mut interrupted = false;
                 match key {
+                    _ if take.is_some() => {
+                        let mut t = take.take().unwrap();
+                        t.poll(&v, &mut player);
+                        let i = t.row;
+                        interrupted = t.interrupted;
+                        candidate.nodes[i].source =
+                            crate::mix::Source::Midi(t.finish(&v, &mut player)?);
+                        selected = Some((i, 0));
+                        recorded = true;
+                    }
+                    _ if focus == 4 && keyboard::toggle(&e) => {
+                        take = Some(Take::begin(&v, &mut player)?);
+                        v.notice = "MIDI REC    /    B or Space to stop".into();
+                        return Ok(());
+                    }
+                    Some(k @ (Keycode::P | Keycode::F4 | Keycode::T)) => {
+                        let active = match focus {
+                            3 => Some(v.panel.rack.selected_row()),
+                            4 => v.panel.roll.current().map(|(row, _)| *row),
+                            _ => None,
+                        };
+                        if let Some(i) = active {
+                            if selected.is_none_or(|(row, _)| row != i) {
+                                selected = Some((i, 0));
+                                v.timeline.selected = selected;
+                            }
+                            v.top = v.top.clamp((i + 1).saturating_sub(VISIBLE), i);
+                        }
+                        v.panel.view = match k {
+                            Keycode::P => 4,
+                            Keycode::F4 => 3,
+                            _ => 0,
+                        };
+                        if let Some((i, _)) = selected {
+                            let id = &m.nodes[i].id;
+                            if k == Keycode::P {
+                                let _ = v.panel.roll.focus(&m, id);
+                            }
+                            if k == Keycode::F4 {
+                                v.panel.rack.select(&v.panel.rows, id)?;
+                            }
+                        }
+                        v.panel.roll.cancel();
+                        v.panel.rack.cancel_drag();
+                        return Ok(());
+                    }
+                    Some(Keycode::Z) => {
+                        candidate = undo.last().context("nothing to undo")?.clone();
+                        history = -1;
+                    }
+                    Some(Keycode::Y) => {
+                        candidate = redo.last().context("nothing to redo")?.clone();
+                        history = 1;
+                    }
+                    Some(Keycode::I) => {
+                        v.notice = format!("MIDI {}", piano::export(&m, path)?);
+                        return Ok(());
+                    }
+                    Some(Keycode::N) => {
+                        candidate.midi_track("Keys")?;
+                        selected = Some((candidate.nodes.len() - 1, 0));
+                        focus = 4;
+                    }
+                    Some(k @ (Keycode::Up | Keycode::Down | Keycode::Delete))
+                        if alt && focus != 3 =>
+                    {
+                        let g = &mut candidate.grid;
+                        let tick = g.tick(g.quantize(pos));
+                        let bpm = g.tempo(tick);
+                        g.set(
+                            tick,
+                            match k {
+                                Keycode::Delete => None,
+                                Keycode::Up => Some((bpm + 1).min(400)),
+                                _ => Some((bpm - 1).max(20)),
+                            },
+                        )?;
+                    }
                     Some(Keycode::S) => {
                         let dest = console::save(&base, path, &m)?;
                         saved = m.document()?;
@@ -294,7 +586,7 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                         if player.playing {
                             player.toggle()?;
                         }
-                        let dest = export(&m, path)?;
+                        let dest = export(&m, path, plugins)?;
                         v.notice = format!("WAV {}", dest.file_name().unwrap().to_string_lossy());
                         return Ok(());
                     }
@@ -303,11 +595,28 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                         player.playing = false;
                         return player.seek(0);
                     }
+                    _ if focus == 3 && !matches!(e, Event::DropFile { .. }) => {
+                        fx.handle(&e, &mut v.panel.rack)?;
+                        if fx.adjusting() {
+                            return Ok(());
+                        }
+                        fx = rack::History::default();
+                        if v.panel
+                            .rack
+                            .slots
+                            .iter()
+                            .zip(&m.nodes)
+                            .all(|(c, n)| *c == n.chain())
+                        {
+                            return Ok(());
+                        }
+                        candidate = v.panel.rack.apply(&m, &m.levels());
+                    }
                     Some(Keycode::Left) => return player.seek(pos.saturating_sub(SECOND)),
                     Some(Keycode::Right) => return player.seek(pos + SECOND),
                     Some(k @ (Keycode::Equals | Keycode::Plus | Keycode::Minus)) => {
                         v.bar
-                            .zoom(if k == Keycode::Minus { -1 } else { 1 }, pos, v.len);
+                            .disk_zoom(if k == Keycode::Minus { -1 } else { 1 }, pos, v.len);
                         return Ok(());
                     }
                     Some(k @ (Keycode::Comma | Keycode::Period)) => {
@@ -315,6 +624,44 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                         return Ok(());
                     }
                     Some(Keycode::G) => candidate.grid.snap = if m.grid.snap == 0 { 2 } else { 0 },
+                    _ if focus == 4 && !matches!(e, Event::DropFile { .. }) => {
+                        if matches!(
+                            e,
+                            Event::MouseButtonDown {
+                                x: 0..=145,
+                                y: 524..=570,
+                                ..
+                            }
+                        ) {
+                            v.notice = format!("MIDI {}", piano::export(&m, path)?);
+                            return Ok(());
+                        }
+                        match v
+                            .panel
+                            .roll
+                            .edit_event(&e, scale, |pcm| player.audition(pcm))?
+                        {
+                            Response::Apply(Edit::Notes(i, p)) => {
+                                candidate.nodes[i].source = crate::mix::Source::Midi(p);
+                                selected = Some((i, 0));
+                            }
+                            Response::Apply(Edit::NewMidi) => {
+                                candidate.midi_track("Keys")?;
+                                selected = Some((candidate.nodes.len() - 1, 0));
+                            }
+                            _ => {
+                                if let Event::MouseButtonDown {
+                                    x: x @ 208..=1000,
+                                    y: 79..=115,
+                                    ..
+                                } = e
+                                {
+                                    player.seek(scale.time(x as usize))?;
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
                     Some(k @ (Keycode::Up | Keycode::Down)) => {
                         let i = selected.context("select a track")?.0;
                         let gain = &mut candidate.nodes[i].level;
@@ -325,8 +672,22 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                             if player.playing {
                                 player.toggle()?;
                             }
-                            candidate.add_disk(path, Path::new(filename))?;
-                            selected = Some((candidate.nodes.len() - 1, 0));
+                            if crate::study::is_patch(filename) {
+                                let (updated, i) =
+                                    crate::study::candidate(&m, Path::new(filename), false)?;
+                                candidate = updated;
+                                focus = 4;
+                                selected = Some((i, 0));
+                                proposal = Some(i);
+                            } else {
+                                candidate.import(path, Path::new(filename), 0)?;
+                                focus = if crate::midi::is_midi(Path::new(filename)) {
+                                    4
+                                } else {
+                                    0
+                                };
+                                selected = Some((candidate.nodes.len() - 1, 0));
+                            }
                         }
                         Event::MouseWheel { y, .. } => {
                             v.top = v
@@ -338,14 +699,6 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                         _ => match v.timeline.handle(&e, v.top + 1, scale, pos) {
                             Response::Apply(Edit::Command(i, args)) => candidate.nodes[i]
                                 .edit(path, &args.iter().map(String::as_str).collect::<Vec<_>>())?,
-                            Response::Apply(Edit::Undo) => {
-                                candidate = undo.last().context("nothing to undo")?.clone();
-                                history = -1;
-                            }
-                            Response::Apply(Edit::Redo) => {
-                                candidate = redo.last().context("nothing to redo")?.clone();
-                                history = 1;
-                            }
                             Response::Pass => {
                                 if let Event::MouseButtonDown {
                                     mouse_btn: MouseButton::Left,
@@ -362,8 +715,12 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                         },
                     },
                 }
-                let mut mixer = Mixer::open(path, &candidate, false)?;
-                let mut next = View::load(&candidate, path, &mut mixer, Some(&v))?;
+                let mixer = Mixer::open(path, &candidate, false, plugins)?;
+                let mut next = View::load(&candidate, path, &mixer, Some(&v), plugins)?;
+                next.panel.view = focus;
+                if let Some(i) = proposal {
+                    next.panel.roll.focus(&candidate, &candidate.nodes[i].id)?;
+                }
                 next.timeline.selected = selected
                     .filter(|(i, _)| *i < candidate.nodes.len())
                     .map(|(i, j)| (i, j.min(next.timeline.clips[i].len().saturating_sub(1))));
@@ -378,7 +735,7 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                 let reader = ReadAhead::new(Source::Tracks(mixer))?;
                 player.reader = reader;
                 player.end = next.len;
-                player.seek(pos)?;
+                player.seek(if recorded { player.pos() } else { pos })?;
                 match history {
                     -1 => {
                         undo.pop();
@@ -399,15 +756,30 @@ pub fn run(path: &Path, base: Mix) -> Result<()> {
                 m = candidate;
                 dirty = data != saved;
                 v = next;
-                v.notice = if dirty { "Edited / S save" } else { "Saved" }.into();
+                v.notice = if proposal.is_some() {
+                    "Proposal / Space play / Z undo / S save copy"
+                } else if interrupted {
+                    "MIDI input lost / partial take"
+                } else if dirty {
+                    "Edited / S save"
+                } else {
+                    "Saved"
+                }
+                .into();
                 Ok(())
             })();
             if let Err(err) = action {
                 eprintln!("{err:#}");
+                if v.panel.view == 3 {
+                    fx = rack::History::default();
+                    v.panel.rack = rack::Rack::new(&m);
+                    v.panel.rack.span = v.len;
+                    v.panel.rack.discover(plugins)?;
+                }
                 v.notice = err.to_string();
             }
             repaint = true;
         }
-        thread::sleep(Duration::from_millis(8));
+        thread::sleep(Duration::from_millis(if take.is_some() { 2 } else { 8 }));
     }
 }

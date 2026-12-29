@@ -340,6 +340,12 @@ impl History {
                 candidate.grid = **g;
                 Some(0)
             }
+            Edit::Import(file) if crate::study::is_patch(file) => {
+                let (next, i) = crate::study::candidate(&candidate, Path::new(file), false)?;
+                selected = Some((i, 0));
+                candidate = next;
+                Some(i)
+            }
             Edit::Import(file) => {
                 candidate.import(path, Path::new(file), 0)?;
                 None
@@ -435,6 +441,10 @@ impl History {
             device.lock().cursor.solo = 0;
         }
         let focus = match edit {
+            Edit::Import(_) if changed.is_some() => {
+                p.view = 4;
+                changed
+            }
             Edit::NewMidi | Edit::Import(_) => Some(m.nodes.len()),
             Edit::Undo | Edit::Redo => changed,
             _ => None,

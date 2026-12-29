@@ -158,7 +158,10 @@ impl Node {
             Source::Bus | Source::Midi(_) => vec![],
         })
     }
-    fn first_effect(&self, binaries: &BTreeMap<String, &Path>) -> Result<Option<host::Effect>> {
+    pub(super) fn first_effect(
+        &self,
+        binaries: &BTreeMap<String, &Path>,
+    ) -> Result<Option<host::Effect>> {
         let effect = if let Some(insert) = &self.insert {
             if insert.bypassed {
                 None
@@ -322,11 +325,11 @@ impl Mix {
         }
     }
     pub fn import(&mut self, path: &Path, file: &Path, at: usize) -> Result<()> {
-        if self.on_disk() {
-            return self.add_disk(path, file);
-        }
         if crate::midi::is_midi(file) {
             return self.import_midi(file);
+        }
+        if self.on_disk() {
+            return self.add_disk(path, file);
         }
         let pcm = media::import(file)?;
         self.add_audio(

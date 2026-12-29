@@ -1,0 +1,207 @@
+//! A deliberately small, loss-detecting RPP interchange for 48 kHz stems.
+//! A project cannot request native code or resolve external/absolute paths.
+use crate::{
+    host::RATE,
+    mix::{Mix, Source, arrange::Clip},
+    project,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    fmt::Write as _,
+    io::Write,
+    path::{Component, Path},
+};
+
+fn seconds(frame: usize) -> f64 {
+    frame as f64 / f64::from(RATE)
+}
+
+pub fn export(src: &Path, out: &Path) -> Result<()> {
+    let mix = Mix::read(src)?;
+    mix.check(src)?;
+    let parent = |p: &Path| {
+        p.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()
+    };
+    ensure!(
+        parent(src)? == parent(out)?,
+        "keep RPP beside the WAV assets"
+    );
+    let g = mix.grid;
+    ensure!(g.changes.empty(), "tempo markers need a tempo envelope");
+    let mut text = format!(
+        "<REAPER_PROJECT 0.1 \"7.0/linux-x86_64\" 0\n  SAMPLERATE 48000 1 0\n  TEMPO {} {} {}\n",
+        g.bpm, g.beats, g.unit
+    );
+    for n in &mix.nodes {
+        let Source::Audio { sha256, frames } = &n.source else {
+            bail!("{}: render MIDI, buses and projects to WAV first", n.id)
+        };
+        ensure!(
+            n.output.as_deref() == Some("master") && n.sends.is_empty() && n.sidechain.is_none(),
+            "{}: unsupported routing",
+            n.id
+        );
+        ensure!(
+            n.insert.is_none() && n.after.is_empty() && n.trim.is_empty() && !n.bypass_original,
+            "{}: render FX and automation first",
+            n.id
+        );
+        ensure!(
+            n.arrangement.pan == 0.,
+            "{}: consolidate pan before export",
+            n.id
+        );
+        crate::mix::multitrack::file_source(src, sha256, *frames, true)?;
+        let clips = n.clips(src)?;
+        ensure!(!clips.is_empty(), "{}: empty track", n.id);
+        writeln!(
+            text,
+            "  <TRACK\n    NAME \"{}\"\n    VOLPAN {} 0 -1 -1 1\n    MUTESOLO {} 0 0",
+            n.id,
+            n.level,
+            u8::from(n.arrangement.mute)
+        )?;
+        for c in clips {
+            ensure!(
+                c.fade_in == 0 && c.fade_out == 0 && c.cross_in == 0,
+                "{}: render fades before export",
+                n.id
+            );
+            writeln!(
+                text,
+                "    <ITEM\n      POSITION {:.12}\n      LENGTH {:.12}\n      LOOP 0\n      FADEIN 1 0 0 1 0 0 0\n      FADEOUT 1 0 0 1 0 0 0\n      SOFFS {:.12}\n      <SOURCE WAVE\n        FILE \"asset-{sha256}.wav\"\n      >\n    >",
+                seconds(c.start),
+                seconds(c.frames),
+                seconds(c.offset)
+            )?;
+        }
+        writeln!(text, "  >")?;
+    }
+    text.push_str(">\n");
+    project::publish(out, false, |f| Ok(f.write_all(text.as_bytes())?))
+}
+
+fn frames(v: &str) -> Result<usize> {
+    let x = v.parse::<f64>()? * f64::from(RATE);
+    ensure!(
+        (0.0..=crate::mix::multitrack::LIMIT as f64).contains(&x),
+        "invalid RPP time"
+    );
+    Ok(x.round() as usize)
+}
+fn quoted(s: &str) -> Result<&str> {
+    s.strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .filter(|v| !v.contains('"'))
+        .context("use a double-quoted name")
+}
+#[derive(Default)]
+struct Stem {
+    name: String,
+    file: String,
+    level: Option<f32>,
+    mute: bool,
+    clips: Vec<Clip>,
+}
+pub fn import(src: &Path, dest: &Path) -> Result<()> {
+    ensure!(!dest.try_exists()?, "choose a new session");
+    let data = project::read_file(src, 4 * 1024 * 1024)?;
+    let mut m = Mix::empty();
+    m.enable_disk();
+    let mut stems = vec![];
+    let mut depth = 0;
+    let mut closed = false;
+    let mut track = Stem::default();
+    let mut clip = Clip::default();
+    let mut complete = false;
+    for (i, line) in std::str::from_utf8(&data)?.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        ensure!(!closed, "data after project");
+        let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let text = value.trim();
+        let fields: Vec<_> = text.split_whitespace().collect();
+        match (depth, key, fields.as_slice()) {
+            (0, "<REAPER_PROJECT", ["0.1", ..]) => depth = 1,
+            (1, "SAMPLERATE", ["48000", ..]) => {}
+            (1, "TEMPO", [bpm, beats, unit]) => {
+                m.grid.bpm = bpm.parse()?;
+                m.grid.beats = beats.parse()?;
+                m.grid.unit = unit.parse()?;
+                m.grid.validate()?;
+            }
+            (1, "<TRACK", _) => {
+                ensure!(stems.len() < 64, "track limit");
+                depth = 2;
+            }
+            (2, "NAME", _) => track.name = quoted(text)?.to_owned(),
+            (2, "VOLPAN", [gain, "0", "-1", "-1", "1"]) => track.level = Some(gain.parse()?),
+            (2, "MUTESOLO", [v @ ("0" | "1"), "0", "0"]) => track.mute = *v == "1",
+            (2, "<ITEM", []) => {
+                depth = 3;
+                clip = Clip::default();
+                complete = false;
+            }
+            (3, "POSITION", [v]) => clip.start = frames(v)?,
+            (3, "LENGTH", [v]) => clip.frames = frames(v)?,
+            (3, "SOFFS", [v]) => clip.offset = frames(v)?,
+            (3, "LOOP", ["0"]) | (3, "FADEIN" | "FADEOUT", ["1", "0", "0", "1", "0", "0", "0"]) => {
+            }
+            (3, "<SOURCE", ["WAVE"]) if !complete => depth = 4,
+            (4, "FILE", _) if !complete => {
+                let name = quoted(text)?;
+                ensure!(
+                    matches!(
+                        Path::new(name).components().collect::<Vec<_>>().as_slice(),
+                        [Component::Normal(_)]
+                    ) && !name.contains(['/', '\\', ':'])
+                        && name.to_ascii_lowercase().ends_with(".wav"),
+                    "require a sibling WAV"
+                );
+                ensure!(
+                    track.file.is_empty() || track.file == name,
+                    "one source WAV per track"
+                );
+                track.file = name.to_owned();
+                complete = true;
+            }
+            (4, ">", []) if complete => depth = 3,
+            (3, ">", []) if complete && clip.frames > 0 => {
+                ensure!(track.clips.len() < 1024, "clip limit");
+                track.clips.push(clip);
+                depth = 2;
+            }
+            (2, ">", []) if !track.clips.is_empty() => {
+                stems.push(std::mem::take(&mut track));
+                depth = 1;
+            }
+            (1, ">", []) => closed = true,
+            _ => bail!(
+                "unsupported or incomplete RPP field at line {}: {key}",
+                i + 1
+            ),
+        }
+    }
+    ensure!(closed && !stems.is_empty(), "incomplete RPP");
+    for t in stems {
+        let file = src.with_file_name(&t.file);
+        ensure!(
+            file.symlink_metadata()?.is_file(),
+            "need a regular sibling WAV"
+        );
+        m.add_disk(dest, &file)?;
+        let node = m.nodes.last_mut().unwrap();
+        if !t.name.is_empty() {
+            node.id = t.name;
+        }
+        node.level = t.level.unwrap_or(1.);
+        node.arrangement.mute = t.mute;
+        node.arrangement.clips = Some(t.clips);
+    }
+    m.publish_new(dest)
+}

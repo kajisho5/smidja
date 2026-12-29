@@ -47,7 +47,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
             ensure!(events <= 200000, "MIDI event limit");
             time += u64::from(ev.delta.as_int());
             at = ((time * PPQ as u64 + res / 2) / res) as usize;
-            ensure!(at <= 6_000 * PPQ, "MIDI too long");
+            ensure!(at <= 72_000 * PPQ, "MIDI too long");
             match ev.kind {
                 Kind::Meta(Meta::Tempo(v)) => {
                     let micros = v.as_int();

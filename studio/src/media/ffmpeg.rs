@@ -149,3 +149,82 @@ pub(super) fn import(data: &[u8]) -> Result<Vec<Frame>> {
         })
         .collect()
 }
+
+/// A local video export backend. All paths used by the encoder are fixed
+/// inside a private directory. Preserve the rendered stereo PCM verbatim.
+pub(crate) fn video(
+    src: &std::path::Path,
+    out: &std::path::Path,
+    layout: &str,
+    captions: &str,
+    plugins: &[&str],
+) -> Result<()> {
+    use crate::{mix::Mix, project};
+    use std::{fs, path::Path};
+    ensure!(
+        !out.try_exists()?
+            && out
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("mkv")),
+        "choose a new .mkv file"
+    );
+    let (w, h, width, height, n) = match layout {
+        "landscape" => (1280, 720, 800, 360, 2),
+        "portrait" => (720, 1280, 400, 640, 4),
+        _ => bail!("choose landscape or portrait"),
+    };
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = tempfile::tempdir_in(parent)?;
+    if captions != "-" {
+        let data = project::read_file(Path::new(captions), 1024 * 1024)?;
+        std::str::from_utf8(&data)?;
+        fs::write(dir.path().join("captions.srt"), data)?;
+    }
+    Mix::read(src)?.export(src, &dir.path().join("mix.wav"), plugins)?;
+    let filter = format!(
+        "[0:a]asetnsamples=n=1600:p=1,showwaves=s={width}x{height}:n={n}:mode=cline:colors=0x88e2bc|0xffb182:split_channels=1:draw=full,settb=1/30,setpts=N,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,format=yuv420p[v]"
+    );
+    let mut cmd = Command::new("ffmpeg");
+    cmd.current_dir(dir.path()).args([
+        "-nostdin", "-v", "error", "-n", "-f", "wav", "-i", "mix.wav",
+    ]);
+    if captions != "-" {
+        cmd.args([
+            "-f",
+            "srt",
+            "-i",
+            "captions.srt",
+            "-map",
+            "1:s:0",
+            "-c:s",
+            "srt",
+            "-disposition:s:0",
+            "default",
+        ]);
+    }
+    let status = cmd
+        .args([
+            "-filter_complex",
+            &filter,
+            "-map",
+            "[v]",
+            "-map",
+            "0:a:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-c:a",
+            "copy",
+            "video.mkv",
+        ])
+        .status()?;
+    ensure!(status.success(), "waveform video export failed");
+    fs::hard_link(dir.path().join("video.mkv"), out)?;
+    Ok(())
+}

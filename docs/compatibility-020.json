@@ -1,0 +1,176 @@
+[
+  {
+    "version": "0.15",
+    "example": "band",
+    "session_sha256": "d7984e447054b0cc7ba76d7a7de633a4228a96ee2bbb2569c5e6dc3684fe757d",
+    "open": {
+      "frames": 331200,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "edited": {
+      "frames": 331200,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "reset": {
+      "frames": 331200,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    }
+  },
+  {
+    "version": "0.16",
+    "example": "join",
+    "session_sha256": "0ed7b7429f513531f6a123b0618a8fef4b6b615f35a54acb5ab31cf8d9ba24f0",
+    "open": {
+      "frames": 290400,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "edited": {
+      "frames": 290400,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "reset": {
+      "frames": 290400,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    }
+  },
+  {
+    "version": "0.17",
+    "example": "combined",
+    "session_sha256": "75c6f623376d003747d392dc6972d85b1947811612e992d9bd263a1ded894ac3",
+    "open": {
+      "frames": 216000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "edited": {
+      "frames": 216000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "reset": {
+      "frames": 216000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    }
+  },
+  {
+    "version": "0.18",
+    "example": "expression-fx",
+    "session_sha256": "8125c8ef748577580396b2a21dc336f2e24e7037a086351e3b8aeed7970a0431",
+    "open": {
+      "frames": 216000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "edited": {
+      "frames": 216000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "reset": {
+      "frames": 216000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    }
+  },
+  {
+    "version": "0.19",
+    "example": "tempo-fx",
+    "session_sha256": "0937bce51da6aad8f35d8c0fda2d04fa8fa81c9b16d7b86445133ca25d8a0f93",
+    "open": {
+      "frames": 264000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "edited": {
+      "frames": 264000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "reset": {
+      "frames": 264000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    }
+  },
+  {
+    "version": "0.19",
+    "example": "disk",
+    "session_sha256": "3f46673fb8fcac55125468508d54f6045066649da2fbfb5c98f225e7909824f1",
+    "open": {
+      "frames": 206400,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "edited": {
+      "frames": 206400,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "reset": {
+      "frames": 206400,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    }
+  }
+]

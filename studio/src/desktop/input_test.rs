@@ -133,17 +133,135 @@ fn keyboard_and_disk_windows() -> Result<()> {
             Keycode::S,
             Keycode::E,
             Keycode::Escape,
-            Keycode::Escape,
         ] {
             std::thread::sleep(Duration::from_millis(105));
             sender.push_event(key(k)).unwrap();
         }
     });
-    stream::tracks::run(path, m)?;
+    stream::tracks::run(path, m, &[])?;
     controller.join().unwrap();
     let saved = Mix::read(Path::new("disk-001.json"))?;
     assert_eq!(saved.nodes[0].clips(path)?.len(), 2);
     assert!(saved.nodes[0].arrangement.mute);
     assert_eq!(crate::audio::decode(&std::fs::read("disk-001.wav")?)?, pcm);
+    let mut port = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("test-port")?;
+    let sender = events.event_sender();
+    let controller = std::thread::spawn(move || {
+        let wait = || std::thread::sleep(Duration::from_millis(150));
+        for k in [Keycode::N, Keycode::B] {
+            wait();
+            sender.push_event(key(k)).unwrap();
+        }
+        for data in [
+            [0x90, 60, 96],
+            [0xb0, 64, 127],
+            [0x80, 60, 0],
+            [0xe0, 0, 96],
+            [0xb0, 64, 0],
+        ] {
+            wait();
+            port.write_all(&data).unwrap();
+        }
+        for k in [Keycode::B, Keycode::V, Keycode::Z, Keycode::Y, Keycode::F4] {
+            wait();
+            sender.push_event(key(k)).unwrap();
+        }
+        wait();
+        sender
+            .push_event(Event::MouseButtonDown {
+                timestamp: 0,
+                window_id: 1,
+                which: 0,
+                mouse_btn: MouseButton::Left,
+                clicks: 1,
+                x: 498,
+                y: 110,
+            })
+            .unwrap();
+        for k in [
+            Keycode::T,
+            Keycode::S,
+            Keycode::I,
+            Keycode::E,
+            Keycode::Escape,
+        ] {
+            wait();
+            sender.push_event(key(k)).unwrap();
+        }
+    });
+    let eq = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plugins/eq/build/SMIDJA EQ.clap"
+    );
+    stream::tracks::run(path, Mix::read(path)?, &[eq])?;
+    controller.join().unwrap();
+    let saved = Mix::read(Path::new("disk-002.json"))?;
+    let Source::Midi(part) = &saved.nodes[2].source else {
+        panic!()
+    };
+    assert_eq!(part.notes.len(), 1);
+    assert_eq!(part.voice, crate::midi::Voice::Bass);
+    assert_eq!(part.controls[1].value, crate::midi::Change::Bend(4096));
+    assert!(saved.nodes[2].insert.is_some());
+    assert!(Path::new("disk-001.mid").is_file());
+    saved.disk_export(path, Path::new("reload.wav"), &[eq])?;
+    assert_eq!(std::fs::read("disk-002.wav")?, std::fs::read("reload.wav")?);
+    check_proposal_history(&sdl)?;
+    Ok(())
+}
+
+fn check_proposal_history(sdl: &sdl2::Sdl) -> Result<()> {
+    let src = Path::new("exercise.json");
+    let mut m = Mix::empty();
+    m.import_midi(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/tempo.musicxml"
+    )))?;
+    m.publish_new(src)?;
+    let original = m.document()?;
+    crate::study::run(
+        "score-preview",
+        src,
+        "Keys",
+        1,
+        1,
+        Path::new("proposal"),
+        &["set", "1", "0", "1920", "60", "60"],
+    )?;
+    let file = Path::new("proposal/patch.json");
+    crate::study::apply(src, file, Path::new("applied.json"), false)?;
+    let expected = Mix::read(Path::new("applied.json"))?.document()?;
+    let mut player = Player::new(&m, m.render(src, &[])?);
+    let mut panel = super::panel(&m, &player);
+    panel.timeline = arrange::Timeline::load(&m, src)?;
+    let (graph, owners, seek) = engine::Engine::prepare(&m, src, &[])?;
+    let mut engine = engine::Engine::default();
+    engine.active = owners;
+    engine.seek = Some(seek);
+    player.graph = Some(graph);
+    let mut audio = player.open(sdl)?;
+    let mut history = arrange::History::default();
+    let import = || arrange::Edit::Import(file.to_str().unwrap().into());
+    for (edit, valid, doc) in [
+        (import(), true, &expected),
+        (import(), false, &expected),
+        (arrange::Edit::Undo, true, &original),
+        (arrange::Edit::Redo, true, &expected),
+    ] {
+        let result = history.apply(
+            edit,
+            &mut panel,
+            &mut m,
+            (src, &[]),
+            &mut audio,
+            &mut engine,
+        );
+        assert_eq!(result.is_ok(), valid, "{result:?}");
+        assert_eq!(m.document()?, *doc);
+    }
+    engine.finish(&mut audio.close_and_get_callback());
     Ok(())
 }

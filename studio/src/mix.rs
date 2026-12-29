@@ -1,6 +1,5 @@
 //! Each track pins a sibling project revision. Routing lives outside the editable songs.
 pub mod arrange;
-#[cfg(feature = "desktop")]
 pub mod graph;
 pub mod grid;
 pub mod multitrack;
@@ -249,6 +248,9 @@ impl Mix {
         self.save_copy(source, dest, &copy)
     }
     // A fixed summation order makes display reordering inaudible.
+    pub fn check(&self, path: &Path) -> Result<()> {
+        self.plan(path).map(|_| ())
+    }
     fn plan(&self, path: &Path) -> Result<(Vec<&Node>, Inputs<'_>)> {
         ensure!(
             matches!(self.version, 1 | 2) && (1..=64).contains(&self.nodes.len()),
@@ -263,15 +265,8 @@ impl Mix {
             n.arrangement.check(matches!(n.source, Source::Bus))?;
             if self.on_disk() {
                 ensure!(
-                    matches!(n.source, Source::Audio { .. })
-                        && n.insert.is_none()
-                        && n.after.is_empty()
-                        && n.sidechain.is_none()
-                        && n.output.as_deref() == Some("master")
-                        && n.sends.is_empty()
-                        && n.trim.is_empty()
-                        && !n.bypass_original,
-                    "disk sessions require plain audio routed to master"
+                    !matches!(n.source, Source::Track { .. }),
+                    "disk tracks must use imported media"
                 );
             }
             let limit = if self.on_disk() {
@@ -292,6 +287,18 @@ impl Mix {
                 );
             }
             crate::automation::validate(&n.trim, 0., 4.)?;
+            let lanes = n
+                .insert
+                .iter()
+                .chain(&n.after)
+                .flat_map(|i| i.automation.values());
+            ensure!(
+                std::iter::once(&n.trim).chain(lanes).all(|lane| lane
+                    .last()
+                    .is_none_or(|p| p.frame < limit + audio::MAX_TAIL)),
+                "automation exceeds session length"
+            );
+
             ensure!(pending.insert(n.id.as_str(), n).is_none(), "duplicate name");
             ensure!(
                 !n.bypass_original || (n.insert.is_none() && !matches!(n.source, Source::Bus)),
@@ -311,7 +318,10 @@ impl Mix {
                 }
                 Source::Midi(ref p) => {
                     ensure!(n.arrangement.clips.is_none(), "MIDI uses notes");
-                    p.validate(self.grid)?;
+                    ensure!(
+                        p.validate(self.grid)? <= limit,
+                        "MIDI exceeds session length"
+                    );
                 }
                 Source::Audio { frames, .. } => {
                     ensure!((1..=limit).contains(&frames), "invalid audio length")
@@ -358,6 +368,19 @@ impl Mix {
             order.push(node);
         }
         Ok((order, inputs))
+    }
+    pub fn export(&self, path: &Path, out: &Path, plugins: &[&str]) -> Result<()> {
+        if self.on_disk() {
+            return self.disk_export(path, out, plugins);
+        }
+        let result = self.render(path, plugins)?;
+        project::publish(out, false, |f| audio::encode(f, &result.master))?;
+        println!(
+            "{} stems, {} frames",
+            result.stems.len(),
+            result.master.len()
+        );
+        Ok(())
     }
     pub fn render(&self, path: &Path, plugins: &[&str]) -> Result<Render> {
         ensure!(!self.on_disk(), "use the streaming mixer for disk sessions");
