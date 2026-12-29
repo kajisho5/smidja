@@ -254,7 +254,7 @@ struct Stream {
     running: bool,
     refills: usize,
     preview: Option<usize>,
-    keyboard: Option<Box<crate::midi::input::Keyboard>>,
+    keyboard: Option<Vec<crate::midi::input::Keyboard>>,
 }
 impl Stream {
     fn new(src: Source, sdl: &sdl2::Sdl, start: usize, end: usize) -> Result<Self> {
@@ -482,7 +482,9 @@ impl Stream {
             }
             let n = data.len();
             if let Some(keyboard) = &mut self.keyboard {
-                keyboard.mix(data.as_flattened_mut());
+                for port in keyboard {
+                    port.mix(data.as_flattened_mut());
+                }
             }
             for v in data.as_flattened_mut() {
                 *v = v.clamp(-1., 1.)

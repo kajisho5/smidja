@@ -45,7 +45,7 @@ jobs:
       - name: Test regression detection and build the editors
         run: |
           (cd candidate/studio && cargo test --locked --release --features desktop --example performance)
-          (cd candidate/studio && cargo test --locked --release --features desktop --bin smidja desktop::stream::)
+          (cd candidate/studio && cargo test --locked --release --features desktop --bin smidja -- desktop::stream:: midi::)
           (cd reference/studio && cargo build --locked --release --features desktop --bin smidja)
           (cd candidate/studio && cargo build --locked --release --features desktop --bin smidja --example performance)
           (cd candidate/studio && cargo test --locked --release --features desktop --test session full_)

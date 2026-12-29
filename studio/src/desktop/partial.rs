@@ -30,7 +30,9 @@ pub fn writer<T: Send + 'static>(
     rx: Receiver<Packet>,
     finish: impl FnOnce(Partial) -> Result<T> + Send + 'static,
 ) -> Result<thread::JoinHandle<Result<T>>> {
-    writers(path, rx, 1, move |mut files| finish(files.pop().unwrap()))
+    writers(path, rx, vec![false], move |mut files| {
+        finish(files.pop().unwrap())
+    })
 }
 
 pub const MAX_INPUTS: usize = 8;
@@ -40,9 +42,10 @@ pub const MAX_INPUTS: usize = 8;
 pub fn writers<T: Send + 'static>(
     path: &Path,
     rx: Receiver<Packet>,
-    channels: usize,
+    stereo: Vec<bool>,
     finish: impl FnOnce(Vec<Partial>) -> Result<T> + Send + 'static,
 ) -> Result<thread::JoinHandle<Result<T>>> {
+    let channels = stereo.len() + stereo.iter().filter(|&&pair| pair).count();
     ensure!(
         (1..=MAX_INPUTS).contains(&channels),
         "invalid capture width"
@@ -51,8 +54,8 @@ pub fn writers<T: Send + 'static>(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut tracks = Vec::with_capacity(channels);
-    for _ in 0..channels {
+    let mut tracks = Vec::with_capacity(stereo.len());
+    for _ in &stereo {
         let tmp = tempfile::Builder::new()
             .prefix("Mic-partial-")
             .suffix(".wav")
@@ -66,7 +69,7 @@ pub fn writers<T: Send + 'static>(
     thread::Builder::new()
         .name("smidja-take".into())
         .spawn(move || {
-            let mut outputs = Vec::with_capacity(channels);
+            let mut outputs = Vec::with_capacity(stereo.len());
             for (tmp, wav) in tracks {
                 let (file, path) = tmp.keep()?;
                 outputs.push((
@@ -86,18 +89,20 @@ pub fn writers<T: Send + 'static>(
                 );
                 let frames = count / channels;
                 n += frames;
-                for (ch, (part, wav)) in outputs.iter_mut().enumerate() {
+                let mut ch = 0;
+                for (&pair, (part, wav)) in stereo.iter().zip(&mut outputs) {
                     for frame in packet[..count].chunks_exact(channels) {
                         wav.write_sample(frame[ch])?;
-                        wav.write_sample(frame[ch])?;
+                        wav.write_sample(frame[ch + usize::from(pair)])?;
                     }
+                    ch += 1 + usize::from(pair);
                     if n % (RATE as usize) < frames {
                         wav.flush()?;
                         part.file.sync_data()?;
                     }
                 }
             }
-            let mut files = Vec::with_capacity(channels);
+            let mut files = Vec::with_capacity(stereo.len());
             for (mut part, wav) in outputs {
                 wav.finalize()?;
                 if n == 0 {

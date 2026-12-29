@@ -7,13 +7,14 @@ pub(super) struct Monitor {
     pub solo: Vec<usize>,
     pub arm: Vec<usize>,
     // Explicit inputs stay put when an earlier row is disarmed.
+    stereo: std::collections::BTreeSet<usize>,
     pins: std::collections::BTreeMap<usize, usize>,
 }
 
 pub(super) enum Control {
     Solo(usize),
     Arm(usize),
-    Pin(usize, usize),
+    Pin(usize, usize, bool),
     ClearSolo,
     ClearArm,
 }
@@ -21,7 +22,7 @@ pub(super) enum Control {
 impl Monitor {
     /// (row, physical input), both zero-based, in take order.
     pub(super) fn routes(&self) -> Vec<(usize, usize)> {
-        let mut free = (0..partial::MAX_INPUTS).filter(|ch| !self.pins.values().any(|n| n == ch));
+        let mut free = (0..partial::MAX_INPUTS).filter(|&ch| !self.occupied(ch, None));
         self.arm
             .iter()
             .map(|&row| {
@@ -35,20 +36,42 @@ impl Monitor {
             .collect()
     }
 
-    pub(super) fn assign(&mut self, row: usize, pin: Option<usize>) -> Result<usize> {
-        if let Some(ch) = pin {
-            ensure!(ch < partial::MAX_INPUTS, "Invalid input");
-            ensure!(
-                !self
-                    .pins
-                    .iter()
-                    .any(|(&other, &used)| other != row && used == ch),
-                "Input {} already pinned",
-                ch + 1
-            );
+    pub(super) fn sources(&self) -> Vec<(usize, [usize; 2])> {
+        self.routes()
+            .into_iter()
+            .map(|(r, ch)| (r, [ch, ch + usize::from(self.stereo.contains(&r))]))
+            .collect()
+    }
+    fn occupied(&self, ch: usize, except: Option<usize>) -> bool {
+        self.pins.iter().any(|(&r, &first)| {
+            Some(r) != except && (ch == first || self.stereo.contains(&r) && ch == first + 1)
+        })
+    }
+    pub(super) fn assign(&mut self, row: usize, pin: Option<usize>, stereo: bool) -> Result<usize> {
+        ensure!(
+            !stereo || pin.is_some_and(|c| c.is_multiple_of(2)),
+            "Choose a stereo pair 1-4"
+        );
+        if let Some(first) = pin {
+            ensure!(first < partial::MAX_INPUTS, "Invalid input");
+            for ch in first..=first + usize::from(stereo) {
+                ensure!(
+                    !self.occupied(ch, Some(row)),
+                    "Input {} already pinned",
+                    ch + 1
+                );
+            }
+        }
+        let used = self.arm.len() + self.stereo.len() + usize::from(!self.arm.contains(&row))
+            - usize::from(self.stereo.contains(&row))
+            + usize::from(stereo);
+        ensure!(used <= partial::MAX_INPUTS, "Up to 8 inputs");
+        if stereo {
+            self.stereo.insert(row);
+        } else {
+            self.stereo.remove(&row);
         }
         if !self.arm.contains(&row) {
-            ensure!(self.arm.len() < partial::MAX_INPUTS, "Up to 8 inputs");
             self.arm.push(row);
         }
         if let Some(ch) = pin {
@@ -64,10 +87,12 @@ impl Monitor {
     pub(super) fn disarm(&mut self, row: usize) {
         self.arm.retain(|&r| r != row);
         self.pins.remove(&row);
+        self.stereo.remove(&row);
     }
     pub(super) fn clear_arms(&mut self) {
         self.arm.clear();
         self.pins.clear();
+        self.stereo.clear();
     }
 }
 
@@ -94,6 +119,9 @@ impl View {
                     monitor.arm.push(i);
                     if let Some(&input) = self.monitor.pins.get(&row) {
                         monitor.pins.insert(i, input);
+                        if self.monitor.stereo.contains(&row) {
+                            monitor.stereo.insert(i);
+                        }
                     }
                 }
             }
@@ -126,7 +154,11 @@ impl View {
                     Keycode::Num8,
                 ];
                 if let Some(ch) = digits.iter().position(|&k| k == key) {
-                    return Some(Control::Pin(selected?, ch));
+                    return Some(Control::Pin(
+                        selected?,
+                        if clear { 2 * ch } else { ch },
+                        clear,
+                    ));
                 }
                 match key {
                     Keycode::J if clear => Some(Control::ClearSolo),
@@ -186,7 +218,16 @@ impl View {
         if self.monitor.pins.contains_key(&i) {
             to.line(at(123., y + 39.), at(147., y + 39.), 2., ALARM);
         }
-        let name = channel.map_or_else(|| "R".to_string(), |c| format!("R{}", c + 1));
+        let name = channel.map_or_else(
+            || "R".to_string(),
+            |c| {
+                if self.monitor.stereo.contains(&i) {
+                    format!("{}/{}", c + 1, c + 2)
+                } else {
+                    format!("R{}", c + 1)
+                }
+            },
+        );
         for (x, key, on) in [
             (110., "S", self.monitor.solo.contains(&i)),
             (135., name.as_str(), channel.is_some()),
@@ -243,23 +284,41 @@ mod tests {
     #[test]
     fn explicit_inputs_survive_removal_and_never_share_a_channel() -> Result<()> {
         let mut m = Monitor::default();
-        m.assign(1, None)?;
-        m.assign(2, None)?;
-        m.assign(3, Some(0))?;
-        m.assign(4, Some(7))?;
+        m.assign(1, None, false)?;
+        m.assign(2, None, false)?;
+        m.assign(3, Some(0), false)?;
+        m.assign(4, Some(7), false)?;
         assert_eq!(m.routes(), [(1, 1), (2, 2), (3, 0), (4, 7)]);
-        assert!(m.assign(5, Some(7)).is_err());
-        assert!(m.assign(5, Some(8)).is_err());
+        assert!(m.assign(5, Some(7), false).is_err());
+        assert!(m.assign(5, Some(8), false).is_err());
         m.disarm(1);
         assert_eq!(m.routes(), [(2, 1), (3, 0), (4, 7)]);
         m.disarm(3);
         assert_eq!(m.routes(), [(2, 0), (4, 7)]);
         for i in 10..16 {
-            m.assign(i, None)?;
+            m.assign(i, None, false)?;
         }
-        assert!(m.assign(16, None).is_err());
+        assert!(m.assign(16, None, false).is_err());
         m.clear_arms();
-        assert_eq!(m.assign(3, None)?, 0);
+        assert_eq!(m.assign(3, None, false)?, 0);
+        Ok(())
+    }
+    #[test]
+    fn stereo_pair_reserves_both_sides_atomically() -> Result<()> {
+        let mut m = Monitor::default();
+        m.assign(2, None, false)?;
+        m.assign(1, Some(0), true)?;
+        assert_eq!(m.sources(), [(2, [2, 2]), (1, [0, 1])]);
+        assert!(m.assign(3, Some(1), false).is_err());
+        assert!(m.assign(3, Some(7), true).is_err());
+        m.assign(4, Some(6), true)?;
+        m.assign(5, Some(4), true)?;
+        m.assign(6, None, false)?;
+        let before = m.sources();
+        assert!(m.assign(7, None, false).is_err());
+        assert_eq!(m.sources(), before);
+        m.assign(1, Some(0), false)?;
+        assert_eq!(m.sources()[0], (2, [1, 1]));
         Ok(())
     }
     #[test]

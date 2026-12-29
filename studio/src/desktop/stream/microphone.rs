@@ -19,7 +19,8 @@ struct Input {
     channels: usize,
     selected: Vec<usize>,
     inputs: ChannelMeters,
-    send: SyncSender<Packet>,
+    pairs: Vec<[usize; 2]>,
+    send: Option<SyncSender<Packet>>,
     phones: Option<headphones::Return>,
     frames: usize,
     skip: usize,
@@ -39,16 +40,19 @@ impl AudioCallback for Input {
         let outputs = self.selected.len();
         let packet = PACKET / outputs * width;
         if let Some(r) = &mut self.phones {
-            // Monitor a mono fold-down, keeping the original channels for disk.
+            // Average tracks, preserving stereo and centring mono tracks.
             for samples in data.chunks(packet) {
-                let mut mono = [0.; PACKET];
-                for (dst, frame) in mono.iter_mut().zip(samples.chunks_exact(width)) {
-                    *dst = self.selected.iter().map(|&ch| frame[ch]).sum::<f32>() / outputs as f32;
-                    if !dst.is_finite() {
-                        *dst = 0.;
+                let mut cue = [[0.; 2]; PACKET];
+                for (dst, frame) in cue.iter_mut().zip(samples.chunks_exact(width)) {
+                    for [l, r] in &self.pairs {
+                        dst[0] += frame[*l];
+                        dst[1] += frame[*r];
+                    }
+                    for v in dst {
+                        *v /= self.pairs.len() as f32;
                     }
                 }
-                r.monitor(&mono[..samples.len() / width]);
+                r.monitor(&cue[..samples.len() / width]);
             }
         }
         let frames = data.len() / width;
@@ -69,7 +73,12 @@ impl AudioCallback for Input {
                     *v = frame[ch];
                 }
             }
-            if !buf[..n].iter().all(|v| v.is_finite()) || self.send.try_send((buf, n)).is_err() {
+            if !buf[..n].iter().all(|v| v.is_finite())
+                || self
+                    .send
+                    .as_ref()
+                    .is_some_and(|send| send.try_send((buf, n)).is_err())
+            {
                 self.lost = true;
                 break;
             }
@@ -92,9 +101,9 @@ type Takes = Vec<(String, usize)>;
 fn writer(
     path: &Path,
     rx: Receiver<Packet>,
-    channels: usize,
+    stereo: Vec<bool>,
 ) -> Result<thread::JoinHandle<Result<Takes>>> {
-    partial::writers(path, rx, channels, |partials| {
+    partial::writers(path, rx, stereo, |partials| {
         partials
             .into_iter()
             .map(|partial| {
@@ -238,6 +247,126 @@ pub(super) fn draw_inputs(to: &mut Sheet, inputs: &Levels) {
     }
 }
 
+fn open_device(
+    audio: &sdl2::AudioSubsystem,
+    routes: &[(usize, [usize; 2])],
+    send: Option<SyncSender<Packet>>,
+    phones: Option<headphones::Return>,
+    limit: usize,
+) -> Result<(AudioDevice<Input>, Levels)> {
+    let mut pairs: Vec<_> = routes.iter().map(|r| r.1).collect();
+    if pairs.is_empty() {
+        pairs.push([0, 0]);
+    }
+    let mut selected = vec![];
+    let mut inputs = Levels::default();
+    for &[l, r] in &pairs {
+        for &ch in &[l, r][..1 + usize::from(l != r)] {
+            ensure!(
+                ch < partial::MAX_INPUTS && inputs[ch].is_none(),
+                "Invalid input assignment"
+            );
+            selected.push(ch);
+            inputs[ch] = Some(Level::default());
+        }
+    }
+    let channels = selected.iter().max().unwrap() + 1;
+    let device = audio
+        .open_capture(
+            None,
+            &AudioSpecDesired {
+                freq: Some(RATE as i32),
+                channels: Some(channels as u8),
+                samples: Some(PACKET as u16),
+            },
+            move |_| Input {
+                channels,
+                selected,
+                pairs,
+                inputs: Default::default(),
+                send,
+                phones,
+                frames: 0,
+                limit,
+                skip: 0,
+                lost: false,
+                meter: Meter::default(),
+                pending_peak: 0.,
+            },
+        )
+        .map_err(Error::msg)?;
+    ensure!(
+        device.spec().freq == RATE as i32 && device.spec().channels as usize == channels,
+        "Need {channels} inputs at 48 kHz"
+    );
+    Ok((device, inputs))
+}
+fn levels(input: &mut Input, levels: &mut Levels, stalled: bool) -> Level {
+    for (ch, level) in levels.iter_mut().enumerate() {
+        if let Some(meter) = level {
+            *meter = Level::new(
+                std::mem::take(&mut input.inputs.peaks[ch]),
+                input.inputs.meters[ch],
+                stalled,
+            );
+        }
+    }
+    Level::new(
+        std::mem::take(&mut input.pending_peak),
+        input.meter,
+        stalled,
+    )
+}
+
+/// Input check never creates a writer, project edit or master output route.
+pub(super) struct Check {
+    device: AudioDevice<Input>,
+    feed: Option<headphones::Feed>,
+    progress: (usize, Instant),
+    updated: Instant,
+    pub inputs: Levels,
+}
+impl Check {
+    pub fn open(sdl: &sdl2::Sdl, routes: &[(usize, [usize; 2])]) -> Result<Self> {
+        let (feed, phones) = headphones::Feed::open()?.unzip();
+        let audio = sdl.audio().map_err(Error::msg)?;
+        let (device, inputs) = open_device(&audio, routes, None, phones, usize::MAX)?;
+        device.resume();
+        Ok(Self {
+            device,
+            feed,
+            progress: (0, Instant::now()),
+            updated: Instant::now(),
+            inputs,
+        })
+    }
+    pub fn poll(&mut self) -> Result<Option<Level>> {
+        if self.updated.elapsed() < Duration::from_millis(100) {
+            return Ok(None);
+        }
+        self.updated = Instant::now();
+        ensure!(
+            !self
+                .feed
+                .as_ref()
+                .is_some_and(|f| f.failed.load(std::sync::atomic::Ordering::Relaxed)),
+            "Cue output interrupted"
+        );
+        let mut input = self.device.lock();
+        if input.frames != self.progress.0 {
+            self.progress = (input.frames, self.updated);
+        }
+        ensure!(
+            !input.lost && self.progress.1.elapsed() < Duration::from_secs(2),
+            "Check input device"
+        );
+        Ok(Some(levels(
+            &mut input,
+            &mut self.inputs,
+            self.progress.1.elapsed() > Duration::from_millis(300),
+        )))
+    }
+}
 pub(super) struct Mic {
     device: AudioDevice<Input>,
     writer: thread::JoinHandle<Result<Takes>>,
@@ -258,7 +387,7 @@ impl Mic {
         sdl: &sdl2::Sdl,
         path: &Path,
         mix: &Mix,
-        routes: &[(usize, usize)],
+        routes: &[(usize, [usize; 2])],
         p: &mut Stream,
         punch: Option<Cycle>,
     ) -> Result<Self> {
@@ -276,22 +405,12 @@ impl Mic {
         } else {
             start
         };
-        let (armed, mut selected): (Vec<_>, Vec<_>) = routes.iter().copied().unzip();
-        if selected.is_empty() {
-            selected.push(0);
-        }
-        for (index, &ch) in selected.iter().enumerate() {
-            ensure!(
-                ch < partial::MAX_INPUTS && !selected[..index].contains(&ch),
-                "Invalid input assignment"
-            );
-        }
-        let channels = selected.iter().max().unwrap() + 1;
-        let outputs = selected.len();
-        let mut inputs = Levels::default();
-        for &ch in &selected {
-            inputs[ch] = Some(Level::default());
-        }
+        let armed: Vec<_> = routes.iter().map(|r| r.0).collect();
+        let stereo = if routes.is_empty() {
+            vec![false]
+        } else {
+            routes.iter().map(|(_, [l, r])| l != r).collect()
+        };
         let mut capacity = if armed.is_empty() {
             crate::mix::MAX_NODES - mix.nodes.len()
         } else {
@@ -316,35 +435,9 @@ impl Mic {
         let (feed, phones) = headphones::Feed::open()?.unzip();
         let (send, rx) = mpsc::sync_channel(256);
         let audio = sdl.audio().map_err(Error::msg)?;
-        let mut device = audio
-            .open_capture(
-                None,
-                &AudioSpecDesired {
-                    freq: Some(RATE as i32),
-                    channels: Some(channels as u8),
-                    samples: Some(PACKET as u16),
-                },
-                move |_| Input {
-                    channels,
-                    selected,
-                    inputs: Default::default(),
-                    send,
-                    phones,
-                    frames: 0,
-                    limit,
-                    skip: 0,
-                    lost: false,
-                    meter: Meter::default(),
-                    pending_peak: 0.,
-                },
-            )
-            .map_err(Error::msg)?;
-        ensure!(
-            device.spec().freq == RATE as i32 && device.spec().channels as usize == channels,
-            "Need {channels} inputs at 48 kHz"
-        );
+        let (mut device, inputs) = open_device(&audio, routes, Some(send), phones, limit)?;
         device.lock().skip = latency::offset(&audio, device.spec().samples)?;
-        let writer = writer(path, rx, outputs)?;
+        let writer = writer(path, rx, stereo)?;
         p.activate();
         p.end = punch.map_or(LIMIT, |c| c.last);
         p.seek(playback)?;
@@ -380,17 +473,11 @@ impl Mic {
             self.progress = (input.frames, Instant::now());
         }
         if self.updated.elapsed() >= Duration::from_millis(100) {
-            self.level = Level::new(
-                std::mem::take(&mut input.pending_peak),
-                input.meter,
+            self.level = levels(
+                &mut input,
+                &mut self.inputs,
                 self.active && self.progress.1.elapsed() > Duration::from_millis(300),
             );
-            for (ch, level) in self.inputs.iter_mut().enumerate() {
-                if let Some(meter) = level {
-                    let peak = std::mem::take(&mut input.inputs.peaks[ch]);
-                    *meter = Level::new(peak, input.inputs.meters[ch], self.level.stalled);
-                }
-            }
             self.updated = Instant::now();
         }
         self.lost = input.lost
@@ -481,17 +568,42 @@ impl Mic {
 mod tests {
     use super::*;
     #[test]
+    fn one_stereo_pair_and_one_mono_share_the_same_frames() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("mix.json");
+        let (tx, rx) = mpsc::sync_channel(8);
+        let handle = writer(&path, rx, vec![true, false])?;
+        for n in [170, 1, 37] {
+            let mut data = [0.; PACKET];
+            for frame in data[..3 * n].as_chunks_mut::<3>().0 {
+                *frame = [0.5, -0.125, 0.25];
+            }
+            tx.send((data, n * 3))?;
+        }
+        drop(tx);
+        let files = handle.join().unwrap()?;
+        assert_eq!(files.len(), 2);
+        for ((hash, n), frame) in files.into_iter().zip([[0.5, -0.125], [0.25, 0.25]]) {
+            assert_eq!(n, 208);
+            let wav = path.with_file_name(format!("asset-{hash}.wav"));
+            assert_eq!(Source::media(&wav)?.read(0, n)?, vec![frame; n]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn split_device_channels_preserve_frame_alignment_and_punch_bounds() -> Result<()> {
         for channels in 1..=partial::MAX_INPUTS {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("mix.json");
             let (tx, rx) = mpsc::sync_channel(64);
-            let handle = writer(&path, rx, channels)?;
+            let handle = writer(&path, rx, vec![false; channels])?;
             let mut input = Input {
                 channels,
                 selected: (0..channels).collect(),
                 inputs: Default::default(),
-                send: tx,
+                pairs: vec![],
+                send: Some(tx),
                 phones: None,
                 frames: 0,
                 skip: 521,
@@ -532,7 +644,8 @@ mod tests {
             channels: 8,
             selected: vec![7, 1, 4],
             inputs: Default::default(),
-            send,
+            pairs: vec![],
+            send: Some(send),
             phones: None,
             frames: 0,
             skip: 1,
@@ -578,7 +691,8 @@ mod tests {
             channels: 2,
             selected: (0..2).collect(),
             inputs: Default::default(),
-            send,
+            pairs: vec![],
+            send: Some(send),
             phones: None,
             frames: 0,
             skip: 0,
@@ -602,7 +716,8 @@ mod tests {
             channels: 1,
             selected: (0..1).collect(),
             inputs: Default::default(),
-            send,
+            pairs: vec![],
+            send: Some(send),
             phones: None,
             skip: 3,
             frames: 0,
@@ -629,7 +744,8 @@ mod tests {
             channels: 1,
             selected: (0..1).collect(),
             inputs: Default::default(),
-            send,
+            pairs: vec![],
+            send: Some(send),
             phones: None,
             frames: 0,
             skip: 1,
@@ -655,7 +771,7 @@ mod tests {
         let d = tempfile::tempdir()?;
         let path = d.path().join("test.json");
         let (tx, rx) = mpsc::sync_channel(8);
-        let handle = writer(&path, rx, 1)?;
+        let handle = writer(&path, rx, vec![false])?;
         for value in [0.125, 0.25, 0.5] {
             tx.send(([value; PACKET], PACKET)).unwrap();
         }

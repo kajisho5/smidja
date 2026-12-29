@@ -3,6 +3,7 @@
 pub mod input;
 mod score;
 mod smf;
+pub mod soundfont;
 use crate::{
     audio::{Frame, MAX_FRAMES},
     mix::{Mix, Source, grid::Grid},
@@ -52,12 +53,22 @@ const CONTROL_LIMIT: usize = 32768;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Change {
+    Program(u8),
+    Bank(u8),
+    BankLsb(u8),
     Pedal(u8),
     Bend(i16),
 }
 impl Change {
     fn from_msg(msg: Msg) -> Option<Self> {
         match msg {
+            Msg::ProgramChange { program } => Some(Self::Program(program.as_int())),
+            Msg::Controller { controller, value } if controller.as_int() == 0 => {
+                Some(Self::Bank(value.as_int()))
+            }
+            Msg::Controller { controller, value } if controller.as_int() == 32 => {
+                Some(Self::BankLsb(value.as_int()))
+            }
             Msg::Controller { controller, value } if controller.as_int() == 64 => {
                 Some(Self::Pedal(value.as_int()))
             }
@@ -67,6 +78,15 @@ impl Change {
     }
     fn message(self) -> Msg {
         match self {
+            Self::Program(x) => Msg::ProgramChange { program: x.into() },
+            Self::Bank(x) | Self::BankLsb(x) => Msg::Controller {
+                controller: if matches!(self, Self::Bank(_)) {
+                    0.into()
+                } else {
+                    32.into()
+                },
+                value: x.into(),
+            },
             Self::Pedal(x) => Msg::Controller {
                 controller: 64.into(),
                 value: x.into(),
@@ -86,6 +106,7 @@ pub struct Point {
 }
 #[derive(Default)]
 struct Channel {
+    programs: Vec<(usize, u8)>,
     // Only state changes are needed for lookup, but keep the original CCs on disk.
     pedal: Vec<(usize, bool)>,
     bends: Vec<(usize, i16)>,
@@ -103,15 +124,30 @@ impl Channel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub port: u8,
     pub voice: Voice,
     pub length: usize,
     pub notes: Vec<Note>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<Point>,
 }
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+impl Voice {
+    pub fn program(p: u8) -> Self {
+        match p {
+            32..=39 => Self::Bass,
+            88..=95 => Self::Pad,
+            _ => Self::Keys,
+        }
+    }
+}
 impl Part {
     pub fn empty(g: Grid) -> Self {
         Self {
+            port: 0,
             voice: Voice::Keys,
             length: g.bar_start(4),
             notes: vec![],
@@ -123,6 +159,7 @@ impl Part {
             self.length > 0 && self.length <= 72_000 * PPQ && self.notes.len() <= LIMIT,
             "Invalid MIDI length or note count"
         );
+        ensure!(self.port < 128, "Invalid MIDI port");
         let frames = frame(g, self.length);
         ensure!(
             frames <= crate::mix::multitrack::LIMIT,
@@ -139,7 +176,10 @@ impl Part {
                     && p.at <= self.length
                     && p.channel < 16
                     && match p.value {
-                        Change::Pedal(x) => x <= 127,
+                        Change::Program(x)
+                        | Change::Bank(x)
+                        | Change::BankLsb(x)
+                        | Change::Pedal(x) => x <= 127,
                         Change::Bend(x) => (-8192..=8191).contains(&x),
                     },
                 "Invalid MIDI controller event"
@@ -247,10 +287,22 @@ impl Part {
                     n.key = k as u8;
                 }
             }
-            [kind @ ("pedal" | "bend"), t, ch, value] => {
+            ["port", port] => self.port = port.parse()?,
+            [
+                kind @ ("pedal" | "bend" | "program" | "bank" | "bank-lsb"),
+                t,
+                ch,
+                value,
+            ] => {
                 let at = t.parse()?;
                 let channel = ch.parse()?;
-                let value = if *kind == "pedal" {
+                let value = if *kind == "program" {
+                    Change::Program(value.parse()?)
+                } else if *kind == "bank" {
+                    Change::Bank(value.parse()?)
+                } else if *kind == "bank-lsb" {
+                    Change::BankLsb(value.parse()?)
+                } else if *kind == "pedal" {
                     Change::Pedal(value.parse()?)
                 } else {
                     Change::Bend(value.parse()?)
@@ -302,6 +354,8 @@ impl Part {
         for p in &self.controls {
             let c = &mut channels[p.channel as usize];
             match p.value {
+                Change::Program(x) => c.programs.push((p.at, x)),
+                Change::Bank(_) | Change::BankLsb(_) => {}
                 Change::Pedal(x) => {
                     let down = x >= 64;
                     if c.pedal.last().is_some_and(|v| v.1) != down {
@@ -335,11 +389,18 @@ impl Part {
             .zip(ends)
             .map(|(n, end)| {
                 let start = frame(g, n.at);
+                let programs = &channels[n.channel as usize].programs;
+                let count = programs.partition_point(|(at, _)| *at <= n.at);
+                let voice = if count == 0 {
+                    self.voice
+                } else {
+                    Voice::program(programs[count - 1].1)
+                };
                 Tone {
                     start,
                     end: frame(g, end),
                     channel: n.channel as usize,
-                    initial: Osc::new(self.voice, n.key, n.velocity),
+                    initial: Osc::new(voice, n.key, n.velocity),
                 }
             })
             .collect();
@@ -500,6 +561,41 @@ impl Mix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn program_changes_are_per_channel_and_only_apply_to_new_notes() -> Result<()> {
+        let g = Grid::default();
+        let mut part = Part::empty(g);
+        part.length = 960;
+        for (at, channel) in [(0, 0), (240, 1), (480, 0)] {
+            part.notes.push(Note {
+                at,
+                channel,
+                key: 60,
+                velocity: 64,
+                len: 480,
+            });
+        }
+        part.edit(g, &["program", "0", "0", "35"])?;
+        part.edit(g, &["program", "240", "0", "90"])?;
+        assert!(
+            part.clone()
+                .edit(g, &["program", "500", "0", "128"])
+                .is_err()
+        );
+        let s = part.sequence(g)?;
+        assert_eq!(
+            s.notes.iter().map(|n| n.initial.voice).collect::<Vec<_>>(),
+            [Voice::Bass, Voice::Keys, Voice::Pad]
+        );
+        let mut mix = Mix::empty();
+        mix.append("Part", Source::Midi(part.clone()), None)?;
+        let d = tempfile::tempdir()?;
+        let p = d.path().join("ports.mid");
+        mix.write_midi(&p)?;
+        let (_, parts) = smf::read(&p)?;
+        assert_eq!(parts[0].1.render(g)?, part.render(g)?);
+        Ok(())
+    }
     #[test]
     fn pedal_stops_at_release_or_retrigger_and_stays_on_channel() -> Result<()> {
         let g = Grid::default();

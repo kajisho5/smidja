@@ -4,6 +4,10 @@ Linux向けのRust製DAWとヘッドレス編集ツール。録音、MIDI・Musi
 
 [操作ガイド](studio/README.md) · [仕様](docs/spec.md) · [開発状況](docs/todo.md) · [性能の自動計測](docs/performance-ci.md) · [REAPERとの比較](docs/reaper.md)
 
+## Linux開発版 0.36.0
+
+Disk Editorはステレオペア録音、録音前の入力確認、最大16ポート×16チャンネルのMIDI同時入力に対応しました。手持ちのSF2を使ってCLIでMIDIファイルから直接WAVを作れます。[操作ガイド70〜72節](studio/README.md#70ステレオ録音と録音前の入力確認)と[音源対応の範囲](docs/instruments.md)を参照してください。
+
 ## Linux開発版 0.35.0
 
 Disk Editorで音声行を選び、**Ctrl＋1〜8** で録音する入力番号を固定できます。録音中は画面上部に各入力のピークと警告が表示されます。[割り当てとメーターの読み方](studio/README.md#69入力番号の固定と入力別メーター)を参照してください。停止中の待機処理と初回の波形表示も改善しました。

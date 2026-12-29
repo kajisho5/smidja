@@ -38,7 +38,7 @@ fn verify(path: &Path, key: &str) -> Result<()> {
     );
     Ok(())
 }
-pub(super) fn write(
+pub(crate) fn write(
     file: &mut File,
     frames: usize,
     mut read: impl FnMut(usize, usize) -> Result<Vec<Frame>>,

@@ -129,7 +129,7 @@ impl Feed {
     }
 }
 impl Return {
-    pub fn monitor(&mut self, data: &[f32]) {
+    pub fn monitor(&mut self, data: &[Frame]) {
         for samples in data.chunks(N) {
             let mut output = [[0.; 2]; N];
             for (out, sample) in output.iter_mut().zip(samples) {
@@ -145,7 +145,7 @@ impl Return {
                 } else {
                     [0.; 2]
                 };
-                for (o, v) in out.iter_mut().zip(pair) {
+                for ((o, v), sample) in out.iter_mut().zip(pair).zip(sample) {
                     let sum = v * self.music + sample * self.voice;
                     *o = if sum.is_finite() {
                         sum.clamp(-1., 1.)
@@ -177,14 +177,14 @@ mod tests {
             failed: Arc::new(AtomicBool::new(false)),
         };
         b.send(([[1., -1.]; N], 2)).unwrap();
-        let input = [0.5, 0.5, 0.75];
+        let input = [[0.5, -0.5], [0.5, 0.5], [0.75, 0.75]];
         r.monitor(&input);
-        r.monitor(&[0.; N]);
+        r.monitor(&[[0.; 2]; N]);
         assert!(r.failed.load(Ordering::Relaxed));
         assert_eq!(
             rx.recv().unwrap().0[..3],
-            [[0.5, 0.], [0.5, 0.], [0.375, 0.375]]
+            [[0.5, -0.5], [0.5, 0.], [0.375, 0.375]]
         );
-        assert_eq!(input, [0.5, 0.5, 0.75]);
+        assert_eq!(input[0], [0.5, -0.5]);
     }
 }

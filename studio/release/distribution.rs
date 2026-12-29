@@ -108,6 +108,13 @@ fn collect(meta: &Path, fx: &Path, dest: &Path) -> Result<()> {
                 copy(root, "Cargo.toml.orig", &dir)?;
                 copy(partner("vst3")?, "LICENSE-APACHE", &dir)?;
             }
+            // sinshu/rustysynth at 8aa60afb3c14be0fd53d3ef40ef44a7ff8b72a45, repository root.
+            "rustysynth" if license == "MIT" && version == "1.3.8" => {
+                fs::write(
+                    dir.join("LICENSE.txt"),
+                    include_str!("rustysynth-LICENSE.txt"),
+                )?;
+            }
             "midly" if license == "Unlicense" => {
                 copy(root, "Cargo.toml.orig", &dir)?;
                 copy(partner("memchr")?, "UNLICENSE", &dir)?;

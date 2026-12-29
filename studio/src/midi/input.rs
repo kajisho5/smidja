@@ -41,6 +41,32 @@ impl Input {
             ensure!(all.len() <= 1, "Set SMIDJA_MIDI_IN");
             all.into_iter().next().context("No MIDI input device")?
         };
+        Self::open_path(part, path)
+    }
+    pub fn ports(part: Part) -> Result<Vec<Self>> {
+        let Some(paths) = std::env::var_os("SMIDJA_MIDI_INPUTS") else {
+            return Ok(vec![Self::open(part)?]);
+        };
+        let paths: Vec<_> = std::env::split_paths(&paths).collect();
+        ensure!((1..=16).contains(&paths.len()), "Choose 1-16 MIDI ports");
+        let mut seen = std::collections::BTreeSet::new();
+        paths
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| {
+                use std::os::unix::fs::MetadataExt;
+                let meta = path.metadata()?;
+                ensure!(
+                    seen.insert((meta.dev(), meta.ino())),
+                    "Duplicate MIDI input"
+                );
+                let mut next = part.clone();
+                next.port = i as u8;
+                Self::open_path(next, path)
+            })
+            .collect()
+    }
+    fn open_path(part: Part, path: PathBuf) -> Result<Self> {
         let fd = rustix::fs::open(
             &path,
             OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -159,6 +185,7 @@ impl Performance {
         ensure!(first < last, "Empty MIDI loop");
         let mut next = Self {
             part: Part {
+                port: self.part.port,
                 voice: self.part.voice,
                 length: last,
                 notes: vec![],
@@ -167,9 +194,15 @@ impl Performance {
             held: BTreeMap::new(),
             recent: BTreeMap::new(),
         };
-        let mut state = [[None; 2]; 16];
+        let mut state = [[None; 5]; 16];
         for point in &self.part.controls {
-            let kind = usize::from(matches!(point.value, Change::Bend(_)));
+            let kind = match point.value {
+                Change::Pedal(_) => 0,
+                Change::Bend(_) => 1,
+                Change::Bank(_) => 2,
+                Change::BankLsb(_) => 3,
+                Change::Program(_) => 4,
+            };
             state[point.channel as usize][kind] = Some(*point);
         }
         for point in state.into_iter().flatten().flatten() {
@@ -197,6 +230,7 @@ impl Performance {
         let mut bend = [0; 16];
         for p in &self.part.controls {
             match p.value {
+                Change::Bank(_) | Change::BankLsb(_) | Change::Program(_) => {}
                 Change::Pedal(v) => pedal[p.channel as usize] = v >= 64,
                 Change::Bend(v) => bend[p.channel as usize] = v,
             }
@@ -235,6 +269,7 @@ struct Playing {
 #[derive(Default)]
 pub struct Keyboard {
     slots: [Option<Playing>; 32],
+    program: [Option<u8>; 16],
     pedal: [bool; 16],
     bend: [i16; 16],
 }
@@ -257,7 +292,11 @@ impl Keyboard {
                             .unwrap()
                             .0
                     });
-                let mut osc = Osc::new(voice, key, vel.as_int());
+                let mut osc = Osc::new(
+                    self.program[c].map_or(voice, Voice::program),
+                    key,
+                    vel.as_int(),
+                );
                 osc.bend(self.bend[c]);
                 self.slots[i] = Some(Playing {
                     channel: ch,
@@ -288,6 +327,8 @@ impl Keyboard {
             _ => {}
         }
         match Change::from_msg(msg) {
+            Some(Change::Program(p)) => self.program[c] = Some(p),
+            Some(Change::Bank(_) | Change::BankLsb(_)) => {}
             Some(Change::Pedal(x)) => self.pedal[c] = x >= 64,
             Some(Change::Bend(b)) => {
                 self.bend[c] = b;
@@ -338,6 +379,42 @@ mod tests {
         io::Write,
         os::{fd::OwnedFd, unix::net::UnixStream},
     };
+    #[test]
+    fn sixteen_independent_raw_streams_with_sixteen_channels() -> Result<()> {
+        let g = Grid::default();
+        let mut ports = Vec::new();
+        for port in 0u8..16 {
+            let (mut tx, rx) = UnixStream::pair()?;
+            rx.set_nonblocking(true)?;
+            let mut part = Part::empty(g);
+            part.port = port;
+            let input = Input::new(File::from(OwnedFd::from(rx)), part);
+            for ch in 0..16 {
+                tx.write_all(&[0xc0 + ch, port + ch, 0x90 + ch, 60, 64 + port])?;
+            }
+            ports.push((tx, input, Keyboard::default()));
+        }
+        for (mut tx, mut input, mut keyboard) in ports {
+            input.drain(Some(0), |ch, msg| keyboard.message(Voice::Keys, ch, msg))?;
+            assert_eq!(keyboard.slots.iter().flatten().count(), 16);
+            for ch in 0..16 {
+                tx.write_all(&[0x80 + ch, 60, 0])?;
+            }
+            input.drain(Some(480), |ch, msg| keyboard.message(Voice::Keys, ch, msg))?;
+            let part = input.take.finish(480, g)?;
+            assert_eq!(part.notes.len(), 16);
+            assert_eq!(part.controls.len(), 16);
+            for point in part.controls {
+                assert_eq!(point.value, Change::Program(part.port + point.channel));
+            }
+            assert!(
+                part.notes
+                    .iter()
+                    .all(|n| n.velocity == 64 + part.port && n.len == 480)
+            );
+        }
+        Ok(())
+    }
     #[test]
     fn held_key_and_controls_roll_to_independent_passes() -> Result<()> {
         let g = Grid::default();

@@ -368,8 +368,8 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
     );
     let original = fs::read(PROJECT)?;
     let before: serde_json::Value = serde_json::from_slice(&original)?;
-    // Different samples on each of eight simulated inputs. Only inputs 8 and 2
-    // should be stored. Unselected ones must not leak into the mono takes.
+    // Different samples on each of eight simulated inputs. Only pair 7/8 and input 2
+    // should be stored. Unselected ones must not leak into either take.
     let frame: Vec<_> = (1..=8)
         .flat_map(|i| (i as f32 / 16.).to_ne_bytes())
         .collect();
@@ -385,7 +385,7 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
             "4",
             "Return",
             "ctrl+r",
-            "ctrl+8",
+            "ctrl+shift+4",
             "ctrl+j",
             "ctrl+g",
             "7",
@@ -394,6 +394,7 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
             "ctrl+j",
             "ctrl+shift+j",
             "ctrl+End",
+            "ctrl+i",
             "r",
         ],
     )?;
@@ -409,7 +410,7 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
                 .all(|(i, row)| i == 3 || i == 6 || row == &before["nodes"][i]),
         "armed recording changed other tracks"
     );
-    for (i, ch) in [(3, 8), (6, 2)] {
+    for (i, pair) in [(3, [7, 8]), (6, [2, 2])] {
         let lanes = rows[i]["arrangement"]["lanes"]
             .as_array()
             .context("no recorded lanes")?;
@@ -430,9 +431,12 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
             wav.spec().channels == 2 && Some(wav.duration() as u64) == clip["frames"].as_u64(),
             "unexpected recording format or length"
         );
-        let expected = ch as f32 / 16.;
-        for v in wav.samples::<f32>() {
-            ensure!(v? == expected, "recorded wrong input on track {}", i + 1);
+        for (side, v) in wav.samples::<f32>().enumerate() {
+            ensure!(
+                v? == pair[side % 2] as f32 / 16.,
+                "recorded wrong input on track {}",
+                i + 1
+            );
         }
     }
     ensure!(
@@ -445,7 +449,7 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
         "recording changed original session"
     );
     println!(
-        "Verified virtual recording from inputs 8 and 2 on armed tracks 4 and 7, undo, redo and save"
+        "Verified virtual recording from stereo 7/8 and mono 2 on armed tracks 4 and 7, undo, redo and save"
     );
     Ok(())
 }

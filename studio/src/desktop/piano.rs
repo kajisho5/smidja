@@ -360,6 +360,8 @@ impl Roll {
                 let x = s.pixel(midi::frame(s.grid, point.at)).clamp(X as i32, 1000) as f32;
                 lane(ch, x, bend[ch], pedal[ch]);
                 match point.value {
+                    midi::Change::Program(_) | midi::Change::Bank(_) | midi::Change::BankLsb(_) => {
+                    }
                     midi::Change::Pedal(v) => pedal[ch] = v >= 64,
                     midi::Change::Bend(v) => bend[ch] = v,
                 }

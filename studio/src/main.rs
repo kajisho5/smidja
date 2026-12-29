@@ -102,7 +102,10 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja mix-tempo MIX.json COPY.json TICK BPM|remove
   smidja musicxml-import INPUT.musicxml|INPUT.mxl NEW.json
   smidja midi-inputs  (desktop)
-  smidja midi-edit MIX.json COPY.json NODE pedal|bend TICK CHANNEL VALUE | remove-control INDEX
+  smidja sf2-info BANK.sf2
+  smidja sf2-render INPUT.mid BANK.sf2 NEW.wav
+  smidja midi-edit MIX.json COPY.json NODE pedal|bend|program|bank|bank-lsb TICK CHANNEL VALUE | remove-control INDEX
+  smidja midi-edit MIX.json COPY.json NODE port NUMBER
   smidja midi-new NEW.json NAME
   smidja midi-add MIX.json COPY.json NAME
   smidja midi-import MIX.json COPY.json INPUT.mid
@@ -154,6 +157,10 @@ fn main() -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version" | "-V"] => println!("SMIDJA {}", release::VERSION),
+        ["sf2-info", bank] => midi::soundfont::info(Path::new(bank))?,
+        ["sf2-render", input, bank, out] => {
+            midi::soundfont::render(Path::new(input), Path::new(bank), Path::new(out))?
+        }
         ["doctor"] => println!("{}", serde_json::to_string_pretty(&release::diagnostics())?),
         ["bug-report", out] => release::report(Path::new(out))?,
         ["update-verify", manifest, signature, key, package] => {

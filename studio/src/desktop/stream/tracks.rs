@@ -31,6 +31,7 @@ struct View {
     click: bool,
     count: bool,
     recording: bool,
+    checking: bool,
     mic_level: microphone::Level,
     inputs: microphone::Levels,
     screen: bool,
@@ -126,6 +127,7 @@ impl View {
             click: old.is_some_and(|v| v.click),
             count: old.is_some_and(|v| v.count),
             recording: false,
+            checking: false,
             mic_level: Default::default(),
             inputs: Default::default(),
             screen: false,
@@ -400,7 +402,7 @@ impl Piece for View {
             if self.screen { ALARM } else { SOFT },
             Side::Left,
         );
-        if self.recording {
+        if self.checking || self.recording {
             microphone::draw_inputs(to, &self.inputs);
         } else {
             for (i, label, x) in [
@@ -445,7 +447,13 @@ impl Piece for View {
             Side::Left,
         );
         to.text(
-            if self.recording { "REC  R" } else { "Mic  R" },
+            if self.checking {
+                "Input"
+            } else if self.recording {
+                "REC  R"
+            } else {
+                "Mic  R"
+            },
             at(600., 64.),
             UNIT,
             if self.recording { ALARM } else { SOFT },
@@ -470,11 +478,11 @@ impl Piece for View {
             (if self.playing { "Pause" } else { "Play" }, 818.),
             ("Stop", 926.),
         ] {
-            if !self.recording || x >= 800. {
+            if !(self.checking || self.recording) || x >= 800. {
                 to.text(text, at(x, 40.), TITLE, INK, Side::Left);
             }
         }
-        if self.recording {
+        if self.checking || self.recording {
             self.mic_level.draw(to);
         }
         to.line(at(0., 76.), at(W as f32, 76.), 1., HINT);
@@ -642,7 +650,7 @@ impl Piece for View {
             to.text("Markers", at(24., 590.), UNIT, SOFT, Side::Left);
             to.text("Regions", at(24., 610.), UNIT, INK, Side::Left);
         } else {
-            to.text("A Insert WAV    Q Select    X Split    D Copy    M Mute    Ctrl+J Solo    Ctrl+R Arm    Ctrl+1-8 Input    Shift+R Punch",at(24.,599.),UNIT,SOFT,Side::Left);
+            to.text("A WAV   Q Select   X Split   Ctrl+J Solo   Ctrl+R Arm   Ctrl+1-8 Mono   Ctrl+Shift+1-4 Stereo   Ctrl+I Check   Shift+R Punch",at(24.,599.),UNIT,SOFT,Side::Left);
         }
         to.line(at(0., 618.), at(W as f32, 618.), 1., HINT);
         to.text(
@@ -716,13 +724,13 @@ fn export(m: &Mix, path: &Path, plugins: &[&str]) -> Result<PathBuf> {
 }
 use crate::midi::{Part, input::Input};
 struct Take {
-    input: Input,
+    inputs: Vec<Input>,
     row: usize,
     start: usize,
     last: usize,
     interrupted: bool,
     // The transport is monotone. The event clock is local to each pass.
-    passes: Vec<Part>,
+    passes: Vec<Vec<Part>>,
     lap: usize,
     capacity: usize,
     end_tick: usize,
@@ -748,20 +756,27 @@ impl Take {
         let mut blank = Part::empty(g);
         blank.voice = part.voice;
         blank.length = part.length;
-        let input = Input::open(blank)?;
+        blank.port = part.port;
+        let inputs = Input::ports(blank)?;
+        if inputs.len() > 1 || player.cycle.is_some() {
+            ensure!(
+                capacity >= inputs.len(),
+                "Need one free track per MIDI port"
+            );
+        }
         player.activate();
-        player.keyboard = Some(Box::default());
+        player.keyboard = Some((0..inputs.len()).map(|_| Default::default()).collect());
         player.end = max;
         player.seek(start)?;
         player.cue.arm(start);
         player.playing = true;
         Ok(Self {
             row: *row,
-            input,
+            passes: vec![vec![]; inputs.len()],
+            inputs,
             start,
             last,
             interrupted: false,
-            passes: vec![],
             lap: 0,
             capacity,
             end_tick: g.tick(start),
@@ -775,20 +790,26 @@ impl Take {
         let elapsed = player.elapsed();
         let pos = if let Some(c) = player.cycle {
             let lap = (elapsed - self.start) / c.length();
-            while self.lap < lap && self.passes.len() < self.capacity {
-                match self.input.take.wrap(g.tick(c.first), self.last, g) {
-                    Ok(part) if !part.notes.is_empty() => self.passes.push(part),
-                    Ok(_) => {}
-                    Err(e) => {
-                        eprintln!("MIDI loop: {e}");
-                        self.interrupted = true;
-                        return true;
+            while self.lap < lap {
+                // Reserve a complete pass for every port before entering the next lap.
+                for (input, passes) in self.inputs.iter_mut().zip(&mut self.passes) {
+                    match input.take.wrap(g.tick(c.first), self.last, g) {
+                        Ok(part) if !part.notes.is_empty() => {
+                            passes.push(part);
+                            self.capacity -= 1;
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            eprintln!("MIDI loop: {e}");
+                            self.interrupted = true;
+                            return true;
+                        }
                     }
                 }
                 self.lap += 1;
-            }
-            if self.passes.len() == self.capacity {
-                return true;
+                if self.capacity < self.inputs.len() {
+                    return true;
+                }
             }
             c.map(elapsed)
         } else {
@@ -798,11 +819,15 @@ impl Take {
         let t =
             (player.running && player.lead_left() == 0).then(|| self.end_tick.min(self.last - 1));
         let voice = v.panel.roll.current().unwrap().1.voice;
-        if let Err(e) = self.input.drain(t, |ch, msg| {
-            player.keyboard.as_mut().unwrap().message(voice, ch, msg)
-        }) {
-            eprintln!("MIDI input stopped: {e}");
-            self.interrupted = true;
+        for (input, keyboard) in self
+            .inputs
+            .iter_mut()
+            .zip(player.keyboard.as_mut().unwrap())
+        {
+            if let Err(e) = input.drain(t, |ch, msg| keyboard.message(voice, ch, msg)) {
+                eprintln!("MIDI input stopped: {e}");
+                self.interrupted = true;
+            }
         }
         self.interrupted
             || pos >= player.end
@@ -814,37 +839,48 @@ impl Take {
         player.end = v.len;
         player.keyboard = None;
         player.seek(self.start)?;
-        if player.cycle.is_none() {
-            ensure!(self.input.take.count() > 0, "No notes recorded");
-            let layer = self.input.take.finish(self.end_tick, g)?;
+        let multi = self.inputs.len() > 1;
+        if !multi && player.cycle.is_none() {
+            let input = self.inputs.pop().unwrap();
+            ensure!(input.take.count() > 0, "No notes recorded");
+            let layer = input.take.finish(self.end_tick, g)?;
             candidate.nodes[self.row].source =
                 crate::mix::Source::Midi(v.panel.roll.current().unwrap().1.overdub(layer, g)?);
             return Ok(self.row);
         }
-        let active = self.passes.len().saturating_sub(1);
-        if self.input.take.count() > 0 && self.passes.len() < self.capacity {
-            self.passes.push(self.input.take.finish(self.end_tick, g)?);
+        let mut selected = None;
+        let keep_partial = self.capacity >= self.inputs.len();
+        for (port, (input, mut passes)) in self.inputs.into_iter().zip(self.passes).enumerate() {
+            let active = passes.len().saturating_sub(1);
+            if keep_partial && input.take.count() > 0 {
+                passes.push(input.take.finish(self.end_tick, g)?);
+            }
+            if passes.is_empty() {
+                continue;
+            }
+            selected.get_or_insert(candidate.nodes.len() + active);
+            let group = if passes.len() > 1 {
+                Some(getrandom::u64()? >> 11)
+            } else {
+                None
+            };
+            let name = if multi {
+                format!("Port-{}", port + 1)
+            } else {
+                "Loop".to_owned()
+            };
+            for (i, part) in passes.into_iter().enumerate() {
+                let mut row = candidate.nodes[self.row].clone();
+                candidate.midi_track(&name)?;
+                let dst = candidate.nodes.last_mut().unwrap();
+                row.id = dst.id.clone();
+                row.source = crate::mix::Source::Midi(part);
+                row.arrangement.mute = i != active;
+                row.arrangement.take_group = group;
+                *dst = row;
+            }
         }
-        ensure!(!self.passes.is_empty(), "No notes recorded");
-        let selected = candidate.nodes.len() + active;
-        let group = if self.passes.len() > 1 {
-            Some(getrandom::u64()? >> 11)
-        } else {
-            None
-        };
-        for (i, part) in self.passes.into_iter().enumerate() {
-            // Keep the original track untouched, including sends and inserts.
-            // Each alternate gets an independent copy of its signal path.
-            let mut row = candidate.nodes[self.row].clone();
-            candidate.midi_track("Loop")?;
-            let dst = candidate.nodes.last_mut().unwrap();
-            row.id = dst.id.clone();
-            row.source = crate::mix::Source::Midi(part);
-            row.arrangement.mute = i != active;
-            row.arrangement.take_group = group;
-            *dst = row;
-        }
-        Ok(selected)
+        selected.context("No notes recorded")
     }
 }
 pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
@@ -870,10 +906,8 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         )
         .position_centered()
         .build()?;
-    let mut canvas = window.into_canvas().software().build()?;
-    let creator = canvas.texture_creator();
-    let mut texture =
-        creator.create_texture_streaming(PixelFormatEnum::ABGR8888, W as u32, H as u32)?;
+    // Cache the page without the cursor in the native window format.
+    let mut page_pixels = None;
     let mut events = sdl.event_pump().map_err(Error::msg)?;
     let mut undo: Vec<Mix> = vec![];
     let mut redo: Vec<Mix> = vec![];
@@ -884,6 +918,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut previous = 0;
     let mut take: Option<Take> = None;
     let mut mic: Option<microphone::Mic> = None;
+    let mut check: Option<microphone::Check> = None;
     let mut swapped = 0;
     let mut send_target: Option<String> = None;
     let mut writing: Option<write::Pass> = None;
@@ -898,6 +933,22 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         let auto_stop = take.as_mut().is_some_and(|t| t.poll(&v, &mut player));
         player.pump()?;
         let auto_stop = auto_stop || mic.as_mut().is_some_and(|m| m.poll(&player));
+        if let Some(c) = &mut check {
+            match c.poll() {
+                Ok(Some(level)) => {
+                    repaint |= level != v.mic_level || c.inputs != v.inputs;
+                    v.mic_level = level;
+                    v.inputs = c.inputs;
+                }
+                Err(e) => {
+                    v.notice = e.to_string();
+                    check = None;
+                    v.checking = false;
+                    repaint = true;
+                }
+                Ok(None) => {}
+            }
+        }
         if let Some(rec) = &mic
             && (v.mic_level != rec.level || v.inputs != rec.inputs)
         {
@@ -911,8 +962,9 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 format!("Count in   {:.1} s", lead as f32 / RATE as f32)
             } else if let Some(t) = &take {
                 format!(
-                    "MIDI REC  {}   Take {}  B stop",
-                    t.input.take.count(),
+                    "MIDI {} ports  {} notes   Take {}  B stop",
+                    t.inputs.len(),
+                    t.inputs.iter().map(|i| i.take.count()).sum::<usize>(),
                     t.lap + 1
                 )
             } else {
@@ -956,23 +1008,60 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         repaint = waveforms.update(&mut v, path, repaint)?;
         let redraw = repaint;
         if repaint {
-            let pixels = Arc::new(v.pixels());
-            texture.update(None, &pixels, W * 4)?;
-            player
-                .screen
-                .view(pixels, v.bar.scale(v.len), v.panel.view == 3 || v.help);
+            let mut pixels = v.pixels();
+            let format = window
+                .surface(&events)
+                .map_err(Error::msg)?
+                .pixel_format_enum();
+            let mut src = sdl2::surface::Surface::from_data(
+                &mut pixels,
+                W as u32,
+                H as u32,
+                (W * 4) as u32,
+                PixelFormatEnum::ABGR8888,
+            )
+            .map_err(Error::msg)?;
+            src.set_blend_mode(sdl2::render::BlendMode::None)
+                .map_err(Error::msg)?;
+            let mut page = src.convert_format(format).map_err(Error::msg)?;
+            page.set_blend_mode(sdl2::render::BlendMode::None)
+                .map_err(Error::msg)?;
+            page_pixels = Some(page);
+            drop(src);
+            player.screen.view(
+                Arc::new(pixels),
+                v.bar.scale(v.len),
+                v.panel.view == 3 || v.help,
+            );
             repaint = false;
         }
         if redraw || shown_cursor != Some(cursor) {
-            canvas.copy(&texture, None, None).map_err(Error::msg)?;
-
-            if let Some(x) = cursor {
-                canvas.set_draw_color(Color::RGB(255, 100, 65));
-                canvas
-                    .fill_rect(Rect::new(x, 109, 2, 463))
-                    .map_err(Error::msg)?;
+            let page = page_pixels.as_ref().unwrap();
+            let mut surface = window.surface(&events).map_err(Error::msg)?;
+            let mut dirty = [Rect::new(0, 0, 1, 1); 2];
+            let mut count = 0;
+            if redraw {
+                page.blit(None, &mut surface, None).map_err(Error::msg)?;
+            } else if let Some(Some(x)) = shown_cursor {
+                let old = Rect::new(x, 109, 2, 463);
+                page.blit(old, &mut surface, old).map_err(Error::msg)?;
+                dirty[count] = old;
+                count += 1;
             }
-            canvas.present();
+            if let Some(x) = cursor {
+                let line = Rect::new(x, 109, 2, 463);
+                surface
+                    .fill_rect(line, Color::RGB(255, 100, 65))
+                    .map_err(Error::msg)?;
+                dirty[count] = line;
+                count += 1;
+            }
+            if redraw {
+                surface.update_window()
+            } else {
+                surface.update_window_rects(&dirty[..count])
+            }
+            .map_err(Error::msg)?;
             shown_cursor = Some(cursor);
         }
         // Keep edits frozen until the complete take is validated and committed.
@@ -984,6 +1073,53 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         {
             if invalidates_view(&e) {
                 repaint = true;
+            }
+            if check.is_some() {
+                let start = matches!(
+                    e,
+                    Event::KeyDown {
+                        keycode: Some(Keycode::R),
+                        repeat: false,
+                        ..
+                    } | Event::MouseButtonDown {
+                        x: 578..=673,
+                        y: 51..=76,
+                        ..
+                    }
+                );
+                let exit = matches!(
+                    e,
+                    Event::Quit { .. }
+                        | Event::Window {
+                            win_event: sdl2::event::WindowEvent::Close,
+                            ..
+                        }
+                );
+                if start
+                    || exit
+                    || matches!(
+                        e,
+                        Event::KeyDown {
+                            keycode: Some(Keycode::I | Keycode::Escape | Keycode::Space),
+                            repeat: false,
+                            ..
+                        } | Event::MouseButtonDown {
+                            x: 908..=1012,
+                            y: 0..=76,
+                            ..
+                        }
+                    )
+                {
+                    check = None;
+                    v.checking = false;
+                    v.notice = "Input check stopped".into();
+                    repaint = true;
+                    if !start && !exit {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
             }
             let mut released = None;
             if let Some(i) = drag {
@@ -1226,17 +1362,27 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                                 format!("{} inputs / check R numbers", v.monitor.arm.len())
                             };
                         }
-                        Control::Arm(i) | Control::Pin(i, _) => {
+                        Control::Arm(i) | Control::Pin(i, _, _) => {
                             let count = m.nodes[i].take_capacity(path)?;
-                            let pin = if let Control::Pin(_, ch) = control {
+                            let pin = if let Control::Pin(_, ch, _) = control {
                                 Some(ch)
                             } else {
                                 None
                             };
-                            let channel = v.monitor.assign(i, pin)?;
+                            let channel = v.monitor.assign(
+                                i,
+                                pin,
+                                matches!(control, Control::Pin(_, _, true)),
+                            )?;
                             v.notice = format!(
                                 "{} {} to {} / {count} lanes",
-                                if pin.is_some() { "Pinned" } else { "Input" },
+                                if matches!(control, Control::Pin(_, _, true)) {
+                                    "Stereo from"
+                                } else if pin.is_some() {
+                                    "Pinned"
+                                } else {
+                                    "Input"
+                                },
                                 channel + 1,
                                 i + 1
                             );
@@ -1270,7 +1416,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             v.monitor.solo = solo;
                         }
                     }
-                    if let Control::Solo(i) | Control::Arm(i) | Control::Pin(i, _) = control {
+                    if let Control::Solo(i) | Control::Arm(i) | Control::Pin(i, _, _) = control {
                         v.timeline.selected = Some((i, 0));
                         v.selection.clear();
                         v.insert_here = None;
@@ -1524,6 +1670,19 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         };
                         return Ok(());
                     }
+                    Some(Keycode::I) if ctrl && focus == 0 && take.is_none() => {
+                        ensure!(
+                            !player.playing && player.preview.is_none(),
+                            "Stop playback first"
+                        );
+                        let c = microphone::Check::open(&sdl, &v.monitor.sources())?;
+                        v.inputs = c.inputs;
+                        v.mic_level = Default::default();
+                        v.checking = true;
+                        check = Some(c);
+                        v.notice = "Input check   R start   Esc stop".into();
+                        return Ok(());
+                    }
                     Some(Keycode::R | Keycode::J) if ctrl && take.is_none() => {
                         bail!("Select a row in Tracks first");
                     }
@@ -1532,7 +1691,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             &sdl,
                             path,
                             &m,
-                            &v.monitor.routes(),
+                            &v.monitor.sources(),
                             &mut player,
                             shift.then_some(v.marks),
                         )?);
@@ -1585,7 +1744,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                         t.poll(&v, &mut player);
                         interrupted = t.interrupted;
                         let i = t.finish(&v, &mut player, &mut candidate)?;
-                        if player.cycle.is_some() {
+                        if player.cycle.is_some() || candidate.nodes.len() > m.nodes.len() {
                             focus = 0;
                         }
                         selected = Some((i, 0));
@@ -2357,6 +2516,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
             && player.preview.is_none()
             && player.pending.is_none()
             && !v.screen
+            && check.is_none()
             && !waveforms.busy()
             && take.is_none()
             && mic.is_none()

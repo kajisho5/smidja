@@ -31,6 +31,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
         let mut controls = vec![];
         let mut down = BTreeMap::new();
         let mut name = format!("MIDI-{}", i + 1);
+        let mut port = 0;
         let mut voice = Voice::Keys;
         let mut at = 0;
         let mut program_seen = false;
@@ -42,6 +43,14 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
             at = ((time * PPQ as u64 + res / 2) / res) as usize;
             ensure!(at <= 72_000 * PPQ, "MIDI too long");
             match ev.kind {
+                Kind::Meta(Meta::MidiPort(value)) => {
+                    ensure!(
+                        port == value.as_int()
+                            || (notes.is_empty() && down.is_empty() && controls.is_empty()),
+                        "Split MIDI port changes into separate tracks"
+                    );
+                    port = value.as_int();
+                }
                 Kind::Meta(Meta::Tempo(v)) => {
                     let micros = v.as_int();
                     ensure!(micros > 0, "zero MIDI tempo");
@@ -94,11 +103,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
                         }
                         Msg::ProgramChange { program } if notes.is_empty() && down.is_empty() => {
                             program_seen = true;
-                            voice = match program.as_int() {
-                                32..=39 => Voice::Bass,
-                                88..=95 => Voice::Pad,
-                                _ => Voice::Keys,
-                            };
+                            voice = Voice::program(program.as_int());
                         }
                         _ => {}
                     }
@@ -108,11 +113,34 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
         }
         ensure!(down.is_empty(), "Unclosed MIDI note");
         if !notes.is_empty() || (program_seen || !controls.is_empty()) && at > 0 {
+            // Collapse only the exact initial program generated for a single built-in voice.
+            let mut defaults = [false; 16];
+            let canonical = match voice {
+                Voice::Keys => 0,
+                Voice::Bass => 33,
+                Voice::Pad => 89,
+            };
+            let simple = controls.iter().all(|p| match p.value {
+                Change::Program(v)
+                    if v == canonical && p.at == 0 && !defaults[p.channel as usize] =>
+                {
+                    defaults[p.channel as usize] = true;
+                    true
+                }
+                Change::Program(_) | Change::Bank(_) | Change::BankLsb(_) => false,
+                _ => true,
+            });
+            if simple && notes.iter().all(|n| defaults[n.channel as usize]) {
+                controls.retain(|p| !matches!(p.value, Change::Program(_)));
+            } else {
+                voice = Voice::Keys;
+            }
             notes.sort_by_key(|n| (n.at, n.key, n.channel));
             let length = at.max(notes.iter().map(|n| n.end()).max().unwrap_or(0));
             parts.push((
                 name,
                 Part {
+                    port,
                     voice,
                     length,
                     notes,
@@ -201,6 +229,9 @@ pub fn write(m: &Mix, path: &Path) -> Result<()> {
         ensure!(control_count <= CONTROL_LIMIT, "MIDI controller limit");
         ensure!(total <= LIMIT, "MIDI note limit");
         let mut track = vec![event(0, Kind::Meta(Meta::TrackName(n.id.as_bytes())))];
+        if p.port != 0 {
+            track.push(event(0, Kind::Meta(Meta::MidiPort(p.port.into()))));
+        }
         let program = match p.voice {
             Voice::Keys => 0,
             Voice::Bass => 33,
@@ -212,6 +243,11 @@ pub fn write(m: &Mix, path: &Path) -> Result<()> {
         }
         if p.notes.is_empty() {
             channels[0] = true;
+        }
+        for point in &p.controls {
+            if point.at == 0 && matches!(point.value, Change::Program(_)) {
+                channels[point.channel as usize] = false;
+            }
         }
         for (channel, _) in channels.iter().enumerate().filter(|(_, v)| **v) {
             track.push(event(
