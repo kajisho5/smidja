@@ -1,5 +1,6 @@
-//! Create a local recipient preview. No uploads, project paths, history,
-//! device profiles, native binaries or external scripts are included.
+//! Build local previews and permission-gated static web archives. No uploads.
+//! Only explicit full project grants may include unedited source media.
+mod web;
 use crate::{
     mix::{Mix, Source},
     project,
@@ -7,6 +8,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path};
+pub use web::{package, verify};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +18,10 @@ struct Grant {
     terms: String,
     session_sha256: String,
     mix_distribution: bool,
+    #[serde(default)]
+    web_distribution: bool,
+    #[serde(default)]
+    recipe_distribution: bool,
     project_distribution: bool,
     complete_wav_files: BTreeMap<String, bool>,
 }
@@ -43,6 +49,8 @@ fn template(m: &Mix) -> Result<Grant> {
         terms: String::new(),
         session_sha256: project::hash(&m.document()?),
         mix_distribution: false,
+        web_distribution: false,
+        recipe_distribution: false,
         project_distribution: false,
         complete_wav_files: files,
     })
@@ -63,35 +71,11 @@ fn checksum(p: &Path) -> Result<String> {
     let mut file = fs::File::open(p)?;
     crate::mix::multitrack::digest(&mut file)
 }
-fn index(grant: &Grant, fx: usize) -> String {
-    let title = escape(&grant.title);
-    let credit = escape(&grant.credit);
-    let terms = escape(&grant.terms);
-    let project = if grant.project_distribution {
-        format!(
-            r#"<section><h2>曲を開く <span lang="en">Open session</span></h2>
-<p>フォルダーを丸ごと保存し、SMIDJAで <a href="session.json" download>session.json</a> を開きます。機材は{fx}種類です。</p>
-<p lang="en">Keep the entire folder together. Open session.json with SMIDJA. Required plug-ins ({fx}) are listed in the manifest.</p></section>"#
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        r#"<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; media-src 'self' file:">
-<title>{title} · SMIDJA</title><style>
-body{{font:1rem/1.65 system-ui,sans-serif;background:#121619;color:#f5f7fa;max-width:46rem;padding:5vh 6vw;margin:auto;overflow-wrap:anywhere;color-scheme:dark}}
-header,section{{padding:1.5rem 0;border-bottom:1px solid #434a51}}header{{letter-spacing:.2em}}h1{{font-size:clamp(2rem,7vw,4rem);line-height:1.15;margin-bottom:0}}h2{{font-size:1.2rem}}audio{{width:100%;margin:1rem 0}}a{{display:inline-block;padding:.6rem .25rem;color:#a7f0d3}}:focus-visible{{outline:3px solid #fcd678;outline-offset:3px}}span{{color:#b6c2cf;font-weight:400}}
-</style><header>SMIDJA</header><main><h1>{title}</h1><p>{credit}</p>
-<audio controls preload="metadata" aria-label="試聴 / Listen" src="mix.wav"></audio><a href="mix.wav" download>音声を保存 <span lang="en">Download WAV</span></a>
-{project}<section><h2>利用条件 <span lang="en">Terms</span></h2><p>{terms}</p><a href="manifest.json">内容を確認 <span lang="en">Manifest</span></a></section></main></html>"#
-    )
-}
-pub fn prepare(src: &Path, permission: &Path, out: &Path, plugins: &[&str]) -> Result<()> {
+fn check(src: &Path, permission: &Path) -> Result<(Mix, Grant)> {
     let m = Mix::read(src)?;
     m.check(src)?;
     let expected = template(&m)?;
-    let grant: Grant = serde_json::from_slice(&project::read_file(permission, 65536)?)?;
+    let grant: Grant = serde_json::from_slice(&project::read_file(permission, 5 * 1024 * 1024)?)?;
     ensure!(
         grant.session_sha256 == expected.session_sha256
             && grant
@@ -111,13 +95,16 @@ pub fn prepare(src: &Path, permission: &Path, out: &Path, plugins: &[&str]) -> R
         !grant.project_distribution || grant.complete_wav_files.values().all(|&v| v),
         "permission required for every complete WAV, including unused regions"
     );
-    ensure!(!out.try_exists()?, "choose an unused folder");
-    let parent = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let stage = tempfile::tempdir_in(parent)?;
-    let dir = stage.path();
+    Ok((m, grant))
+}
+
+fn render(
+    m: &Mix,
+    grant: &Grant,
+    src: &Path,
+    dir: &Path,
+    plugins: &[&str],
+) -> Result<BTreeMap<String, String>> {
     let mut fx = BTreeMap::new();
     let mut files = BTreeMap::new();
     if grant.project_distribution {
@@ -153,12 +140,25 @@ pub fn prepare(src: &Path, permission: &Path, out: &Path, plugins: &[&str]) -> R
     };
     m.export(&from, &audio, plugins)?;
     files.insert("mix.wav".to_owned(), checksum(&audio)?);
-    fs::write(dir.join("index.html"), index(&grant, fx.len()))?;
     let manifest = serde_json::json!({"title":grant.title,"credit":grant.credit,"terms":grant.terms,"files":files,"required_plugins":fx});
     fs::write(
         dir.join("manifest.json"),
         serde_json::to_vec_pretty(&manifest)?,
     )?;
+    Ok(files)
+}
+
+pub fn prepare(src: &Path, permission: &Path, out: &Path, plugins: &[&str]) -> Result<()> {
+    let (m, grant) = check(src, permission)?;
+    ensure!(!out.try_exists()?, "choose an unused folder");
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let stage = tempfile::tempdir_in(parent)?;
+    let dir = stage.path();
+    let files = render(&m, &grant, src, dir, plugins)?;
+    web::page(dir, &m, &grant, false)?;
     fs::create_dir(out)?;
     for name in files
         .keys()
@@ -169,4 +169,54 @@ pub fn prepare(src: &Path, permission: &Path, out: &Path, plugins: &[&str]) -> R
     }
     println!("{}", out.join("index.html").display());
     Ok(())
+}
+
+// Keep this shortcut mix-only. The full session flow requires individual
+// complete-file grants, which are impractical to review at a terminal prompt.
+pub fn guide(src: &Path, out: &Path, plugins: &[&str]) -> Result<()> {
+    use std::io::{self, Write};
+    fn ask(prompt: &str) -> Result<String> {
+        eprint!("{prompt} ");
+        io::stderr().flush()?;
+        let mut line = String::new();
+        ensure!(io::stdin().read_line(&mut line)? > 0, "cancelled");
+        let line = line.trim();
+        ensure!(
+            line.len() <= 4096 && !line.chars().any(char::is_control),
+            "invalid input"
+        );
+        Ok(line.to_owned())
+    }
+    let m = Mix::read(src)?;
+    m.check(src)?;
+    let mut g = template(&m)?;
+    eprintln!("SMIDJA / Web用ZIPを作成します。送信は行いません。");
+    g.title = ask("作品名")?;
+    g.credit = ask("作者・クレジット")?;
+    g.terms = ask("利用条件")?;
+    g.recipe_distribution = matches!(
+        ask("使用中の機材名と設定値を掲載しますか？ [y/N]")?.as_str(),
+        "y" | "Y"
+    );
+    eprintln!(
+        "{} / {}\n{}\n収録するもの  試聴用音声、ダウンロード用の完成WAV、作品情報{}\n元の録音と編集用プロジェクトは含みません。",
+        g.title,
+        g.credit,
+        g.terms,
+        if g.recipe_distribution {
+            "、機材設定"
+        } else {
+            ""
+        }
+    );
+    ensure!(
+        ask("完成音と掲載内容のWeb配布権限を確認できたら WEB と入力してください。")? == "WEB",
+        "cancelled"
+    );
+    g.web_distribution = true;
+    g.mix_distribution = true;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("review.json");
+    fs::write(&path, serde_json::to_vec(&g)?)?;
+    package(src, &path, out, plugins)
 }

@@ -69,6 +69,9 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja rpp-export MIX.json OUT.rpp
   smidja rpp-import INPUT.rpp NEW.json
   smidja share-plan MIX.json NEW-PERMISSIONS.json
+  smidja share-guide MIX.json NEW_SITE.zip [TRUSTED.clap ...]
+  smidja share-web MIX.json PERMISSIONS.json NEW_SITE.zip [TRUSTED.clap ...]
+  smidja share-check SITE.zip EXPECTED_SHA256
   smidja share MIX.json PERMISSIONS.json NEW_DIR [TRUSTED.clap ...]
   smidja video-track MIX.json OUT.mkv MOVIE.mkv CUTS.json [TRUSTED.clap ...]
   smidja video MIX.json OUT.mkv landscape|portrait CAPTIONS.srt|- [TRUSTED.clap ...]
@@ -426,6 +429,13 @@ fn main() -> Result<()> {
         ["rpp-export", src, out] => rpp::export(Path::new(src), Path::new(out))?,
         ["rpp-import", src, out] => rpp::import(Path::new(src), Path::new(out))?,
         ["share-plan", src, out] => share::plan(Path::new(src), Path::new(out))?,
+        ["share-guide", src, out, plugins @ ..] => {
+            share::guide(Path::new(src), Path::new(out), plugins)?
+        }
+        ["share-web", src, grant, out, plugins @ ..] => {
+            share::package(Path::new(src), Path::new(grant), Path::new(out), plugins)?
+        }
+        ["share-check", path, sha] => share::verify(Path::new(path), sha)?,
         ["share", src, grant, out, plugins @ ..] => {
             share::prepare(Path::new(src), Path::new(grant), Path::new(out), plugins)?
         }

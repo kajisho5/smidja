@@ -1,0 +1,15 @@
+#!/bin/sh
+# The packaged app supplies its two standard effects. Source builds may
+# instead use the headless binary with a session that has no plug-ins.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+bin="$here/smidja"
+if [ ! -x "$bin" ]; then bin="$here/target/release/smidja"; fi
+if [ "$#" -ne 2 ]; then
+    echo '使い方  ./ShareWeb 曲.json 新しい作品.zip' >&2
+    exit 2
+fi
+if [ -f "$here/FX/SMIDJA Compressor.clap" ] && [ -f "$here/FX/SMIDJA EQ.clap" ]; then
+    exec "$bin" share-guide "$1" "$2" "$here/FX/SMIDJA Compressor.clap" "$here/FX/SMIDJA EQ.clap"
+fi
+exec "$bin" share-guide "$1" "$2"

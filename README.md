@@ -1,0 +1,29 @@
+# SMIDJA
+
+Linux向けのRust製DAWとヘッドレス編集ツール。録音、MIDI・MusicXMLの取り込み、テイク編集、ミックスから、ブラウザーで聴ける静的ページの書き出しまでをひとつの制作環境で試せます。現在は開発版です。
+
+[操作ガイド](studio/README.md) · [仕様](docs/spec.md) · [開発状況](docs/todo.md) · [REAPERとの比較](docs/reaper.md)
+
+## 最初の一曲
+
+Rust 1.91以上、sccacheを用意してください。デスクトップ版にはSDL2の開発パッケージも必要です。
+
+```sh
+cd studio
+RUSTC_WRAPPER=sccache cargo build --locked --release --features desktop
+./target/release/smidja studio
+```
+
+起動画面にWAVやMIDIをドロップします。外部機材には信頼できるローカルのファイルだけを指定してください。
+
+## 試聴ページを作る
+
+自分でWeb配布を許可できる音源を使います。以下は画面や機材がなくても実行できます。studioディレクトリで、新しい出力名を指定してください。
+
+```sh
+RUSTC_WRAPPER=sccache cargo build --locked --release
+./target/release/smidja session-disk song.json my-recording.wav
+./ShareWeb song.json website.zip
+```
+
+作品名と利用条件を確認して、静的ホストに配置可能なZIPを作成します。実際の送信・公開は行いません。音声のダウンロードを含みます。設定の公開、編集用ファイルの扱い、検査方法は[操作ガイドの62節](studio/README.md)にあります。

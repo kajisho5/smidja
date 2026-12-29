@@ -3804,3 +3804,127 @@ fn native_print_preserves_track_and_replays_explicit_settings() {
         );
     }
 }
+
+#[test]
+fn share_web_keeps_unapproved_material_private_and_verifies_the_release() {
+    use std::io::Read;
+    let l = Lab::new();
+    l.run(&["session-disk", "source.json", "a.wav", "b.wav"], true);
+    l.run(
+        &["mix-lanes", "source.json", "session.json", "a", "add", "b"],
+        true,
+    );
+    l.run(&["share-plan", "session.json", "review.json"], true);
+    let mut g: Value = serde_json::from_slice(&fs::read(l.file("review.json")).unwrap()).unwrap();
+    assert_eq!(g["web_distribution"], false);
+    assert_eq!(g["recipe_distribution"], false);
+    g["title"] = "</title><script>alert(1)</script>".into();
+    g["credit"] = "A & B".into();
+    g["terms"] = "試聴".into();
+    g["mix_distribution"] = true.into();
+    let export = |grant: &Value, name: &str, ok| {
+        fs::write(l.file("review.json"), grant.to_string()).unwrap();
+        l.run(&["share-web", "session.json", "review.json", name], ok)
+    };
+    export(&g, "no.zip", false);
+    assert!(!l.file("no.zip").exists());
+    g["web_distribution"] = true.into();
+    let output = export(&g, "web.zip", true);
+    let report: Value = serde_json::from_str(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    let hash = report["sha256"].as_str().unwrap();
+    let manifest = l.json(&["share-check", "web.zip", hash], true);
+    assert_eq!(manifest["session"], false);
+    assert_eq!(manifest["recipe"], false);
+    let read = |z: &mut zip::ZipArchive<fs::File>, name: &str| {
+        let mut bytes = vec![];
+        z.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
+        bytes
+    };
+    let open = |name: &str| zip::ZipArchive::new(fs::File::open(l.file(name)).unwrap()).unwrap();
+    let mut z = open("web.zip");
+    assert_eq!(z.len(), 4);
+    let html = String::from_utf8(read(&mut z, "index.html")).unwrap();
+    assert!(!html.contains("<script>alert"));
+    assert!(html.contains("A &amp; B") && html.contains("script-src 'sha256-"));
+    assert!(!html.contains("session.zip"));
+    // The silent master can be identical to the selected silent take.
+    // The muted alternate contains an impulse and must not be disclosed.
+    let source: Value = serde_json::from_slice(&fs::read(l.file("session.json")).unwrap()).unwrap();
+    let private_key = source["nodes"][1]["source"]["audio"]["sha256"]
+        .as_str()
+        .unwrap();
+    assert!(g["complete_wav_files"].get(private_key).is_some());
+    assert!(!html.contains(private_key) && !manifest.to_string().contains(private_key));
+    fs::write(l.file("preview.wav"), read(&mut z, "listen.wav")).unwrap();
+    let mut wav = hound::WavReader::open(l.file("preview.wav")).unwrap();
+    assert_eq!(wav.spec().bits_per_sample, 16);
+    assert!(wav.samples::<i16>().all(|s| s.unwrap() == 0));
+    export(&g, "web.zip", false);
+    l.run(&["share-check", "web.zip", hash], true);
+    let mut bytes = fs::read(l.file("web.zip")).unwrap();
+    bytes[99] ^= 1;
+    fs::write(l.file("bad.zip"), bytes).unwrap();
+    l.run(&["share-check", "bad.zip", hash], false);
+    g["recipe_distribution"] = true.into();
+    export(&g, "recipe.zip", true);
+    let mut recipe_zip = open("recipe.zip");
+    let recipe: Value = serde_json::from_slice(&read(&mut recipe_zip, "recipe.json")).unwrap();
+    assert_eq!(recipe["format"], "smidja-recipe-1");
+    assert_eq!(recipe["inserts"], serde_json::json!([]));
+    assert!(!recipe.to_string().contains(private_key));
+    g["recipe_distribution"] = false.into();
+    g["project_distribution"] = true.into();
+    export(&g, "no.zip", false);
+    assert!(!l.file("no.zip").exists());
+    for value in g["complete_wav_files"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        *value = true.into();
+    }
+    export(&g, "edit.zip", true);
+    let mut z = open("edit.zip");
+    fs::write(l.file("session.zip"), read(&mut z, "session.zip")).unwrap();
+    assert_eq!(z.len(), 5);
+    let mut nested = open("session.zip");
+    assert_eq!(nested.len(), 4);
+    nested.extract(l.file("restored")).unwrap();
+    l.run(&["mix", "restored/session.json", "again.wav"], true);
+    assert_eq!(
+        fs::read(l.file("again.wav")).unwrap(),
+        read(&mut z, "mix.wav")
+    );
+    g["session_sha256"] = "stale".into();
+    export(&g, "stale.zip", false);
+    assert!(!l.file("stale.zip").exists());
+}
+
+#[test]
+fn guided_web_export_needs_explicit_distribution_consent() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let l = Lab::new();
+    l.run(&["session-disk", "base.json", "a.wav"], true);
+    for answer in ["", "WEB"] {
+        let mut p = Command::new(env!("CARGO_BIN_EXE_smidja"))
+            .current_dir(l.dir.path())
+            .args(["share-guide", "base.json", "site.zip"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(p.stdin.take().unwrap(), "Song\nAuthor\nTerms\nn\n{answer}").unwrap();
+        let result = p.wait_with_output().unwrap();
+        assert_eq!(result.status.success(), !answer.is_empty());
+        assert_eq!(l.file("site.zip").exists(), !answer.is_empty());
+    }
+}
