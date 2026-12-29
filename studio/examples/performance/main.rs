@@ -361,7 +361,22 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
     tool(
         "xdotool",
         &[
-            "key", "--delay", "100", "ctrl+g", "4", "Return", "ctrl+r", "ctrl+End", "r",
+            "key",
+            "--delay",
+            "110",
+            "ctrl+g",
+            "4",
+            "Return",
+            "ctrl+r",
+            "ctrl+j",
+            "ctrl+g",
+            "7",
+            "Return",
+            "ctrl+r",
+            "ctrl+j",
+            "ctrl+shift+j",
+            "ctrl+End",
+            "r",
         ],
     )?;
     sleep(Duration::from_millis(1400));
@@ -373,25 +388,32 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
             && rows
                 .iter()
                 .enumerate()
-                .all(|(i, row)| i == 3 || row == &before["nodes"][i]),
+                .all(|(i, row)| i == 3 || i == 6 || row == &before["nodes"][i]),
         "armed recording changed other tracks"
     );
-    let lanes = rows[3]["arrangement"]["lanes"]
-        .as_array()
-        .context("no recorded lanes")?;
+    for i in [3, 6] {
+        let lanes = rows[i]["arrangement"]["lanes"]
+            .as_array()
+            .context("no recorded lanes")?;
+        ensure!(
+            lanes.len() == 2
+                && lanes[1]["clips"][0]["frames"]
+                    .as_u64()
+                    .is_some_and(|n| n > 0)
+                && rows[i]["arrangement"]["clips"][0] == lanes[1]["clips"][0],
+            "missing recorded comp or backup"
+        );
+    }
     ensure!(
-        lanes.len() == 2
-            && lanes[1]["clips"][0]["frames"]
-                .as_u64()
-                .is_some_and(|n| n > 0)
-            && rows[3]["arrangement"]["clips"][0] == lanes[1]["clips"][0],
-        "missing recorded comp or backup"
+        rows[3]["arrangement"]["clips"][0]["frames"]
+            == rows[6]["arrangement"]["clips"][0]["frames"],
+        "input lengths diverged"
     );
     ensure!(
         fs::read(PROJECT)? == original,
         "recording changed original session"
     );
-    println!("Verified virtual recording on armed track 4, undo, redo and save");
+    println!("Verified virtual recording on armed tracks 4 and 7, undo, redo and save");
     Ok(())
 }
 

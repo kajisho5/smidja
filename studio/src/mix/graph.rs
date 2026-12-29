@@ -46,6 +46,8 @@ struct Stage {
     balance: [f32; 2],
     #[cfg(feature = "desktop")]
     touch: Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(feature = "desktop")]
+    fader: Arc<std::sync::atomic::AtomicU32>,
     level: f32,
     target: f32,
     ramp: usize,
@@ -197,6 +199,8 @@ impl Graph {
                     warm_from: 0,
                     #[cfg(feature = "desktop")]
                     touch: Arc::new(std::sync::atomic::AtomicU32::new(f32::NAN.to_bits())),
+                    #[cfg(feature = "desktop")]
+                    fader: Arc::new(std::sync::atomic::AtomicU32::new(n.level.to_bits())),
                     level: n.level,
                     trim: n.trim.clone(),
                     balance: n.arrangement.balance(),
@@ -459,27 +463,47 @@ impl Graph {
             let touch = f32::from_bits(stage.touch.load(std::sync::atomic::Ordering::Relaxed));
             #[cfg(not(feature = "desktop"))]
             let touch = f32::NAN;
-            for (j, frame) in buf[stage.lag.saturating_sub(tick).min(n)..]
-                .iter_mut()
-                .enumerate()
-            {
-                if stage.ramp != 0 {
-                    stage.level += (stage.target - stage.level) / stage.ramp as f32;
-                    stage.ramp -= 1;
-                    if stage.ramp == 0 {
-                        stage.level = stage.target;
+            #[cfg(feature = "desktop")]
+            if !self.meter {
+                let target = f32::from_bits(stage.fader.load(std::sync::atomic::Ordering::Relaxed));
+                if target != stage.target {
+                    stage.target = target;
+                    stage.ramp = 128;
+                }
+            }
+            let active = &mut buf[stage.lag.saturating_sub(tick).min(n)..];
+            if stage.ramp == 0 && stage.trim.is_empty() && !touch.is_finite() {
+                let [l, r] = stage.balance.map(|b| stage.level * b);
+                // No interpolation or lane lookup for a stationary fader.
+                if l != 1. || r != 1. {
+                    for pair in active.iter_mut() {
+                        pair[0] *= l;
+                        pair[1] *= r;
                     }
                 }
-                let gain = stage.level
-                    * if touch.is_finite() {
-                        touch
-                    } else {
-                        crate::automation::gain(&stage.trim, tick.saturating_sub(stage.lag) + j)
-                    };
-                for (v, b) in frame.iter_mut().zip(stage.balance) {
-                    *v *= gain * b;
-                    if !v.is_finite() {
-                        return Err("gain overflow");
+                if !active.iter().flatten().all(|x| x.is_finite()) {
+                    return Err("gain overflow");
+                }
+            } else {
+                for (j, frame) in active.iter_mut().enumerate() {
+                    if stage.ramp != 0 {
+                        stage.level += (stage.target - stage.level) / stage.ramp as f32;
+                        stage.ramp -= 1;
+                        if stage.ramp == 0 {
+                            stage.level = stage.target;
+                        }
+                    }
+                    let gain = stage.level
+                        * if touch.is_finite() {
+                            touch
+                        } else {
+                            crate::automation::gain(&stage.trim, tick.saturating_sub(stage.lag) + j)
+                        };
+                    for (v, b) in frame.iter_mut().zip(stage.balance) {
+                        *v *= gain * b;
+                        if !v.is_finite() {
+                            return Err("gain overflow");
+                        }
                     }
                 }
             }
@@ -518,6 +542,45 @@ impl Graph {
             }
         }
         Ok(())
+    }
+    // Monitor post-fader taps instead of summing the master a second time.
+    // Keep a selected main bus only once, even when its inputs are selected.
+    // Parallel sends are independent signal paths and remain audible.
+    pub(super) fn monitor(&mut self, mix: &Mix, rows: &[usize]) {
+        if rows.is_empty() {
+            return;
+        }
+        let ids: BTreeMap<_, _> = mix
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let mut chosen = vec![false; self.display.len()];
+        for &i in rows {
+            chosen[i] = true;
+        }
+        self.master.clear();
+        for (i, &enabled) in chosen.iter().enumerate() {
+            if !enabled {
+                continue;
+            }
+            let mut cursor = i;
+            // The routing plan is already checked for cycles.
+            while let Some(&dest) = mix.nodes[cursor]
+                .output
+                .as_deref()
+                .and_then(|id| ids.get(id))
+            {
+                cursor = dest;
+                if chosen[cursor] {
+                    break;
+                }
+            }
+            if cursor == i || !chosen[cursor] {
+                self.master.push((self.display[i], 1.));
+            }
+        }
     }
     pub fn listen(&self, row: usize, buf: &mut [Frame]) {
         if row > self.display.len() {
@@ -573,6 +636,13 @@ impl Graph {
         self.display
             .iter()
             .map(|&i| self.stages[i].touch.clone())
+            .collect()
+    }
+    #[cfg(feature = "desktop")]
+    pub(super) fn faders(&self) -> Vec<Arc<std::sync::atomic::AtomicU32>> {
+        self.display
+            .iter()
+            .map(|&i| self.stages[i].fader.clone())
             .collect()
     }
     // Work backwards through the routing plan. A compressor may require its

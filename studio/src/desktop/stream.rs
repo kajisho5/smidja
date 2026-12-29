@@ -46,6 +46,11 @@ fn render_chunk(
     cycle: Option<Cycle>,
     cache: &mut Vec<Frame>,
 ) -> Block {
+    // Forward contiguous reads directly. Avoid a second allocation/copy for
+    // every block of ordinary (non-looping) playback.
+    if cycle.is_none() && at < src.len() && n <= src.len() - at {
+        return src.read(at, n);
+    }
     let mut out = Vec::with_capacity(n);
     while out.len() < n {
         let left = n - out.len();
@@ -79,17 +84,25 @@ fn render_chunk(
     Ok(out)
 }
 struct ReadAhead {
+    revision: Arc<std::sync::atomic::AtomicUsize>,
     generation: Option<Arc<std::sync::atomic::AtomicUsize>>,
     requests: mpsc::Sender<Request>,
     blocks: Receiver<Block>,
 }
 impl ReadAhead {
+    // Invalidate cached loop PCM without rewinding the running DSP graph.
+    fn changed(&self) {
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
     fn new(mut src: Source) -> Result<Self> {
         let generation = match &src {
             Source::Tracks(m) => Some(m.generation.clone()),
             _ => None,
         };
         let (requests, rx) = mpsc::channel::<Request>();
+        let revision = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let edits = revision.clone();
         thread::Builder::new()
             .name("smidja-read".into())
             .spawn(move || {
@@ -103,7 +116,15 @@ impl ReadAhead {
                         cycle,
                     } = rx.try_iter().last().unwrap_or(request);
                     let mut cache = Vec::new();
+                    let mut seen = 0;
                     while start < end {
+                        if cycle.is_some() {
+                            let now = edits.load(std::sync::atomic::Ordering::Acquire);
+                            if now != seen {
+                                cache.clear();
+                                seen = now;
+                            }
+                        }
                         let n = chunk.min(end - start);
                         let block = render_chunk(&mut src, start, n, cycle, &mut cache);
                         let failed = block.is_err();
@@ -116,6 +137,7 @@ impl ReadAhead {
             })?;
         Ok(Self {
             generation,
+            revision,
             requests,
             blocks: mpsc::channel().1,
         })

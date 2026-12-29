@@ -2,7 +2,7 @@
 //! The writer, never the audio callback, owns the file and refreshes its header.
 use super::*;
 use crate::record::meter::mic_spec;
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use std::{fs::File, io::BufWriter, path::PathBuf, sync::mpsc::Receiver, thread};
 pub const PACKET: usize = 512;
 pub type Packet = ([f32; PACKET], usize);
@@ -30,45 +30,88 @@ pub fn writer<T: Send + 'static>(
     rx: Receiver<Packet>,
     finish: impl FnOnce(Partial) -> Result<T> + Send + 'static,
 ) -> Result<thread::JoinHandle<Result<T>>> {
+    writers(path, rx, 1, move |mut files| finish(files.pop().unwrap()))
+}
+
+pub const MAX_INPUTS: usize = 8;
+
+// One producer and one queue for the whole device. No separate channel
+// can advance when another channel loses a packet.
+pub fn writers<T: Send + 'static>(
+    path: &Path,
+    rx: Receiver<Packet>,
+    channels: usize,
+    finish: impl FnOnce(Vec<Partial>) -> Result<T> + Send + 'static,
+) -> Result<thread::JoinHandle<Result<T>>> {
+    ensure!(
+        (1..=MAX_INPUTS).contains(&channels),
+        "invalid capture width"
+    );
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let (file, temp) = tempfile::Builder::new()
-        .prefix("Mic-partial-")
-        .suffix(".wav")
-        .tempfile_in(dir)?
-        .keep()?;
-    file.try_lock().context("lock microphone file")?;
-    let mut wav = hound::WavWriter::new(BufWriter::new(file.try_clone()?), mic_spec())?;
-    wav.flush()?;
-    Ok(thread::Builder::new()
+    let mut tracks = Vec::with_capacity(channels);
+    for _ in 0..channels {
+        let tmp = tempfile::Builder::new()
+            .prefix("Mic-partial-")
+            .suffix(".wav")
+            .tempfile_in(dir)?;
+        tmp.as_file().try_lock().context("lock microphone file")?;
+        let mut wav =
+            hound::WavWriter::new(BufWriter::new(tmp.as_file().try_clone()?), mic_spec())?;
+        wav.flush()?;
+        tracks.push((tmp, wav));
+    }
+    thread::Builder::new()
         .name("smidja-take".into())
         .spawn(move || {
+            let mut outputs = Vec::with_capacity(channels);
+            for (tmp, wav) in tracks {
+                let (file, path) = tmp.keep()?;
+                outputs.push((
+                    Partial {
+                        file,
+                        path,
+                        frames: 0,
+                    },
+                    wav,
+                ));
+            }
             let mut n = 0;
             for (packet, count) in rx {
-                for &s in &packet[..count] {
-                    wav.write_sample(s)?;
-                    wav.write_sample(s)?;
-                }
-                n += count;
-                if n % (RATE as usize) < count {
-                    wav.flush()?;
-                    file.sync_data()?;
+                ensure!(
+                    count <= PACKET && count.is_multiple_of(channels),
+                    "incomplete capture frame"
+                );
+                let frames = count / channels;
+                n += frames;
+                for (ch, (part, wav)) in outputs.iter_mut().enumerate() {
+                    for frame in packet[..count].chunks_exact(channels) {
+                        wav.write_sample(frame[ch])?;
+                        wav.write_sample(frame[ch])?;
+                    }
+                    if n % (RATE as usize) < frames {
+                        wav.flush()?;
+                        part.file.sync_data()?;
+                    }
                 }
             }
-            wav.finalize()?;
-            if n == 0 {
-                std::fs::remove_file(temp)?;
-                bail!("No microphone samples")
+            let mut files = Vec::with_capacity(channels);
+            for (mut part, wav) in outputs {
+                wav.finalize()?;
+                if n == 0 {
+                    part.discard()?;
+                    continue;
+                }
+                part.file.sync_all()?;
+                part.frames = n;
+                files.push(part);
             }
-            file.sync_all()?;
-            finish(Partial {
-                file,
-                path: temp,
-                frames: n,
-            })
-        })?)
+            ensure!(n > 0, "No microphone samples");
+            finish(files)
+        })
+        .map_err(Into::into)
 }
 
 #[cfg(test)]

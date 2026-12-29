@@ -282,6 +282,8 @@ struct Request {
 pub struct Mixer {
     #[cfg(feature = "desktop")]
     pub taps: Vec<Arc<std::sync::atomic::AtomicU32>>,
+    #[cfg(feature = "desktop")]
+    pub faders: Vec<Arc<std::sync::atomic::AtomicU32>>,
     tx: Option<mpsc::SyncSender<Request>>,
     worker: Option<std::thread::JoinHandle<()>>,
     pub generation: Arc<AtomicUsize>,
@@ -298,16 +300,19 @@ impl Drop for Mixer {
 }
 impl Mixer {
     pub fn open(path: &Path, m: &Mix, check: bool, plugins: &[&str]) -> Result<Self> {
-        Self::monitored(path, m, check, plugins, None)
+        Self::monitored(path, m, check, plugins, &[])
     }
     pub(crate) fn monitored(
         path: &Path,
         m: &Mix,
         check: bool,
         plugins: &[&str],
-        solo: Option<usize>,
+        solo: &[usize],
     ) -> Result<Self> {
-        ensure!(solo.is_none_or(|i| i < m.nodes.len()), "Invalid solo track");
+        ensure!(
+            solo.iter().all(|&i| i < m.nodes.len()),
+            "Invalid solo track"
+        );
         ensure!(m.on_disk(), "expected a disk session");
         let (tx, rx) = mpsc::sync_channel::<Request>(1);
         let (init, ready) = mpsc::channel();
@@ -315,6 +320,7 @@ impl Mixer {
         let epoch = generation.clone();
         let path = path.to_owned();
         let mix = m.clone();
+        let solo = solo.to_vec();
         let paths: Vec<_> = plugins.iter().map(|v| v.to_string()).collect();
         let worker = std::thread::Builder::new()
             .name("smidja-disk-dsp".into())
@@ -327,8 +333,9 @@ impl Mixer {
                         return;
                     }
                 };
+                graph.monitor(&mix, &solo);
                 #[cfg(feature = "desktop")]
-                let info = (graph.frames, graph.taps());
+                let info = (graph.frames, graph.taps(), graph.faders());
                 #[cfg(not(feature = "desktop"))]
                 let info = graph.frames;
                 let _ = init.send(Ok(info));
@@ -353,9 +360,6 @@ impl Mixer {
                             graph
                                 .run(at + j * host::BLOCK, chunk)
                                 .map_err(anyhow::Error::msg)?;
-                            if let Some(row) = solo {
-                                graph.listen(row + 1, chunk);
-                            }
                         }
                         Ok(data)
                     })();
@@ -365,12 +369,14 @@ impl Mixer {
                 graph.finish(owners);
             })?;
         #[cfg(feature = "desktop")]
-        let (len, taps) = ready.recv()??;
+        let (len, taps, faders) = ready.recv()??;
         #[cfg(not(feature = "desktop"))]
         let len = ready.recv()??;
         Ok(Self {
             #[cfg(feature = "desktop")]
             taps,
+            #[cfg(feature = "desktop")]
+            faders,
             tx: Some(tx),
             worker: Some(worker),
             generation,

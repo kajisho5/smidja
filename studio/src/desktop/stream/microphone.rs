@@ -1,4 +1,4 @@
-//! Long mono takes. No disk IO, resizes or waiting for space in the SDL callback.
+//! Synchronous multichannel takes. No disk IO, resizes or waiting for space in the SDL callback.
 //! A slow writer stops at the last contiguous packet instead of splicing time.
 use super::*;
 use crate::mix::{
@@ -11,6 +11,7 @@ use partial::{PACKET, Packet};
 use sdl2::audio::{AudioCallback, AudioDevice};
 use std::time::Instant;
 struct Input {
+    channels: usize,
     send: SyncSender<Packet>,
     phones: Option<headphones::Return>,
     frames: usize,
@@ -23,13 +24,27 @@ struct Input {
 impl AudioCallback for Input {
     type Channel = f32;
     fn callback(&mut self, data: &mut [f32]) {
-        if let Some(r) = &mut self.phones {
-            r.monitor(data);
+        let width = self.channels;
+        if !data.len().is_multiple_of(width) {
+            self.lost = true;
+            return;
         }
-        let skip = self.skip.min(data.len());
+        let packet = PACKET / width * width;
+        if let Some(r) = &mut self.phones {
+            // Monitor a mono fold-down, keeping the original channels for disk.
+            for samples in data.chunks(packet) {
+                let mut mono = [0.; PACKET];
+                for (dst, frame) in mono.iter_mut().zip(samples.chunks_exact(width)) {
+                    *dst = frame.iter().sum::<f32>() / width as f32;
+                }
+                r.monitor(&mono[..samples.len() / width]);
+            }
+        }
+        let frames = data.len() / width;
+        let skip = self.skip.min(frames);
         self.skip -= skip;
-        let count = (self.limit - self.frames).min(data.len() - skip);
-        for samples in data[skip..skip + count].chunks(PACKET) {
+        let count = (self.limit - self.frames).min(frames - skip);
+        for samples in data[skip * width..(skip + count) * width].chunks(packet) {
             if self.lost {
                 break;
             }
@@ -41,35 +56,43 @@ impl AudioCallback for Input {
                 self.lost = true;
                 break;
             }
-            for s in samples {
-                self.meter.observe(s.abs());
-                self.pending_peak = self.pending_peak.max(s.abs());
+            for frame in samples.chunks_exact(width) {
+                let peak = frame.iter().fold(0f32, |peak, s| peak.max(s.abs()));
+                self.meter.observe(peak);
+                self.pending_peak = self.pending_peak.max(peak);
             }
-            self.frames += samples.len();
+            self.frames += samples.len() / width;
         }
     }
 }
+type Takes = Vec<(String, usize)>;
 fn writer(
     path: &Path,
     rx: Receiver<Packet>,
-) -> Result<thread::JoinHandle<Result<(String, usize)>>> {
-    partial::writer(path, rx, |partial| {
-        let temp = &partial.path;
-        let n = partial.frames;
-        let mut file = partial.file.try_clone()?;
-        let sha256 = digest(&mut file)?;
-        let asset = temp.with_file_name(format!("asset-{sha256}.wav"));
-        drop(file);
-        if let Err(e) = std::fs::hard_link(temp, &asset) {
-            ensure!(
-                e.kind() == std::io::ErrorKind::AlreadyExists
-                    && asset.symlink_metadata()?.is_file()
-                    && digest(&mut std::fs::File::open(asset)?)? == sha256,
-                "Mic asset not saved, check partial WAV"
-            );
-        }
-        partial.discard()?;
-        Ok((sha256, n))
+    channels: usize,
+) -> Result<thread::JoinHandle<Result<Takes>>> {
+    partial::writers(path, rx, channels, |partials| {
+        partials
+            .into_iter()
+            .map(|partial| {
+                let temp = &partial.path;
+                let n = partial.frames;
+                let mut file = partial.file.try_clone()?;
+                let sha256 = digest(&mut file)?;
+                let asset = temp.with_file_name(format!("asset-{sha256}.wav"));
+                drop(file);
+                if let Err(e) = std::fs::hard_link(temp, &asset) {
+                    ensure!(
+                        e.kind() == std::io::ErrorKind::AlreadyExists
+                            && asset.symlink_metadata()?.is_file()
+                            && digest(&mut std::fs::File::open(asset)?)? == sha256,
+                        "Mic asset not saved, check partial WAV"
+                    );
+                }
+                partial.discard()?;
+                Ok((sha256, n))
+            })
+            .collect()
     })
 }
 fn place(m: &mut Mix, start: usize, span: usize, sha256: String, frames: usize) -> Result<usize> {
@@ -155,11 +178,11 @@ impl Level {
 }
 pub(super) struct Mic {
     device: AudioDevice<Input>,
-    writer: thread::JoinHandle<Result<(String, usize)>>,
+    writer: thread::JoinHandle<Result<Takes>>,
     start: usize,
     span: usize,
     punch: bool,
-    armed: Option<usize>,
+    armed: Vec<usize>,
     active: bool,
     refills: usize,
     progress: (usize, Instant),
@@ -172,7 +195,7 @@ impl Mic {
         sdl: &sdl2::Sdl,
         path: &Path,
         mix: &Mix,
-        armed: Option<usize>,
+        armed: &[usize],
         p: &mut Stream,
         punch: Option<Cycle>,
     ) -> Result<Self> {
@@ -190,14 +213,22 @@ impl Mic {
         } else {
             start
         };
-        let capacity = match armed {
-            Some(i) => mix
-                .nodes
-                .get(i)
-                .context("Missing armed track")?
-                .take_capacity(path)?,
-            None => crate::mix::MAX_NODES - mix.nodes.len(),
+        let channels = armed.len().max(1);
+        ensure!(channels <= partial::MAX_INPUTS, "Too many inputs");
+        let mut capacity = if armed.is_empty() {
+            crate::mix::MAX_NODES - mix.nodes.len()
+        } else {
+            usize::MAX
         };
+        for (j, &i) in armed.iter().enumerate() {
+            ensure!(!armed[..j].contains(&i), "Duplicate input target");
+            capacity = capacity.min(
+                mix.nodes
+                    .get(i)
+                    .context("Missing armed track")?
+                    .take_capacity(path)?,
+            );
+        }
         ensure!(capacity > 0 && start < LIMIT, "No space for recording");
         let span = range.map_or(LIMIT - start, Cycle::length);
         let limit = if p.cycle.is_some() {
@@ -213,10 +244,11 @@ impl Mic {
                 None,
                 &AudioSpecDesired {
                     freq: Some(RATE as i32),
-                    channels: Some(1),
+                    channels: Some(channels as u8),
                     samples: Some(PACKET as u16),
                 },
                 move |_| Input {
+                    channels,
                     send,
                     phones,
                     frames: 0,
@@ -229,11 +261,11 @@ impl Mic {
             )
             .map_err(Error::msg)?;
         ensure!(
-            device.spec().freq == RATE as i32 && device.spec().channels == 1,
-            "Need mono 48 kHz input"
+            device.spec().freq == RATE as i32 && device.spec().channels as usize == channels,
+            "Need {channels} inputs at 48 kHz"
         );
         device.lock().skip = latency::offset(&audio, device.spec().samples)?;
-        let writer = writer(path, rx)?;
+        let writer = writer(path, rx, channels)?;
         p.activate();
         p.end = punch.map_or(LIMIT, |c| c.last);
         p.seek(playback)?;
@@ -246,7 +278,7 @@ impl Mic {
             start,
             span,
             punch: punch.is_some(),
-            armed,
+            armed: armed.to_vec(),
             active: false,
             refills: p.refills,
             progress: (0, Instant::now()),
@@ -333,15 +365,23 @@ impl Mic {
             thread::sleep(Duration::from_millis(2));
         }
         let meter = self.device.close_and_get_callback().meter;
-        let (hash, frames) = self.writer.join().ok().context("Mic writer stopped")??;
-        let (row, applied) = match self.armed {
-            Some(i) => {
+        let mut takes = self.writer.join().ok().context("Mic writer stopped")??;
+        let frames = takes.first().context("Missing take")?.1;
+        let mut applied = true;
+        let row = if let Some(&row) = self.armed.first() {
+            ensure!(
+                takes.len() == self.armed.len() && takes.iter().all(|t| t.1 == frames),
+                "Input lengths differ"
+            );
+            for (&i, (hash, _)) in self.armed.iter().zip(takes) {
                 let asset = crate::mix::items::Asset::recorded(&hash, frames)?;
-                let applied = m.nodes[i].record_lanes(path, self.start, self.span, asset)?;
-                m.check(path)?;
-                (i, applied)
+                applied &= m.nodes[i].record_lanes(path, self.start, self.span, asset)?;
             }
-            None => (place(m, self.start, self.span, hash, frames)?, true),
+            m.check(path)?;
+            row
+        } else {
+            let (hash, _) = takes.pop().unwrap();
+            place(m, self.start, self.span, hash, frames)?
         };
         Ok((
             row,
@@ -355,9 +395,75 @@ impl Mic {
 mod tests {
     use super::*;
     #[test]
+    fn split_device_channels_preserve_frame_alignment_and_punch_bounds() -> Result<()> {
+        for channels in 1..=partial::MAX_INPUTS {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("mix.json");
+            let (tx, rx) = mpsc::sync_channel(64);
+            let handle = writer(&path, rx, channels)?;
+            let mut input = Input {
+                channels,
+                send: tx,
+                phones: None,
+                frames: 0,
+                skip: 521,
+                limit: 1157,
+                lost: false,
+                meter: Meter::default(),
+                pending_peak: 0.,
+            };
+            let sample = |i: usize, c: usize| ((i * 8 + c) as f32) / 32768.;
+            let mut signal: Vec<_> = (0..2048)
+                .flat_map(|i| (0..channels).map(move |c| sample(i, c)))
+                .collect();
+            for packet in signal.chunks_mut(512 * channels) {
+                input.callback(packet);
+            }
+            assert_eq!(input.frames, 1157);
+            assert!(!input.lost);
+            assert_eq!(input.meter.peak, sample(521 + 1156, channels - 1));
+            drop(input);
+            let assets = handle.join().unwrap()?;
+            assert_eq!(assets.len(), channels);
+            for (ch, (hash, n)) in assets.into_iter().enumerate() {
+                assert_eq!(n, 1157);
+                let file = path.with_file_name(format!("asset-{hash}.wav"));
+                let pcm = Source::media(&file)?.read(0, n)?;
+                for (i, pair) in pcm.iter().enumerate() {
+                    assert_eq!(*pair, [sample(i + 521, ch); 2]);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_invalid_channel_stops_the_whole_packet() {
+        let (send, rx) = mpsc::sync_channel(4);
+        let mut input = Input {
+            channels: 2,
+            send,
+            phones: None,
+            frames: 0,
+            skip: 0,
+            limit: 900,
+            lost: false,
+            meter: Meter::default(),
+            pending_peak: 0.,
+        };
+        let mut pcm = vec![0.125; 1024];
+        pcm[777] = f32::NAN;
+        input.callback(&mut pcm);
+        assert!(input.lost);
+        assert_eq!(input.frames, 256);
+        assert_eq!(rx.try_recv().unwrap().1, 512);
+        assert!(rx.try_recv().is_err());
+    }
+    #[test]
     fn failed_input_preserves_only_contiguous_data() {
         let (send, rx) = mpsc::sync_channel(1);
         let mut input = Input {
+            channels: 1,
             send,
             phones: None,
             skip: 3,
@@ -382,6 +488,7 @@ mod tests {
     fn meter_excludes_count_in_and_keeps_peak_warning() {
         let (send, _rx) = mpsc::sync_channel(2);
         let mut input = Input {
+            channels: 1,
             send,
             phones: None,
             frames: 0,
@@ -408,12 +515,12 @@ mod tests {
         let d = tempfile::tempdir()?;
         let path = d.path().join("test.json");
         let (tx, rx) = mpsc::sync_channel(8);
-        let handle = writer(&path, rx)?;
+        let handle = writer(&path, rx, 1)?;
         for value in [0.125, 0.25, 0.5] {
             tx.send(([value; PACKET], PACKET)).unwrap();
         }
         drop(tx);
-        let (hash, n) = handle.join().unwrap()?;
+        let (hash, n) = handle.join().unwrap()?.pop().unwrap();
         let mut m = Mix::empty();
         m.enable_disk();
         let start = SECOND * 1000;

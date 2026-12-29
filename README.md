@@ -4,6 +4,10 @@ Linux向けのRust製DAWとヘッドレス編集ツール。録音、MIDI・Musi
 
 [操作ガイド](studio/README.md) · [仕様](docs/spec.md) · [開発状況](docs/todo.md) · [性能の自動計測](docs/performance-ci.md) · [REAPERとの比較](docs/reaper.md)
 
+## Linux開発版 0.34.0
+
+Disk Editorで複数の音声・MIDI・バスをソロにして聴きながら、1台の入力機器から最大8行に同時録音できます。各行のフェーダーをドラッグして音量を調整できます。[録音先の確認とフェーダー操作](studio/README.md#68複数ソロと同時録音フェーダー)を参照してください。
+
 ## Linux開発版 0.33.0
 
 Disk Editorで各行の **S** でソロ、**R** でマイク録音待機、**− / ＋** で音量を操作できます。録音前の編集は固定レーンに残ります。[録音先とテイクの選び方](studio/README.md#67ソロとマイク録音待機)を参照してください。多段CLAPの処理で左右の信号を並べ直す回数も減らしました。

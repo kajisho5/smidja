@@ -2,28 +2,43 @@
 //! Re-resolve by ID on edits so removing a row cannot arm its neighbour.
 use super::*;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(super) struct Monitor {
-    pub solo: Option<usize>,
-    pub arm: Option<usize>,
+    pub solo: Vec<usize>,
+    pub arm: Vec<usize>,
 }
 
 pub(super) enum Control {
     Solo(usize),
     Arm(usize),
+    ClearSolo,
+    ClearArm,
 }
 
 impl View {
     pub(super) fn targets(&self, mix: &Mix) -> Monitor {
         let resolve = |i: usize| mix.nodes.iter().position(|n| n.id == self.labels[i].0);
         Monitor {
-            solo: self.monitor.solo.and_then(resolve),
-            arm: self.monitor.arm.and_then(resolve).filter(|&i| {
-                let n = &mix.nodes[i];
-                n.asset().is_ok()
-                    && n.arrangement.frozen.is_none()
-                    && n.arrangement.follow.is_none()
-            }),
+            solo: self
+                .monitor
+                .solo
+                .iter()
+                .copied()
+                .filter_map(resolve)
+                .collect(),
+            arm: self
+                .monitor
+                .arm
+                .iter()
+                .copied()
+                .filter_map(resolve)
+                .filter(|&i| {
+                    let n = &mix.nodes[i];
+                    n.asset().is_ok()
+                        && n.arrangement.frozen.is_none()
+                        && n.arrangement.follow.is_none()
+                })
+                .collect(),
         }
     }
 
@@ -36,13 +51,19 @@ impl View {
                 repeat: false,
                 ..
             } => {
+                if !keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) {
+                    return None;
+                }
                 let selected = self.timeline.selected.map(|(i, _)| i);
+                let clear = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
                 match key {
-                    Keycode::J if keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) => {
-                        Some(Control::Solo(selected.or(self.monitor.solo)?))
-                    }
-                    Keycode::R if keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD) => {
-                        Some(Control::Arm(selected.or(self.monitor.arm)?))
+                    Keycode::J if clear => Some(Control::ClearSolo),
+                    Keycode::J => Some(Control::Solo(
+                        selected.or(self.monitor.solo.last().copied())?,
+                    )),
+                    Keycode::R if clear => Some(Control::ClearArm),
+                    Keycode::R => {
+                        Some(Control::Arm(selected.or(self.monitor.arm.last().copied())?))
                     }
                     _ => None,
                 }
@@ -70,7 +91,7 @@ impl View {
     }
     pub(super) fn level_button(&self, x: i32, y: i32) -> Option<(usize, Keycode)> {
         if !(TOP as i32..(TOP + ROW * VISIBLE) as i32).contains(&y)
-            || !(39..=65).contains(&((y as usize - TOP) % ROW))
+            || !(39..=58).contains(&((y as usize - TOP) % ROW))
         {
             return None;
         }
@@ -84,21 +105,24 @@ impl View {
     }
 
     pub(super) fn draw_targets(&self, to: &mut Sheet, i: usize, y: f32) {
+        let channel = self.monitor.arm.iter().position(|&r| r == i);
+        let name = channel.map_or_else(|| "R".to_string(), |c| format!("R{}", c + 1));
         for (x, key, on) in [
-            (112., "S", self.monitor.solo == Some(i)),
-            (136., "R", self.monitor.arm == Some(i)),
+            (110., "S", self.monitor.solo.contains(&i)),
+            (135., name.as_str(), channel.is_some()),
         ] {
+            let half = if key == "S" { 9. } else { 12. };
             if on {
                 to.line(
-                    at(x - 9., y + 25.),
-                    at(x + 9., y + 25.),
+                    at(x - half, y + 25.),
+                    at(x + half, y + 25.),
                     20.,
-                    if key == "R" { ALARM } else { INK },
+                    if key == "S" { INK } else { ALARM },
                 );
             }
             to.text(
                 key,
-                at(x - 4., y + 30.),
+                at(x - 4. * key.len() as f32, y + 30.),
                 UNIT,
                 if on {
                     volund::view::sheet::GROUND
@@ -116,7 +140,7 @@ pub(super) fn build(
     path: &Path,
     mix: &Mix,
     plugins: &[&str],
-    solo: Option<usize>,
+    solo: &[usize],
 ) -> Result<Mixer> {
     let open = || Mixer::monitored(path, mix, false, plugins, solo);
     if !player.playing {
@@ -150,21 +174,49 @@ mod tests {
         m.nodes[3].level = 0.5;
         let before = m.document()?;
         for (row, value) in [
-            (Some(1), 0.25),
-            (Some(3), 0.25),
-            (Some(2), 0.125),
-            (None, 0.375),
+            (vec![1], 0.25),
+            (vec![3], 0.25),
+            (vec![2], 0.125),
+            (vec![0, 1], 0.5),
+            (vec![1, 3], 0.25),
+            (vec![3, 2, 0], 0.375),
+            (vec![], 0.375),
         ] {
-            let mut mixer = Mixer::monitored(&path, &m, true, &[], row)?;
+            let mut mixer = Mixer::monitored(&path, &m, true, &[], &row)?;
             assert_eq!(mixer.read(0, 1025)?, vec![[value; 2]; 1025]);
             assert_eq!(mixer.read(512, 513)?, vec![[value; 2]; 513]);
         }
         assert_eq!(m.document()?, before);
-        assert!(Mixer::monitored(&path, &m, false, &[], Some(4)).is_err());
+        assert!(Mixer::monitored(&path, &m, false, &[], &[4]).is_err());
         assert!(m.nodes[3].take_capacity(&path).is_err());
         Ok(())
     }
 
+    #[test]
+    fn live_fader_ramps_and_keeps_the_automation_multiplier() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("session.json");
+        let mut mix = Mix::empty();
+        mix.enable_disk();
+        mix.add_audio(&path, "Row", &[[0.5; 2]; 2048], 0)?;
+        crate::automation::put(
+            &mut mix.nodes[0].trim,
+            crate::automation::Point {
+                frame: 0,
+                value: 0.5,
+            },
+        );
+        let mut mixer = Mixer::open(&path, &mix, true, &[])?;
+        assert_eq!(mixer.read(0, 512)?, vec![[0.25; 2]; 512]);
+        mixer.faders[0].store(0.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let pcm = mixer.read(512, 512)?;
+        assert!(pcm[..128].windows(2).all(|p| p[1][0] < p[0][0]));
+        assert_eq!(pcm[127..], [[0.; 2]; 385]);
+        mixer.faders[0].store(1.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(mixer.read(1024, 512)?[127..], [[0.25; 2]; 385]);
+        assert_eq!(mix.nodes[0].level, 1.);
+        Ok(())
+    }
     #[test]
     fn armed_loop_keeps_passes_routing_and_audio_outside_the_punch() -> Result<()> {
         let d = tempfile::tempdir()?;

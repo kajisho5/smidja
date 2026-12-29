@@ -1,4 +1,5 @@
 //! The disk editor uses the same clip gestures and mutation rules as Timeline.
+mod fader;
 mod monitor;
 mod navigation;
 mod waves;
@@ -34,6 +35,7 @@ struct View {
     screen: bool,
     help: bool,
     taps: Vec<Arc<std::sync::atomic::AtomicU32>>,
+    faders: Vec<Arc<std::sync::atomic::AtomicU32>>,
     writing: Option<(usize, f32)>,
     lanes: Option<(usize, usize)>,
     swipe: Option<(usize, usize)>,
@@ -127,6 +129,7 @@ impl View {
             screen: false,
             help: false,
             taps: mixer.taps.clone(),
+            faders: mixer.faders.clone(),
             writing: None,
             lanes: None,
             swipe: None,
@@ -487,11 +490,12 @@ impl Piece for View {
             return;
         }
         let mut status = String::new();
-        if let Some(i) = self.monitor.solo {
-            status.push_str(&format!(" S{}", i + 1))
-        }
-        if let Some(i) = self.monitor.arm {
-            status.push_str(&format!(" R{}", i + 1))
+        for (key, rows) in [("S", &self.monitor.solo), ("R", &self.monitor.arm)] {
+            match rows.as_slice() {
+                [] => (),
+                [i] => status.push_str(&format!(" {key}{}", i + 1)),
+                more => status.push_str(&format!(" {key}x{}", more.len())),
+            }
         }
         if status.is_empty() {
             status.push_str("  48 kHz")
@@ -529,6 +533,7 @@ impl Piece for View {
             to.line(at(0., y), at(W as f32, y), 1., HINT);
             to.text(&short(name, 9), at(25., y + 30.), NAME, INK, Side::Left);
             self.draw_targets(to, i, y);
+            self.draw_fader(to, i, y);
             to.text("-", at(25., y + 53.), NAME, INK, Side::Left);
             to.text("+", at(84., y + 53.), NAME, INK, Side::Left);
             to.text(
@@ -876,6 +881,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut swapped = 0;
     let mut send_target: Option<String> = None;
     let mut writing: Option<write::Pass> = None;
+    let mut drag: Option<usize> = None;
     let mut comp_target: Option<String> = None;
     player.cue.grid = m.grid;
     loop {
@@ -966,6 +972,48 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         {
             if invalidates_view(&e) {
                 repaint = true;
+            }
+            let mut released = None;
+            if let Some(i) = drag {
+                repaint = true;
+                match e {
+                    Event::MouseMotion { x, .. } => {
+                        v.preview_gain(&player, i, x);
+                        continue;
+                    }
+                    Event::MouseButtonUp {
+                        mouse_btn: MouseButton::Left,
+                        x,
+                        ..
+                    } => {
+                        v.preview_gain(&player, i, x);
+                        drag = None;
+                        let value = v.labels[i].1;
+                        v.labels[i].1 = m.nodes[i].level;
+                        if value == m.nodes[i].level {
+                            v.reset_gain(&player, i, value);
+                            continue;
+                        }
+                        released = Some((i, value));
+                    }
+                    Event::Quit { .. }
+                    | Event::Window {
+                        win_event: sdl2::event::WindowEvent::FocusLost,
+                        ..
+                    }
+                    | Event::KeyDown {
+                        keycode: Some(Keycode::Escape),
+                        ..
+                    } => {
+                        v.reset_gain(&player, i, m.nodes[i].level);
+                        drag = None;
+                        v.notice = "Fader cancelled".into();
+                        if !matches!(e, Event::Quit { .. }) {
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
             }
             let mut completed = None;
             if let Some(pass) = &mut writing {
@@ -1119,6 +1167,21 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
             if matches!(e, Event::KeyDown { .. } | Event::MouseButtonDown { .. }) {
                 warned = false
             }
+            if completed.is_none()
+                && v.panel.view == 0
+                && !v.help
+                && v.lanes.is_none()
+                && take.is_none()
+                && mic.is_none()
+                && let Some((row, x)) = v.fader_at(&e)
+            {
+                drag = Some(row);
+                v.selection.clear();
+                v.insert_here = None;
+                v.preview_gain(&player, row, x);
+                repaint = true;
+                continue;
+            }
             let pos = player.pos();
             let scale = v.bar.scale(v.len);
             if v.panel.view == 3 && fx.idle_motion(&e, &v.panel.rack) {
@@ -1142,36 +1205,63 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     && let Some(control) = v.control(&e)
                 {
                     use monitor::Control;
-                    let i = match control {
+                    match control {
                         Control::Arm(i) => {
-                            if v.monitor.arm == Some(i) {
-                                v.monitor.arm = None;
-                                v.notice = "Mic to new tracks".into();
+                            if let Some(j) = v.monitor.arm.iter().position(|&r| r == i) {
+                                v.monitor.arm.remove(j);
+                                v.notice = if v.monitor.arm.is_empty() {
+                                    "Mic to new tracks".into()
+                                } else {
+                                    format!("{} inputs / check R numbers", v.monitor.arm.len())
+                                };
                             } else {
+                                ensure!(
+                                    v.monitor.arm.len() < partial::MAX_INPUTS,
+                                    "Up to 8 inputs"
+                                );
                                 let count = m.nodes[i].take_capacity(path)?;
-                                v.monitor.arm = Some(i);
-                                v.notice = format!("Arm {} / {count} takes / R record", i + 1);
+                                v.monitor.arm.push(i);
+                                v.notice = format!(
+                                    "Input {} to {} / {count} lanes",
+                                    v.monitor.arm.len(),
+                                    i + 1
+                                );
                             }
-                            i
                         }
-                        Control::Solo(i) => {
-                            let solo = (v.monitor.solo != Some(i)).then_some(i);
-                            let mixer = monitor::build(&mut player, path, &m, plugins, solo)?;
+                        Control::ClearArm => {
+                            v.monitor.arm.clear();
+                            v.notice = "Mic to new tracks".into();
+                        }
+                        Control::Solo(_) | Control::ClearSolo => {
+                            let mut solo = v.monitor.solo.clone();
+                            if let Control::Solo(i) = control {
+                                if let Some(j) = solo.iter().position(|&r| r == i) {
+                                    solo.remove(j);
+                                } else {
+                                    solo.push(i);
+                                }
+                            } else {
+                                solo.clear();
+                            }
+                            let mixer = monitor::build(&mut player, path, &m, plugins, &solo)?;
                             let taps = mixer.taps.clone();
+                            let faders = mixer.faders.clone();
                             player.replace(ReadAhead::new(Source::Tracks(mixer))?, v.len, pos)?;
                             v.taps = taps;
-                            v.monitor.solo = solo;
-                            v.notice = if solo.is_some() {
-                                format!("Solo {} / Ctrl+J off", i + 1)
-                            } else {
+                            v.faders = faders;
+                            v.notice = if solo.is_empty() {
                                 "Master".into()
+                            } else {
+                                format!("Solo {} / Ctrl+Shift+J clear", solo.len())
                             };
-                            i
+                            v.monitor.solo = solo;
                         }
-                    };
-                    v.timeline.selected = Some((i, 0));
-                    v.selection.clear();
-                    v.insert_here = None;
+                    }
+                    if let Control::Solo(i) | Control::Arm(i) = control {
+                        v.timeline.selected = Some((i, 0));
+                        v.selection.clear();
+                        v.insert_here = None;
+                    }
                     return Ok(());
                 }
                 let mut candidate = m.clone();
@@ -1323,6 +1413,11 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     }
                 }
                 match key {
+                    _ if released.is_some() => {
+                        let (i, value) = released.unwrap();
+                        candidate.nodes[i].level = value;
+                        edit_notice = Some(format!("Level {}   {value:.2} / Z undo", i + 1));
+                    }
                     _ if completed.is_some() => {
                         let pass = completed.take().unwrap();
                         candidate.nodes[pass.row].trim = pass.commit(pos, v.len)?;
@@ -1424,7 +1519,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             &sdl,
                             path,
                             &m,
-                            v.monitor.arm,
+                            &v.monitor.arm,
                             &mut player,
                             shift.then_some(v.marks),
                         )?);
@@ -2159,7 +2254,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                     path,
                     &candidate,
                     plugins,
-                    v.targets(&candidate).solo,
+                    &v.targets(&candidate).solo,
                 )?;
                 let mut next = View::load(&candidate, path, &mixer, Some(&v), plugins)?;
                 next.lanes = lane_view.and_then(|(i, j)| {
@@ -2228,6 +2323,9 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 Ok(())
             })();
             if let Err(err) = action {
+                if let Some((i, _)) = released {
+                    v.reset_gain(&player, i, m.nodes[i].level);
+                }
                 eprintln!("{err:#}");
                 if v.panel.view == 3 {
                     fx = rack::History::default();
