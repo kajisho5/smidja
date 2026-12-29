@@ -340,7 +340,30 @@ fn check_last_track(exe: &Path, case: &Scenario) -> Result<()> {
     let original = fs::read(PROJECT)?;
     tool(
         "xdotool",
-        &["key", "--delay", "80", "ctrl+End", "Down", "z", "y", "s"],
+        &[
+            "key",
+            "--delay",
+            "80",
+            "ctrl+g",
+            "9",
+            "9",
+            "9",
+            "Return",
+            "9",
+            "8",
+            "BackSpace",
+            "9",
+            "Return",
+            "m",
+            "ctrl+g",
+            "1",
+            "Escape",
+            "ctrl+End",
+            "Down",
+            "z",
+            "y",
+            "s",
+        ],
     )?;
     let copy = Path::new("mix-001.json");
     let start = Instant::now();
@@ -359,6 +382,12 @@ fn check_last_track(exe: &Path, case: &Scenario) -> Result<()> {
             && rows[..rows.len() - 1].iter().all(|n| n["level"] == 1.)
             && rows[rows.len() - 1]["level"] == 0.95,
         "wrong track or level after edit"
+    );
+    ensure!(
+        rows.iter()
+            .enumerate()
+            .all(|(i, n)| n["arrangement"]["mute"].as_bool().unwrap_or(false) == (i == 98)),
+        "jump to track 99 muted the wrong track"
     );
     ensure!(
         fs::read(PROJECT)? == original,

@@ -1,4 +1,5 @@
 //! The disk editor uses the same clip gestures and mutation rules as Timeline.
+mod navigation;
 mod waves;
 use super::*;
 use crate::mix::items::Asset;
@@ -300,6 +301,7 @@ fn shortcuts(to: &mut Sheet) {
         SOFT,
         Side::Right,
     );
+    to.text("Ctrl+G  Go to track    /    Ctrl+Home or End  First or last    /    Ctrl+Page Up or Down  Move 6 rows", at(25., 663.), UNIT, SOFT, Side::Left);
     for (i, (title, bindings)) in [
         (
             "Select and edit",
@@ -827,6 +829,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mixer = Mixer::open(path, &m, true, plugins)?;
     let mut v = View::load(&m, path, &mixer, None, plugins)?;
     v.prepare_page(path)?;
+    let mut jump = navigation::Jump::default();
     let mut waveforms = waves::Loader::default();
     if !recovery.notice().is_empty() {
         v.notice = recovery.notice().into()
@@ -1012,6 +1015,11 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 v.writing = None;
             }
             if v.panel.view == 0 && take.is_none() && mic.is_none() {
+                if !v.help && v.lanes.is_none() && completed.is_none() && jump.handle(&e, &mut v) {
+                    warned = false;
+                    repaint = true;
+                    continue;
+                }
                 if matches!(
                     e,
                     Event::KeyDown {
@@ -1682,11 +1690,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             Keycode::PageUp => current.saturating_sub(VISIBLE),
                             _ => (current + VISIBLE).min(last),
                         };
-                        v.top = i.min(v.labels.len().saturating_sub(VISIBLE));
-                        v.selection.clear();
-                        v.timeline.selected = Some((i, 0));
-                        v.insert_here = None;
-                        v.notice = format!("Track {} / {}", i + 1, v.labels[i].0);
+                        v.select_row(i);
                         return Ok(());
                     }
                     Some(k @ (Keycode::PageUp | Keycode::PageDown)) => {
