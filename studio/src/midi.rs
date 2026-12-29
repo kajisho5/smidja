@@ -126,6 +126,8 @@ impl Channel {
 pub struct Part {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub port: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sf2: Option<String>,
     pub voice: Voice,
     pub length: usize,
     pub notes: Vec<Note>,
@@ -136,6 +138,14 @@ fn is_zero(n: &u8) -> bool {
     *n == 0
 }
 impl Voice {
+    pub(super) fn number(self) -> u8 {
+        match self {
+            Self::Keys => 0,
+            Self::Bass => 33,
+            Self::Pad => 89,
+        }
+    }
+
     pub fn program(p: u8) -> Self {
         match p {
             32..=39 => Self::Bass,
@@ -148,6 +158,7 @@ impl Part {
     pub fn empty(g: Grid) -> Self {
         Self {
             port: 0,
+            sf2: None,
             voice: Voice::Keys,
             length: g.bar_start(4),
             notes: vec![],
@@ -160,6 +171,9 @@ impl Part {
             "Invalid MIDI length or note count"
         );
         ensure!(self.port < 128, "Invalid MIDI port");
+        if let Some(key) = &self.sf2 {
+            soundfont::check_key(key)?;
+        }
         let frames = frame(g, self.length);
         ensure!(
             frames <= crate::mix::multitrack::LIMIT,
@@ -215,14 +229,30 @@ impl Part {
     pub fn overdub(&self, mut layer: Part, g: Grid) -> Result<Self> {
         self.validate(g)?;
         layer.validate(g)?;
+        if self.sf2.is_some() {
+            let mut recorded = [false; 16];
+            for n in &layer.notes {
+                recorded[n.channel as usize] = true;
+            }
+            layer.controls.retain(|p| recorded[p.channel as usize]);
+        }
         let mut used = [false; 16];
-        for ch in self
-            .notes
-            .iter()
-            .map(|n| n.channel)
-            .chain(self.controls.iter().map(|p| p.channel))
-        {
+        for ch in self.notes.iter().map(|n| n.channel).chain(
+            self.controls
+                .iter()
+                .filter(|_| self.sf2.is_none())
+                .map(|p| p.channel),
+        ) {
             used[ch as usize] = true;
+        }
+        let mut reserved = [false; 16];
+        if self.sf2.is_some() {
+            for c in &self.controls {
+                reserved[c.channel as usize] = true;
+            }
+            for n in &layer.notes {
+                reserved[n.channel as usize] = true;
+            }
         }
         let mut remap = [None; 16];
         for ch in layer
@@ -234,8 +264,13 @@ impl Part {
             let i = *ch as usize;
             if remap[i].is_none() {
                 let dst = if used[i] {
+                    ensure!(
+                        self.sf2.is_none() || i != 9,
+                        "Drum channel in use / N for new track"
+                    );
                     used.iter()
-                        .position(|&v| !v)
+                        .enumerate()
+                        .position(|(ch, &v)| !v && !reserved[ch] && (self.sf2.is_none() || ch != 9))
                         .context("No free channel / N for new track")?
                 } else {
                     i
@@ -345,7 +380,11 @@ impl Part {
         let len = self.validate(g)?;
         ensure!(len <= MAX_FRAMES, "use a disk session for long MIDI");
         let mut audio = vec![[0.; 2]; len];
-        self.sequence(g)?.fill(0, &mut audio);
+        if let Some(key) = &self.sf2 {
+            soundfont::Player::open(self, g, key)?.fill(0, &mut audio)?;
+        } else {
+            self.sequence(g)?.fill(0, &mut audio);
+        }
         Ok(audio)
     }
     pub fn sequence(&self, g: Grid) -> Result<Sequence> {

@@ -1,4 +1,4 @@
-//! Offline adapter for user-supplied SF2. Ports share the immutable sample bank,
+//! Session and offline adapter for user-supplied SF2. Ports share the immutable sample bank,
 //! never the MIDI controllers, program state, sustain or voice pool.
 use super::*;
 use crate::{host::RATE, mix::multitrack, project};
@@ -6,15 +6,23 @@ use midly::{Format, MetaMessage as Meta, Timing, TrackEventKind as Kind};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use std::{collections::BTreeSet, io::Cursor, sync::Arc};
 
+mod instrument;
+#[cfg(feature = "desktop")]
+pub use instrument::{Catalog, Monitor};
+pub use instrument::{Player, assign, check_key, install, retain};
+
 fn bank(path: &Path) -> Result<(Arc<SoundFont>, String)> {
     let bytes = project::read_file(path, 512 * 1024 * 1024)?;
+    Ok((decode(&bytes)?, project::hash(&bytes)))
+}
+fn decode(bytes: &[u8]) -> Result<Arc<SoundFont>> {
     ensure!(
         bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"sfbk"),
         "Expected SoundFont 2 bank"
     );
-    let font = SoundFont::new(&mut Cursor::new(&bytes))?;
+    let font = SoundFont::new(&mut Cursor::new(bytes))?;
     ensure!(!font.get_presets().is_empty(), "Empty SoundFont");
-    Ok((Arc::new(font), project::hash(&bytes)))
+    Ok(Arc::new(font))
 }
 pub fn info(path: &Path) -> Result<()> {
     let (font, sha) = bank(path)?;
@@ -117,45 +125,78 @@ struct Patch {
     active: u8,
     program: u8,
 }
+impl Patch {
+    fn select(
+        &mut self,
+        number: u8,
+        ch: u8,
+        msg: Msg,
+        presets: &BTreeSet<(i32, i32)>,
+    ) -> Result<()> {
+        match msg {
+            Msg::Controller { controller, value } => match controller.as_int() {
+                0 => self.pending = value.as_int(),
+                32 => self.lsb = value.as_int(),
+                _ => {}
+            },
+            Msg::ProgramChange { program } => {
+                ensure!(
+                    self.lsb == 0,
+                    "Nonzero bank LSB is unsupported by this SF2 renderer"
+                );
+                self.active = self.pending;
+                self.program = program.as_int();
+            }
+            Msg::NoteOn { vel, .. } if vel.as_int() > 0 => {
+                let bank = i32::from(self.active) + if ch == 9 { 128 } else { 0 };
+                ensure!(
+                    presets.contains(&(bank, self.program.into())),
+                    "Missing SF2 preset {bank}:{} on port {number}, channel {}",
+                    self.program,
+                    ch + 1
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
 struct Port {
     synth: Synthesizer,
     patch: [Patch; 16],
 }
 impl Port {
+    fn new(font: &Arc<SoundFont>) -> Result<Self> {
+        let mut settings = SynthesizerSettings::new(RATE as i32);
+        settings.block_size = 8;
+        Ok(Self {
+            synth: Synthesizer::new(font, &settings)?,
+            patch: Default::default(),
+        })
+    }
+
     fn send(&mut self, number: u8, ch: u8, msg: Msg, presets: &BTreeSet<(i32, i32)>) -> Result<()> {
         let state = &mut self.patch[ch as usize];
+        state.select(number, ch, msg, presets)?;
         let channel = i32::from(ch);
         match msg {
-            Msg::Controller { controller, value } => match controller.as_int() {
-                0 => state.pending = value.as_int(),
-                32 => state.lsb = value.as_int(),
-                cc => {
-                    self.synth
-                        .process_midi_message(channel, 0xb0, cc.into(), value.as_int().into())
-                }
-            },
-            Msg::ProgramChange { program } => {
-                ensure!(
-                    state.lsb == 0,
-                    "Nonzero bank LSB is unsupported by this SF2 renderer"
+            Msg::Controller { controller, value } if !matches!(controller.as_int(), 0 | 32) => {
+                self.synth.process_midi_message(
+                    channel,
+                    0xb0,
+                    controller.as_int().into(),
+                    value.as_int().into(),
                 );
-                state.active = state.pending;
-                state.program = program.as_int();
+            }
+            Msg::ProgramChange { .. } => {
                 self.synth
                     .process_midi_message(channel, 0xb0, 0, state.active.into());
                 self.synth
                     .process_midi_message(channel, 0xc0, state.program.into(), 0);
             }
             Msg::NoteOn { key, vel } if vel.as_int() > 0 => {
-                let bank = i32::from(state.active) + if ch == 9 { 128 } else { 0 };
-                ensure!(
-                    presets.contains(&(bank, state.program.into())),
-                    "Missing SF2 preset {bank}:{} on port {number}, channel {}",
-                    state.program,
-                    ch + 1
-                );
                 self.synth
-                    .note_on(channel, key.as_int().into(), vel.as_int().into());
+                    .note_on(channel, key.as_int().into(), vel.as_int().into())
             }
             Msg::NoteOn { key, .. } | Msg::NoteOff { key, .. } => {
                 self.synth.note_off(channel, key.as_int().into())
@@ -180,17 +221,9 @@ pub fn render(input: &Path, sf2: &Path, out: &Path) -> Result<()> {
         .iter()
         .map(|p| (p.get_bank_number(), p.get_patch_number()))
         .collect();
-    let mut settings = SynthesizerSettings::new(RATE as i32);
-    settings.block_size = 8;
     let mut ports = BTreeMap::new();
     for &p in &song.ports {
-        ports.insert(
-            p,
-            Port {
-                synth: Synthesizer::new(&font, &settings)?,
-                patch: Default::default(),
-            },
-        );
+        ports.insert(p, Port::new(&font)?);
     }
     let mut events = song.events.into_iter().peekable();
     let mut left = vec![0.; 16384];
@@ -256,7 +289,7 @@ mod tests {
     use std::fs;
 
     // A short synthetic pulse, one instrument, two presets. No third party bank.
-    fn fixture() -> Vec<u8> {
+    pub(super) fn fixture() -> Vec<u8> {
         fn chunk(tag: &[u8], data: &[u8]) -> Vec<u8> {
             [tag, &(data.len() as u32).to_le_bytes(), data].concat()
         }

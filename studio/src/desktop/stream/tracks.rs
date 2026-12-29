@@ -753,10 +753,7 @@ impl Take {
             "Loop recording needs a free track"
         );
         ensure!(last > g.tick(start), "Recording range too short");
-        let mut blank = Part::empty(g);
-        blank.voice = part.voice;
-        blank.length = part.length;
-        blank.port = part.port;
+        let blank = part.recording(g.tick(start));
         let inputs = Input::ports(blank)?;
         if inputs.len() > 1 || player.cycle.is_some() {
             ensure!(
@@ -764,8 +761,12 @@ impl Take {
                 "Need one free track per MIDI port"
             );
         }
+        let keyboards = inputs
+            .iter()
+            .map(Input::keyboard)
+            .collect::<Result<Vec<_>>>()?;
         player.activate();
-        player.keyboard = Some((0..inputs.len()).map(|_| Default::default()).collect());
+        player.keyboard = Some(keyboards);
         player.end = max;
         player.seek(start)?;
         player.cue.arm(start);
@@ -2317,6 +2318,15 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                                 player.toggle()?;
                             }
                             if Path::new(filename)
+                                .extension()
+                                .is_some_and(|e| e.eq_ignore_ascii_case("sf2"))
+                            {
+                                ensure!(focus == 4, "Drop SF2 in Piano");
+                                let (i, part) = v.panel.roll.attach(filename)?;
+                                candidate.nodes[i].source = crate::mix::Source::Midi(part);
+                                selected = Some((i, 0));
+                                edit_notice = Some("SF2 / V builtin / Z undo".into());
+                            } else if Path::new(filename)
                                 .file_name()
                                 .is_some_and(|s| s == "mix.patch.json")
                             {

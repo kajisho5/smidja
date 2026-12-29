@@ -420,6 +420,7 @@ impl Mix {
     pub fn render(&self, path: &Path, plugins: &[&str]) -> Result<Render> {
         ensure!(!self.on_disk(), "use the streaming mixer for disk sessions");
         let (order, inputs) = self.plan(path)?;
+        let _banks = crate::midi::soundfont::retain(self)?;
         let mut binaries = BTreeMap::new();
         for path in plugins.iter().map(Path::new) {
             binaries.insert(project::plugin_hash(path)?, path);

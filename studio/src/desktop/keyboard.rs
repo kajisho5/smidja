@@ -37,10 +37,10 @@ impl Recording {
         ensure!(!p.bar.looping, "Disable loop with L");
         let (row, part) = p.roll.current().context("Press N for MIDI")?;
         let voice = part.voice;
-        let mut blank = midi::Part::empty(p.bar.grid);
-        blank.voice = voice;
-        blank.length = part.length;
-        let input = Input::open(blank)?;
+        let mut input = Input::open(midi::Part::empty(p.bar.grid))?;
+        let start = device.lock().cursor.frame;
+        input.prepare(part, p.bar.grid.tick(start));
+        let keyboard = input.keyboard()?;
         // A tempo change can put the session limit between ticks.
         let grid = p.bar.grid;
         let nearest = grid.tick(MAX_FRAMES);
@@ -48,6 +48,7 @@ impl Recording {
         let mut player = device.lock();
         let start = player.cursor.frame;
         ensure!(start < MAX_FRAMES, "Record before 15:00");
+        player.monitor.keyboard = keyboard;
         player.monitor.begin_take(start);
         player.cursor.playing = start < p.len;
         Ok(Self {

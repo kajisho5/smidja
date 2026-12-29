@@ -141,6 +141,7 @@ pub fn read(path: &Path) -> Result<(Grid, Vec<(String, Part)>)> {
                 name,
                 Part {
                     port,
+                    sf2: None,
                     voice,
                     length,
                     notes,
@@ -232,58 +233,7 @@ pub fn write(m: &Mix, path: &Path) -> Result<()> {
         if p.port != 0 {
             track.push(event(0, Kind::Meta(Meta::MidiPort(p.port.into()))));
         }
-        let program = match p.voice {
-            Voice::Keys => 0,
-            Voice::Bass => 33,
-            Voice::Pad => 89,
-        };
-        let mut channels = [false; 16];
-        for note in &p.notes {
-            channels[note.channel as usize] = true;
-        }
-        if p.notes.is_empty() {
-            channels[0] = true;
-        }
-        for point in &p.controls {
-            if point.at == 0 && matches!(point.value, Change::Program(_)) {
-                channels[point.channel as usize] = false;
-            }
-        }
-        for (channel, _) in channels.iter().enumerate().filter(|(_, v)| **v) {
-            track.push(event(
-                0,
-                Kind::Midi {
-                    channel: (channel as u8).into(),
-                    message: Msg::ProgramChange {
-                        program: program.into(),
-                    },
-                },
-            ));
-        }
-        let mut list = vec![];
-        for note in &p.notes {
-            let key = note.key.into();
-            list.push((
-                note.at,
-                2,
-                note.channel,
-                Msg::NoteOn {
-                    key,
-                    vel: note.velocity.into(),
-                },
-            ));
-            list.push((
-                note.end(),
-                1,
-                note.channel,
-                Msg::NoteOff { key, vel: 0.into() },
-            ));
-        }
-        for c in &p.controls {
-            list.push((c.at, 0, c.channel, c.value.message()));
-        }
-        // Stable sort keeps controller order, then key up before retrigger.
-        list.sort_by_key(|&(at, priority, ..)| (at, priority));
+        let list = messages(p);
         let mut prev = 0;
         for (at, _, channel, message) in list {
             track.push(event(
@@ -300,4 +250,55 @@ pub fn write(m: &Mix, path: &Path) -> Result<()> {
     }
     ensure!(smf.tracks.len() > 1, "No MIDI tracks");
     project::publish(path, false, |f| Ok(smf.write_std(f)?))
+}
+
+// Share the exact controller, note-off and retrigger order with session playback.
+pub(super) fn messages(p: &Part) -> Vec<(usize, u8, u8, Msg)> {
+    let mut list = vec![];
+    let mut channels = [false; 16];
+    for n in &p.notes {
+        channels[n.channel as usize] = true;
+    }
+    if p.notes.is_empty() {
+        channels[0] = true;
+    }
+    for c in &p.controls {
+        if c.at == 0 && matches!(c.value, Change::Program(_)) {
+            channels[c.channel as usize] = false;
+        }
+    }
+    for (ch, &default) in channels.iter().enumerate() {
+        if default {
+            let program = if p.sf2.is_some() && ch == 9 {
+                0
+            } else {
+                p.voice.number()
+            };
+            list.push((0, 0, ch as u8, Change::Program(program).message()));
+        }
+    }
+    for note in &p.notes {
+        let key = note.key.into();
+        list.push((
+            note.at,
+            2,
+            note.channel,
+            Msg::NoteOn {
+                key,
+                vel: note.velocity.into(),
+            },
+        ));
+        list.push((
+            note.end(),
+            1,
+            note.channel,
+            Msg::NoteOff { key, vel: 0.into() },
+        ));
+    }
+    for c in &p.controls {
+        list.push((c.at, 0, c.channel, c.value.message()));
+    }
+    // Stable sort keeps controller order, then key up before retrigger.
+    list.sort_by_key(|&(at, priority, ..)| (at, priority));
+    list
 }

@@ -135,6 +135,7 @@ pub(super) enum Media {
         clips: Vec<Clip>,
     },
     Midi(midi::Sequence),
+    SoundFont(Box<midi::soundfont::Player>),
 }
 pub(crate) fn file_source(
     path: &Path,
@@ -180,7 +181,16 @@ impl Media {
                 let end = clips.last().map_or(1, |c| c.end());
                 Ok((Self::Audio { inputs, clips }, start, end))
             }
-            Source::Midi(p) => Ok((Self::Midi(p.sequence(g)?), 0, p.validate(g)?)),
+            Source::Midi(p) => {
+                let end = p.validate(g)?;
+                let source = match &p.sf2 {
+                    Some(key) => {
+                        Self::SoundFont(Box::new(midi::soundfont::Player::open(p, g, key)?))
+                    }
+                    None => Self::Midi(p.sequence(g)?),
+                };
+                Ok((source, 0, end))
+            }
             _ => anyhow::bail!("no disk source"),
         }
     }
@@ -189,6 +199,7 @@ impl Media {
         let n = stem.len();
         match self {
             Self::Midi(seq) => seq.fill(at, stem),
+            Self::SoundFont(seq) => seq.fill(at, stem)?,
             Self::Audio { inputs, clips } => {
                 let first = clips.partition_point(|c| c.end() <= at);
                 for (i, c) in clips.iter().enumerate().skip(first) {

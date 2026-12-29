@@ -103,6 +103,8 @@ const HELP: &str = "SMIDJA • Linux • 48 kHz
   smidja musicxml-import INPUT.musicxml|INPUT.mxl NEW.json
   smidja midi-inputs  (desktop)
   smidja sf2-info BANK.sf2
+  smidja sf2-install BANK.sf2
+  smidja sf2-assign MIX.json COPY.json NODE|--all BANK.sf2|builtin
   smidja sf2-render INPUT.mid BANK.sf2 NEW.wav
   smidja midi-edit MIX.json COPY.json NODE pedal|bend|program|bank|bank-lsb TICK CHANNEL VALUE | remove-control INDEX
   smidja midi-edit MIX.json COPY.json NODE port NUMBER
@@ -157,6 +159,14 @@ fn main() -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version" | "-V"] => println!("SMIDJA {}", release::VERSION),
+        ["sf2-install", bank] => println!("{}", midi::soundfont::install(Path::new(bank))?),
+        ["sf2-assign", source, dest, id, bank] => {
+            let path = Path::new(source);
+            let m = mix::Mix::read(path)?;
+            let mut next = m.clone();
+            midi::soundfont::assign(&mut next, id, bank)?;
+            m.save_copy(path, Path::new(dest), &next)?;
+        }
         ["sf2-info", bank] => midi::soundfont::info(Path::new(bank))?,
         ["sf2-render", input, bank, out] => {
             midi::soundfont::render(Path::new(input), Path::new(bank), Path::new(out))?

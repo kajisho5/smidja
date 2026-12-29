@@ -29,6 +29,8 @@ struct Drag {
 #[derive(Clone)]
 pub struct Roll {
     pub parts: Arc<Vec<(usize, Part)>>,
+    channel: u8,
+    catalogs: std::collections::BTreeMap<String, midi::soundfont::Catalog>,
     index: usize,
     low: i32,
     selected: Option<Note>,
@@ -38,6 +40,8 @@ impl Default for Roll {
     fn default() -> Self {
         Self {
             parts: Arc::default(),
+            channel: 0,
+            catalogs: Default::default(),
             index: 0,
             low: 48,
             selected: None,
@@ -126,8 +130,22 @@ impl Roll {
             ),
             ..Self::default()
         };
+        for (_, part) in roll.parts.iter() {
+            if let Some(key) = &part.sf2
+                && !roll.catalogs.contains_key(key)
+                && let Ok(bank) = midi::soundfont::Catalog::open(key)
+            {
+                roll.catalogs.insert(key.clone(), bank);
+            }
+        }
         roll.select(0);
         roll
+    }
+    pub fn attach(&self, file: &str) -> Result<(usize, Part)> {
+        let (i, part) = self.current().context("Select a MIDI track")?;
+        let mut next = part.clone();
+        next.sf2 = Some(midi::soundfont::install(Path::new(file))?);
+        Ok((*i, next))
     }
     pub fn part(&self, row: usize) -> Option<&Part> {
         self.parts.iter().find(|(i, _)| *i == row).map(|(_, p)| p)
@@ -140,11 +158,13 @@ impl Roll {
         self.selected = None;
         self.drag = None;
         if let Some((_, part)) = self.parts.get(index) {
+            self.channel = part.notes.first().map_or(0, |n| n.channel);
             let center = part.notes.first().map_or(60, |n| n.key as i32);
             self.low = (center - 10).clamp(0, 128 - KEYS);
         }
     }
     pub fn refresh(&mut self, next: Self, focus: Option<usize>) {
+        self.catalogs = next.catalogs;
         self.parts = next.parts;
         self.drag = None;
         if let Some(i) = focus
@@ -208,17 +228,40 @@ impl Roll {
             );
         }
         to.text("<   Tracks   >", at(22., 343.), UNIT, SOFT, Side::Left);
-        to.text("VOICE    V", at(22., 385.), UNIT, SOFT, Side::Left);
-        to.text(
-            &format!("{:?}   >", part.voice),
-            at(22., 409.),
-            NAME,
-            INK,
-            Side::Left,
-        );
+        if let Some(catalog) = part.sf2.as_ref().and_then(|k| self.catalogs.get(k)) {
+            let (_, number, name) = catalog.initial(part, self.channel);
+            to.text(
+                &format!("SF2    CH  < {:02} >", self.channel + 1),
+                at(17., 380.),
+                UNIT,
+                SOFT,
+                Side::Left,
+            );
+            to.text(
+                &format!("<   {:03}   >", number + 1),
+                at(17., 402.),
+                NAME,
+                INK,
+                Side::Left,
+            );
+            to.text(&short(name, 15), at(17., 421.), UNIT, INK, Side::Left);
+        } else {
+            to.text("VOICE V   Drop SF2", at(22., 385.), UNIT, SOFT, Side::Left);
+            to.text(
+                &format!("{:?}   >", part.voice),
+                at(22., 409.),
+                NAME,
+                INK,
+                Side::Left,
+            );
+        }
         to.text("+ 1 bar", at(22., 457.), NAME, INK, Side::Left);
         to.text(
-            &format!("{} notes", part.notes.len()),
+            &format!(
+                "{} note{}",
+                part.notes.len(),
+                if part.notes.len() == 1 { "" } else { "s" }
+            ),
             at(22., 485.),
             UNIT,
             SOFT,
@@ -332,7 +375,11 @@ impl Roll {
         to.line(at(0., 572.), at(W as f32, 572.), 1., HINT);
         to.text("MIDI REC   B", at(22., 600.), NAME, INK, Side::Left);
         to.text(
-            "Drag / resize    Right-click delete    D Copy    Z / Y Undo / redo",
+            if part.sf2.is_some() {
+                "SF2   Channel / initial preset     V  Built-in     Z / Y  Undo / redo"
+            } else {
+                "Drag / resize    Right-click delete    D Copy    Z / Y Undo / redo"
+            },
             at(158., 600.),
             UNIT,
             SOFT,
@@ -539,6 +586,28 @@ impl Roll {
                 )?;
                 Ok(Apply(Edit::Notes(*row, next)))
             }
+            Event::MouseButtonDown {
+                mouse_btn: MouseButton::Left,
+                x: x @ 0..=145,
+                y: y @ 365..=428,
+                ..
+            } if part.sf2.is_some() => {
+                let forward = x >= 70;
+                if y < 389 {
+                    self.channel = (self.channel + if forward { 1 } else { 15 }) % 16;
+                    self.selected = None;
+                    return Ok(Redraw);
+                }
+                let mut next = part.clone();
+                let key = part.sf2.as_ref().unwrap();
+                self.catalogs.get(key).context("Missing SF2")?.step(
+                    &mut next,
+                    self.channel,
+                    forward,
+                )?;
+                next.validate(s.grid)?;
+                Ok(Apply(Edit::Notes(*row, next)))
+            }
             Event::KeyDown {
                 keycode: Some(Keycode::V),
                 repeat: false,
@@ -551,6 +620,9 @@ impl Roll {
                 ..
             } => {
                 let mut part = part.clone();
+                if part.sf2.take().is_some() {
+                    return Ok(Apply(Edit::Notes(*row, part)));
+                }
                 part.voice = match part.voice {
                     Voice::Keys => Voice::Bass,
                     Voice::Bass => Voice::Pad,
@@ -620,7 +692,41 @@ impl Roll {
                     return Ok(Redraw);
                 }
                 if y < BASE {
-                    let preview = midi::preview(part.voice, key, hit.map_or(98, |n| n.velocity));
+                    let velocity = hit.map_or(98, |n| n.velocity);
+                    let preview = if let Some(hash) = &part.sf2 {
+                        let ch = hit.map_or(self.channel, |n| n.channel);
+                        let at = hit.map_or_else(|| tick(x, s), |n| n.at);
+                        let mut synth = midi::soundfont::Monitor::open(part, hash, at)?;
+                        synth.message(
+                            ch,
+                            midly::MidiMessage::NoteOn {
+                                key: key.into(),
+                                vel: velocity.into(),
+                            },
+                        )?;
+                        let mut sound = vec![[0.; 2]; 12000];
+                        synth.mix(&mut sound[..9600]);
+                        synth.message(
+                            ch,
+                            midly::MidiMessage::NoteOff {
+                                key: key.into(),
+                                vel: 0.into(),
+                            },
+                        )?;
+                        synth.mix(&mut sound[9600..]);
+                        for (i, f) in sound.iter_mut().rev().enumerate() {
+                            for v in f {
+                                *v = if v.is_finite() {
+                                    v.clamp(-1., 1.) * (i.min(240) as f32 / 240.)
+                                } else {
+                                    0.
+                                };
+                            }
+                        }
+                        sound
+                    } else {
+                        midi::preview(part.voice, key, velocity)
+                    };
                     audition(preview)?;
                 }
                 if x < X as i32 {
@@ -650,7 +756,7 @@ impl Roll {
                     },
                     key,
                     velocity: 98,
-                    channel: 0,
+                    channel: if part.sf2.is_some() { self.channel } else { 0 },
                 });
                 self.selected = hit;
                 self.drag = Some(Drag {

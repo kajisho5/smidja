@@ -170,6 +170,11 @@ impl Graph {
         verify: bool,
     ) -> Result<(Self, Vec<Effect>)> {
         let (order, inputs) = mix.plan(path)?;
+        let _banks = if mix.on_disk() {
+            None
+        } else {
+            Some(crate::midi::soundfont::retain(mix)?)
+        };
         let mut binaries = BTreeMap::new();
         for path in plugins.iter().map(Path::new) {
             binaries.insert(project::plugin_hash(path)?, path);
@@ -272,7 +277,12 @@ impl Graph {
                 if media.is_some() || !chain.is_empty() || !input.is_empty() {
                     stage.track = Some(Track {
                         owner: effects.len(),
-                        history: Some(0),
+                        // Sample tails, envelopes and controllers depend on the full prefix.
+                        history: if matches!(media, Some(super::multitrack::Media::SoundFont(_))) {
+                            None
+                        } else {
+                            Some(0)
+                        },
                         units: vec![],
                         input: Arc::new(input),
                         media,

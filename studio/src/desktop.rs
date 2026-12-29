@@ -79,6 +79,7 @@ fn rows(mix: &Mix, signals: &[Vec<Frame>]) -> Vec<Row> {
         let kind = match n.source {
             Source::Track { revision, .. } => format!("Track   /   r{revision}"),
             Source::Audio { .. } => "Audio".into(),
+            Source::Midi(ref p) if p.sf2.is_some() => "MIDI   /   SF2".into(),
             Source::Midi(ref p) => format!("MIDI   /   {:?}", p.voice),
             Source::Bus => "Bus".into(),
         };
@@ -741,6 +742,14 @@ pub fn run(mix: &Mix, mut player: Player, session: Option<(&Path, &[&str])>) -> 
                             return Ok(Response::Redraw);
                         }
                         if let Event::DropFile { ref filename, .. } = event {
+                            if Path::new(filename)
+                                .extension()
+                                .is_some_and(|e| e.eq_ignore_ascii_case("sf2"))
+                            {
+                                anyhow::ensure!(panel.view == 4, "Drop SF2 in Piano");
+                                let (row, part) = panel.roll.attach(filename)?;
+                                return Ok(Response::Apply(Edit::Notes(row, part)));
+                            }
                             return Ok(Response::Apply(Edit::Import(filename.clone())));
                         }
                         if matches!(

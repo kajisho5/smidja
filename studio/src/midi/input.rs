@@ -32,7 +32,65 @@ pub struct Input {
     parser: MidiStream<RawBuffer>,
     pub take: Performance,
 }
+impl Part {
+    // Snapshot the committed bank with its Program Change separately from
+    // pending bank selects. A later CC0 must not retune a held loop note.
+    fn carried(&self, from: usize, to: usize) -> Vec<Point> {
+        let mut state = [[None; 7]; 16];
+        for p in self.controls.iter().take_while(|p| p.at <= from) {
+            let row = &mut state[p.channel as usize];
+            match p.value {
+                Change::Pedal(_) => row[0] = Some(*p),
+                Change::Bend(_) => row[1] = Some(*p),
+                Change::Bank(_) => row[5] = Some(*p),
+                Change::BankLsb(_) => row[6] = Some(*p),
+                Change::Program(_) => {
+                    if row[5].is_some() {
+                        row[2] = row[5].take();
+                    }
+                    if row[6].is_some() {
+                        row[3] = row[6].take();
+                    }
+                    row[4] = Some(*p);
+                }
+            }
+        }
+        state
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|p| !matches!(p.value, Change::Bend(0) | Change::Pedal(0..=63)))
+            .map(|p| Point { at: to, ..p })
+            .collect()
+    }
+    pub fn recording(&self, start: usize) -> Self {
+        Self {
+            port: self.port,
+            voice: self.voice,
+            sf2: self.sf2.clone(),
+            length: self.length,
+            notes: vec![],
+            controls: if self.sf2.is_some() {
+                self.carried(start, start)
+            } else {
+                vec![]
+            },
+        }
+    }
+}
 impl Input {
+    pub fn prepare(&mut self, part: &Part, at: usize) {
+        self.take.part = part.recording(at);
+    }
+    pub fn keyboard(&self) -> Result<Keyboard> {
+        let part = &self.take.part;
+        let mut keyboard = Keyboard::default();
+        if let Some(key) = &part.sf2 {
+            keyboard.instrument = Some(Box::new(soundfont::Monitor::open(part, key, usize::MAX)?));
+        }
+        Ok(keyboard)
+    }
+
     pub fn open(part: Part) -> Result<Self> {
         let path = if let Some(p) = std::env::var_os("SMIDJA_MIDI_IN") {
             PathBuf::from(p)
@@ -87,7 +145,11 @@ impl Input {
             },
         }
     }
-    pub fn drain(&mut self, at: Option<usize>, mut monitor: impl FnMut(u8, Msg)) -> Result<()> {
+    pub fn drain(
+        &mut self,
+        at: Option<usize>,
+        mut monitor: impl FnMut(u8, Msg) -> Result<()>,
+    ) -> Result<()> {
         // Limit work per turn even if the sender floods the port.
         let mut bytes = [0; 512];
         for _ in 0..4 {
@@ -106,7 +168,7 @@ impl Input {
                     let ch = channel.as_int();
                     result = self.take.message(t, ch, message);
                     if result.is_ok() {
-                        monitor(ch, message)
+                        result = monitor(ch, message);
                     }
                 }
             });
@@ -186,6 +248,7 @@ impl Performance {
         let mut next = Self {
             part: Part {
                 port: self.part.port,
+                sf2: self.part.sf2.clone(),
                 voice: self.part.voice,
                 length: last,
                 notes: vec![],
@@ -194,22 +257,7 @@ impl Performance {
             held: BTreeMap::new(),
             recent: BTreeMap::new(),
         };
-        let mut state = [[None; 5]; 16];
-        for point in &self.part.controls {
-            let kind = match point.value {
-                Change::Pedal(_) => 0,
-                Change::Bend(_) => 1,
-                Change::Bank(_) => 2,
-                Change::BankLsb(_) => 3,
-                Change::Program(_) => 4,
-            };
-            state[point.channel as usize][kind] = Some(*point);
-        }
-        for point in state.into_iter().flatten().flatten() {
-            if !matches!(point.value, Change::Bend(0) | Change::Pedal(0..=63)) {
-                next.part.controls.push(Point { at: first, ..point });
-            }
-        }
+        next.part.controls = self.part.carried(last, first);
         for (&key, &i) in &self.held {
             let slot = next.part.notes.len();
             next.part.notes.push(Note {
@@ -268,13 +316,24 @@ struct Playing {
 }
 #[derive(Default)]
 pub struct Keyboard {
+    instrument: Option<Box<soundfont::Monitor>>,
     slots: [Option<Playing>; 32],
     program: [Option<u8>; 16],
     pedal: [bool; 16],
     bend: [i16; 16],
 }
 impl Keyboard {
-    pub fn message(&mut self, voice: Voice, ch: u8, msg: Msg) {
+    pub fn message(&mut self, voice: Voice, ch: u8, msg: Msg) -> Result<()> {
+        if let Some(synth) = &mut self.instrument {
+            // Monitor the controller subset that a Part can replay.
+            if Change::from_msg(msg).is_some()
+                || matches!(msg, Msg::NoteOn { .. } | Msg::NoteOff { .. })
+                || matches!(msg,Msg::Controller{controller,..} if matches!(controller.as_int(),120|123))
+            {
+                synth.message(ch, msg)?;
+            }
+            return Ok(());
+        }
         let c = ch as usize;
         match msg {
             Msg::NoteOn { key, vel } if vel.as_int() > 0 => {
@@ -348,8 +407,16 @@ impl Keyboard {
                 v.tail.get_or_insert(240);
             }
         }
+        Ok(())
     }
     pub fn mix(&mut self, output: &mut [f32]) {
+        if let Some(synth) = &mut self.instrument {
+            synth.mix(output.as_chunks_mut::<2>().0);
+            for v in output {
+                *v = if v.is_finite() { v.clamp(-1., 1.) } else { 0. };
+            }
+            return;
+        }
         for slot in &mut self.slots {
             let Some(v) = slot else { continue };
             for pair in output.as_chunks_mut::<2>().0 {
@@ -379,6 +446,23 @@ mod tests {
         io::Write,
         os::{fd::OwnedFd, unix::net::UnixStream},
     };
+    #[test]
+    fn recording_keeps_current_patch_and_pending_bank_separate() -> Result<()> {
+        let g = Grid::default();
+        let mut part = Part::empty(g);
+        part.sf2 = Some("a".repeat(64));
+        part.edit(g, &["bank", "0", "9", "2"])?;
+        part.edit(g, &["program", "10", "9", "3"])?;
+        part.edit(g, &["bank", "20", "9", "1"])?;
+        let layer = part.recording(25);
+        assert_eq!(layer.sf2, part.sf2);
+        assert_eq!(
+            layer.controls.iter().map(|p| p.value).collect::<Vec<_>>(),
+            [Change::Bank(2), Change::Program(3), Change::Bank(1)]
+        );
+        assert!(layer.controls.iter().all(|p| p.at == 25 && p.channel == 9));
+        Ok(())
+    }
     #[test]
     fn sixteen_independent_raw_streams_with_sixteen_channels() -> Result<()> {
         let g = Grid::default();
@@ -422,7 +506,7 @@ mod tests {
         rx.set_nonblocking(true)?;
         let mut input = Input::new(File::from(OwnedFd::from(rx)), Part::empty(g));
         tx.write_all(&[0x91, 60, 95, 0xb1, 64, 120, 0xe1, 0, 96])?;
-        input.drain(Some(3600), |_, _| {})?;
+        input.drain(Some(3600), |_, _| Ok(()))?;
         let first = input.take.wrap(1920, 3840, g)?;
         assert_eq!(first.notes[0].len, 240);
         assert_eq!(first.controls.last().unwrap().value, Change::Bend(0));
@@ -431,7 +515,7 @@ mod tests {
         assert_eq!(second.controls[0].value, Change::Pedal(120));
         assert_eq!(second.controls[1].value, Change::Bend(4096));
         tx.write_all(&[0x81, 60, 0, 0xb1, 64, 0, 0xe1, 0, 64])?;
-        input.drain(Some(2100), |_, _| {})?;
+        input.drain(Some(2100), |_, _| Ok(()))?;
         let third = input.take.wrap(1920, 3840, g)?;
         assert_eq!((third.notes[0].at, third.notes[0].len), (1920, 180));
         assert_eq!(input.take.count(), 0);
@@ -463,7 +547,7 @@ mod tests {
         assert!(audio[500..].iter().all(|&v| v == 0.));
         send(Some(250), &[0x92, 70, 99], &mut keyboard)?;
         drop(tx);
-        assert!(input.drain(Some(260), |_, _| {}).is_err());
+        assert!(input.drain(Some(260), |_, _| Ok(())).is_err());
         let p = input.take.finish(310, g)?;
         assert_eq!(p.notes.len(), 3);
         assert_eq!(
