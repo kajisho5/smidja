@@ -216,7 +216,175 @@ fn start(path: &Path, plugins: &[&str]) -> Result<()> {
     println!("session {}", path.display());
     run(&m, Player::new(&m, result), Some((path, plugins)))
 }
-fn welcome() -> Result<Option<PathBuf>> {
+pub fn home(plugins: &[&str]) -> Result<()> {
+    let folder = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| anyhow::anyhow!("need an absolute HOME directory"))?
+        .join("Music/SMIDJA");
+    std::fs::create_dir_all(&folder)?;
+    // Resolve explicitly supplied CLAPs before leaving the launch directory.
+    let paths = plugins
+        .iter()
+        .map(|path| {
+            std::fs::canonicalize(path)?
+                .into_os_string()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("invalid plugin path"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    std::env::set_current_dir(folder)?;
+    launch(None, &paths.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+const CHOICES: [(Keycode, &str, &str, &str); 5] = [
+    (
+        Keycode::D,
+        "D",
+        "Open demo",
+        "Copy the included score into a new session. Space to play.",
+    ),
+    (
+        Keycode::N,
+        "N",
+        "New MIDI track",
+        "Start with an empty piano roll.",
+    ),
+    (
+        Keycode::R,
+        "R",
+        "Record audio",
+        "Use the default microphone. Press R again to finish.",
+    ),
+    (
+        Keycode::F1,
+        "F1",
+        "Quick guide",
+        "Playback, editing, saving and WAV export.",
+    ),
+    (
+        Keycode::F8,
+        "F8",
+        "Draft a bug report",
+        "Local Markdown only. No project data or automatic upload.",
+    ),
+];
+const FIRST: i32 = 210;
+const STEP: i32 = 63;
+
+pub(super) fn draw_welcome(to: &mut Sheet, p: &Panel) {
+    use volund::view::sheet::ALARM;
+    to.text(
+        concat!("v", env!("CARGO_PKG_VERSION")),
+        at(998., 38.),
+        NAME,
+        SOFT,
+        Side::Right,
+    );
+    to.line(at(24., 78.), at(1000., 78.), 1., HINT);
+    to.text(
+        "Drop a file or recording folder here",
+        at(106., 141.),
+        TITLE,
+        INK,
+        Side::Left,
+    );
+    to.text(
+        "WAV   /   FLAC   /   MP3   /   OGG   /   MIDI   /   MusicXML   /   JSON",
+        at(106., 173.),
+        NAME,
+        SOFT,
+        Side::Left,
+    );
+    for (i, &(_, key, label, hint)) in CHOICES.iter().enumerate() {
+        let y = (FIRST + i as i32 * STEP) as f32;
+        let active = !p.recording || key == "R";
+        to.line(at(106., y), at(918., y), 1., HINT);
+        to.text(
+            key,
+            at(111., y + 37.),
+            NAME,
+            if active { ALARM } else { HINT },
+            Side::Left,
+        );
+        to.text(
+            if p.recording && key == "R" {
+                "Stop recording"
+            } else {
+                label
+            },
+            at(170., y + 37.),
+            NAME,
+            if active { INK } else { HINT },
+            Side::Left,
+        );
+        to.text(
+            hint,
+            at(387., y + 37.),
+            NAME,
+            if active { SOFT } else { HINT },
+            Side::Left,
+        );
+    }
+    to.line(at(106., 525.), at(918., 525.), 1., HINT);
+    let location = std::env::current_dir()
+        .ok()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    to.text(
+        &short(&format!("New sessions and reports    /    {location}"), 100),
+        at(106., 573.),
+        UNIT,
+        SOFT,
+        Side::Left,
+    );
+    to.text(&short(&p.notice, 90), at(106., 614.), NAME, INK, Side::Left);
+}
+
+fn choice(e: &Event) -> Option<Keycode> {
+    match *e {
+        Event::KeyDown {
+            keycode,
+            repeat: false,
+            ..
+        } => keycode,
+        Event::MouseButtonDown {
+            mouse_btn: MouseButton::Left,
+            x: 106..=918,
+            y,
+            ..
+        } if y >= FIRST => CHOICES
+            .get(((y - FIRST) / STEP) as usize)
+            .map(|item| item.0),
+        _ => None,
+    }
+}
+fn demo() -> Result<PathBuf> {
+    let path = new_path()?;
+    let score = path.with_file_name("tempo.musicxml");
+    crate::project::publish(&score, false, |f| {
+        use std::io::Write;
+        Ok(f.write_all(include_bytes!("../../examples/tempo.musicxml"))?)
+    })?;
+    Mix::disk_session(
+        &path,
+        &[score
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("invalid project path"))?],
+    )?;
+    Ok(path)
+}
+fn draft() -> Result<String> {
+    for i in 1..=9999 {
+        let file = format!("SMIDJA-report-{i:03}.md");
+        if !Path::new(&file).try_exists()? {
+            crate::release::report(Path::new(&file))?;
+            return Ok(format!("Saved   {file}    /    Review it before sharing."));
+        }
+    }
+    anyhow::bail!("no free report name")
+}
+pub(super) fn welcome() -> Result<Option<PathBuf>> {
     let sdl = sdl2::init().map_err(Error::msg)?;
     let video = sdl.video().map_err(Error::msg)?;
     let window = video
@@ -251,21 +419,26 @@ fn welcome() -> Result<Option<PathBuf>> {
             continue;
         };
         let result = (|| -> Result<Option<PathBuf>> {
-            if rec.is_none()
-                && matches!(
-                    event,
-                    Event::KeyDown {
-                        keycode: Some(Keycode::N),
-                        repeat: false,
-                        ..
-                    } | Event::MouseButtonDown {
-                        mouse_btn: MouseButton::Left,
-                        x: 190..=560,
-                        y: 150..=195,
-                        ..
+            let action = choice(&event);
+            if rec.is_none() {
+                match action {
+                    Some(Keycode::D) => return demo().map(Some),
+                    Some(Keycode::F1) => {
+                        sdl2::messagebox::show_simple_message_box(
+                            sdl2::messagebox::MessageBoxFlag::INFORMATION,
+                            "SMIDJA / First session",
+                            "D opens a fresh copy of the demo. Press Space to play or pause.\nP opens the piano roll. T returns to the tracks.\nZ undoes an edit. Y redoes it.\nS saves a new session file. E exports a WAV beside the session.\nPress Esc to close. See Manual.md for more shortcuts.",
+                            Some(canvas.window()),
+                        )?;
                     }
-                )
-            {
+                    Some(Keycode::F8) => {
+                        p.notice = draft()?;
+                        prev = None;
+                    }
+                    _ => {}
+                }
+            }
+            if rec.is_none() && action == Some(Keycode::N) {
                 let path = new_path()?;
                 let mut m = Mix::empty();
                 m.grid.snap = 2;
@@ -273,7 +446,7 @@ fn welcome() -> Result<Option<PathBuf>> {
                 m.publish_new(&path)?;
                 return Ok(Some(path));
             }
-            if toggle(&event) || quit(&event) {
+            if action == Some(Keycode::R) || toggle(&event) || quit(&event) {
                 if let Some(r) = rec.take() {
                     let pcm = r.finish()?;
                     let path = new_path()?;

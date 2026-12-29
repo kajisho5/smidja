@@ -1,0 +1,27 @@
+name: 不具合の報告 / Bug report
+description: SMIDJAの動作で困ったことを記録します
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        このリポジトリは公開されています。音声、プロジェクト、個人情報、秘密情報を貼らないでください。
+        起動画面の F8 または `smidja bug-report report.md` で下書きを作成できます。送信前に内容を確認してください。
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: 起きたことと期待した動作 / Actual and expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 再現手順と頻度 / Steps and frequency
+      placeholder: "1. 起動画面でDを押す…"
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: 実行環境 / Version and environment
+      description: SMIDJAの版、OS、必要に応じて確認済みの doctor の出力

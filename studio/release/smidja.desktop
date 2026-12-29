@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=SMIDJA
+GenericName=Digital Audio Workstation
+GenericName[ja]=音楽制作ソフト
+Comment=Record, arrange and share music
+Comment[ja]=録音、MIDI編集、ミックスと作品の共有
+TryExec=/usr/bin/smidja
+Exec=/usr/bin/smidja start "/usr/lib/smidja/FX/SMIDJA Compressor.clap" "/usr/lib/smidja/FX/SMIDJA EQ.clap"
+Icon=smidja
+Terminal=false
+Categories=AudioVideo;Audio;AudioVideoEditing;Midi;
+Keywords=DAW;Music;Recording;MIDI;

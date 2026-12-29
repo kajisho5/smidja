@@ -18,6 +18,7 @@ mod playback;
 mod project;
 mod proof;
 mod record;
+mod release;
 mod rpp;
 mod share;
 mod study;
@@ -27,6 +28,10 @@ use project::Project;
 use std::{env, fs::File, path::Path};
 
 const HELP: &str = "SMIDJA • Linux • 48 kHz
+  smidja --version | doctor | bug-report NEW.md
+  smidja update-check RELEASE.json [DOWNLOADED.deb|DOWNLOADED.tar.gz]
+  smidja start [TRUSTED.clap ...]  (desktop, new sessions in ~/Music/SMIDJA)
+  smidja welcome-snapshot NEW.png  (desktop)
   smidja fx-probe TRUSTED.vst3|TRUSTED.lv2
   smidja fx-replay MIX.json COPY.json TRACK BUNDLE [TRUSTED.clap ...]
   smidja fx-print MIX.json COPY.json TRACK BUNDLE [KEY=VALUE ...] [-- TRUSTED.clap ...]
@@ -145,6 +150,19 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["--version" | "-V"] => println!("SMIDJA {}", release::VERSION),
+        ["doctor"] => println!("{}", serde_json::to_string_pretty(&release::diagnostics())?),
+        ["bug-report", out] => release::report(Path::new(out))?,
+        ["update-check", manifest, rest @ ..] if rest.len() <= 1 => {
+            println!(
+                "{}",
+                release::check(Path::new(manifest), rest.first().map(Path::new))?
+            );
+        }
+        #[cfg(feature = "desktop")]
+        ["start", plugins @ ..] => desktop::capture::home(plugins)?,
+        #[cfg(feature = "desktop")]
+        ["welcome-snapshot", out] => desktop::welcome_snapshot(Path::new(out))?,
         ["--external-worker", path, settings @ ..] => external::worker(Path::new(path), settings)?,
         ["fx-replay", src, dest, id, bundle, plugins @ ..] => {
             let path = Path::new(src);

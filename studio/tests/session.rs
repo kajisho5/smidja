@@ -3928,3 +3928,64 @@ fn guided_web_export_needs_explicit_distribution_consent() {
         assert_eq!(l.file("site.zip").exists(), !answer.is_empty());
     }
 }
+
+#[test]
+fn release_check_compares_versions_and_rejects_unlisted_or_changed_packages() {
+    use sha2::{Digest, Sha256};
+    let l = Lab::new();
+    let v = env!("CARGO_PKG_VERSION");
+    let set = |candidate: &str, target: &str| {
+        let name = format!("smidja_{candidate}_amd64.deb");
+        let data = serde_json::json!({"product":"smidja","version":candidate,"target":target,
+            "files":{name.clone(): format!("{:x}",Sha256::digest(b"candidate"))}});
+        fs::write(l.file("release.json"), data.to_string()).unwrap();
+        fs::write(l.file(&name), b"candidate").unwrap();
+        name
+    };
+    let system = "linux-x86_64";
+    let check = |name: &str, ok| l.run(&["update-check", "release.json", name], ok);
+    let name = set(v, "wrong-arch");
+    check(&name, false);
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    for (target, state) in [
+        ("0.1.0", "older_version"),
+        (v, "same_version"),
+        ("0.1000.0", "update_available"),
+    ] {
+        let name = set(target, system);
+        let doc = l.json(&["update-check", "release.json"], true);
+        assert_eq!(doc["status"], state);
+        assert_eq!(doc["package_verified"], false);
+        let doc = l.json(&["update-check", "release.json", &name], true);
+        assert_eq!(doc["package_verified"], true);
+        check("a.wav", false);
+        fs::write(l.file(&name), b"corrupt").unwrap();
+        check(&name, false);
+    }
+    let name = set("0.01.0", system);
+    check(&name, false);
+}
+#[test]
+fn report_is_local_redacted_and_never_overwrites_a_draft() {
+    let l = Lab::new();
+    let v = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        String::from_utf8(l.run(&["--version"], true).stdout)
+            .unwrap()
+            .trim(),
+        format!("SMIDJA {v}")
+    );
+    let diagnostics = l.json(&["doctor"], true);
+    assert_eq!(diagnostics["smidja"], v);
+    assert!(diagnostics["optional_tools"]["ffmpeg"].is_boolean());
+    l.run(&["bug-report", "draft.md"], true);
+    let report = fs::read_to_string(l.file("draft.md")).unwrap();
+    assert!(report.contains(v));
+    assert!(!report.contains(l.dir.path().to_str().unwrap()));
+    assert!(!report.contains("a.wav"));
+    fs::write(l.file("draft.md"), b"private notes").unwrap();
+    l.run(&["bug-report", "draft.md"], false);
+    assert_eq!(fs::read(l.file("draft.md")).unwrap(), b"private notes");
+}

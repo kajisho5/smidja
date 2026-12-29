@@ -136,51 +136,7 @@ impl Piece for Panel {
             Side::Left,
         );
         if self.rows.is_empty() {
-            to.line(at(24., 78.), at(1000., 78.), 1., HINT);
-            to.text("NEW SESSION", at(200., 207.), UNIT, SOFT, Side::Left);
-            to.text(
-                "Drop a file or a recording folder here",
-                at(200., 258.),
-                TITLE,
-                INK,
-                Side::Left,
-            );
-            to.text(
-                "WAV   /   FLAC   /   MP3   /   OGG   /   MIDI   /   MusicXML   /   JSON",
-                at(200., 300.),
-                NAME,
-                SOFT,
-                Side::Left,
-            );
-            to.text(
-                "N    New MIDI track and piano roll",
-                at(200., 180.),
-                NAME,
-                INK,
-                Side::Left,
-            );
-            to.line(at(200., 335.), at(824., 335.), 1., HINT);
-            to.text(
-                "Press R to record from the default input. Press R again to finish.",
-                at(200., 380.),
-                NAME,
-                INK,
-                Side::Left,
-            );
-            to.text(
-                "New sessions are saved in the current working directory.",
-                at(200., 413.),
-                UNIT,
-                SOFT,
-                Side::Left,
-            );
-            to.text(
-                &short(&self.notice, 75),
-                at(200., 478.),
-                NAME,
-                INK,
-                Side::Left,
-            );
+            capture::draw_welcome(to, self);
             return;
         }
         for (i, name) in VIEWS.iter().enumerate() {
@@ -465,6 +421,9 @@ fn panel(mix: &Mix, player: &Player) -> Panel {
         rack,
         ..Panel::default()
     }
+}
+pub fn welcome_snapshot(out: &Path) -> Result<()> {
+    png_file(out, Panel::default().pixels(), W, H)
 }
 pub fn snapshot(
     path: &Path,

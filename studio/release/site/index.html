@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="SMIDJAはLinux向けの音楽制作ソフト。録音、MIDI編集、ミックスから試聴ページづくりまで。">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>SMIDJA — Linuxのための音楽制作ソフト</title>
+
+<link rel="icon" type="image/svg+xml" href="smidja.svg">
+<link rel="stylesheet" href="site.css">
+<script defer src="site.js"></script>
+</head>
+<body>
+<header>
+  <a class="wordmark" href="./" aria-label="SMIDJA ホーム">
+    <svg viewBox="0 0 57 40" aria-hidden="true"><path stroke="currentColor" stroke-width="8" stroke-linecap="round" d="M9 13 5 26M27 4 17 36M36 14 32 26M52 13 48 26"/></svg>
+    <span>SMIDJA</span>
+  </a>
+  <nav aria-label="メイン"><a href="#start">はじめ方</a><a href="#update">アップデート</a><a href="#support">サポート</a></nav>
+  <a class="git" href="https://github.com/kajisho5/smidja">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5a11.8 11.8 0 0 0-3.7 23c.6.1.8-.3.8-.6v-2.3c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.8-1.5-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.3 11.3 0 0 1 6 0C17.4 5 18.4 5.3 18.4 5.3c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.4 5.8.4.4.8 1.1.8 2.1v3.3c0 .4.2.7.8.6A11.8 11.8 0 0 0 12 .5Z"/></svg>GitHub ↗</a>
+</header>
+<main>
+  <section class="hero" aria-label="SMIDJA">
+    <img class="landscape" src="landscape.svg" alt="">
+    <h1>音をつくる。<br>作り方も届ける<span>。</span></h1>
+    <p>録音、MIDI編集、ミックスから、<wbr><span>試聴ページの作成まで。</span><br>Linuxのための音楽制作ソフト。</p>
+    <div class="actions">
+      <a class="download" download href="smidja_@VERSION@_amd64.deb" aria-label="Linux版を入手（Debianパッケージ）"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2v20m-8-8 8 8 8-8M3 28h26"/></svg>Linux版を入手</a>
+      <a class="listen" href="listen/index.html"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16"/><path d="m15 12 9 6-9 6z"/></svg>デモを聴く</a>
+    </div>
+    <div class="meta">v@VERSION@　/　x86_64　/　開発版</div>
+  </section>
+  <div class="guide">
+    <nav aria-label="利用ガイド"><a href="#start">はじめ方</a><a href="#update">アップデート</a><a href="#support">サポート</a></nav>
+    <section id="start" class="panel" aria-label="はじめ方" tabindex="-1">
+      <ol>
+        <li><h2>インストール</h2><p>Ubuntuでは.debを開きます。<a download href="SMIDJA-Linux-x86_64-@VERSION@.tar.gz">展開版</a>は <code>./Start</code> で起動。</p></li>
+        <li><h2>デモを開く</h2><p>起動画面で D を押すと、練習用の曲をコピーして開きます。</p></li>
+        <li><h2>再生して保存</h2><p>Spaceで再生、Sで別名保存。EでWAVに書き出せます。</p></li>
+      </ol>
+      <a class="screen" href="tracks.png"><img src="tracks.png" width="1024" height="680" alt="SMIDJAの固定レーンでテイクを組み合わせた例。クリックで全体を表示"></a>
+    </section>
+    <section id="update" class="panel" aria-label="アップデート" tabindex="-1">
+      <ol>
+        <li><h2>バージョンを確認</h2><p>このページの配布版は @VERSION@。手元の版は <code>smidja --version</code> で確認できます。</p></li>
+        <li><h2>更新前に照合</h2><p><a href="release.json" download>release.json</a> と <a href="smidja_@VERSION@_amd64.deb" download>.deb</a> を同じ場所に保存します。信頼できる配布元から入手してください。</p></li>
+        <li><h2>保存して終了</h2><p>制作フォルダーをバックアップし、SMIDJAを終了してから更新します。</p></li>
+      </ol>
+      <div class="instructions"><h2>Ubuntuで更新する</h2>
+        <p>0.29.0以降は、保存先で次のコマンドを実行。照合に失敗したら中止してください。</p>
+        <pre><code>smidja update-check release.json smidja_@VERSION@_amd64.deb</code></pre>
+        <p><code>update_available</code> と <code>package_verified: true</code> を確認したら更新します。</p>
+        <pre><code>sudo apt install ./smidja_@VERSION@_amd64.deb</code></pre>
+        <p>旧版・初回は <a href="SHA256SUMS" download>SHA256SUMS</a> と <code>sha256sum</code> で照合できます。<a href="SMIDJA-Linux-x86_64-@VERSION@.tar.gz" download>展開版</a>は新しいフォルダーに展開してください。</p>
+      </div>
+    </section>
+    <section id="support" class="panel" aria-label="サポート" tabindex="-1">
+      <ol>
+        <li><h2>対応環境</h2><p>Linux x86-64、glibc 2.39以上、SDL2。MP3などの変換にはFFmpegを使います。</p></li>
+        <li><h2>保存先</h2><p>アプリ一覧や <code>./Start</code> から新しく作った曲は <code>~/Music/SMIDJA</code> に入ります。</p></li>
+        <li><h2>操作を調べる</h2><p>起動画面で F1。詳しい操作は<a href="Manual.md" download>操作ガイド</a>を参照してください。</p></li>
+      </ol>
+      <div class="instructions"><h2>不具合を報告する</h2>
+        <p>起動画面で F8 を押すと、手元に報告用ファイルができます。自動送信はありません。端末からも作成できます。</p>
+        <pre><code>smidja doctor
+smidja bug-report report.md</code></pre>
+        <p>起きたことと再現手順を追記し、個人情報や曲名がないことを確認してください。GitHubのIssueは一般に公開されます。</p>
+        <p><a href="https://github.com/kajisho5/smidja/issues/new">GitHubで報告を書く ↗</a></p>
+      </div>
+    </section>
+  </div>
+</main>
+<footer><span>SMIDJA</span><a href="Manual.md" download>操作ガイド ↗</a><a href="SHA256SUMS" download>SHA-256</a></footer>
+</body></html>

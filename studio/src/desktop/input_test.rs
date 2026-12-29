@@ -555,3 +555,55 @@ fn check_proposal_history(sdl: &sdl2::Sdl) -> Result<()> {
     engine.finish(&mut audio.close_and_get_callback());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires SDL dummy drivers"]
+fn installed_first_run_uses_private_copy_and_keeps_existing_work() -> Result<()> {
+    if std::env::var_os("SMIDJA_WELCOME_CHILD").is_none() {
+        let dir = tempfile::tempdir()?;
+        let status=std::process::Command::new(std::env::current_exe()?)
+            .args(["--ignored","--exact","desktop::input_test::installed_first_run_uses_private_copy_and_keeps_existing_work","--nocapture"])
+            .current_dir(dir.path())
+            .env("HOME",dir.path()).env("SMIDJA_WELCOME_CHILD","1")
+            .env("SDL_AUDIODRIVER","dummy").env("SDL_VIDEODRIVER","dummy")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+    let root = std::env::current_dir()?.join("Music/SMIDJA");
+    std::fs::create_dir_all(root.join("Session-001"))?;
+    std::fs::write(root.join("Session-001/mix.json"), b"existing work")?;
+    let sdl = sdl2::init().map_err(Error::msg)?;
+    let events = sdl.event().map_err(Error::msg)?;
+    let sender = events.event_sender();
+    let controls = std::thread::spawn(move || {
+        for k in [
+            Keycode::F8,
+            Keycode::D,
+            Keycode::Space,
+            Keycode::S,
+            Keycode::E,
+            Keycode::Escape,
+            Keycode::Escape,
+        ] {
+            std::thread::sleep(Duration::from_millis(320));
+            sender.push_event(key(k)).unwrap();
+        }
+    });
+    capture::home(&[])?;
+    controls.join().unwrap();
+    assert_eq!(
+        std::fs::read(root.join("Session-001/mix.json"))?,
+        b"existing work"
+    );
+    assert!(root.join("SMIDJA-report-001.md").is_file());
+    let demo = root.join("Session-002");
+    assert_eq!(
+        Mix::read(&demo.join("mix.json"))?.document()?,
+        Mix::read(&demo.join("mix-001.json"))?.document()?
+    );
+    let wav = hound::WavReader::open(demo.join("mix-001.wav"))?;
+    assert_eq!(wav.duration(), 240000);
+    assert!(wav.into_samples::<f32>().any(|v| v.unwrap().abs() > 0.001));
+    Ok(())
+}

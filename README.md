@@ -4,7 +4,15 @@ Linux向けのRust製DAWとヘッドレス編集ツール。録音、MIDI・Musi
 
 [操作ガイド](studio/README.md) · [仕様](docs/spec.md) · [開発状況](docs/todo.md) · [REAPERとの比較](docs/reaper.md)
 
-## 最初の一曲
+## Linux版 0.29.0
+
+配布ファイルがある場合は[操作ガイド63節](studio/README.md)で照合・導入手順を確認してください。Linux x86-64、glibc 2.39以上、SDL2が対象です。インストール後はアプリ一覧のSMIDJAから、展開版は `./Start` から起動します。
+
+- **D** で練習用の曲を開き、**Space** で再生。**S** で別名保存、**E** でWAVに出力します。
+- **F1** で操作案内、**F8** で不具合報告の下書きを作成できます。自動送信はありません。
+- 配布する人向けの手順は[パッケージとサイトの作成](studio/release/README.md)にあります。
+
+## ソースからビルド
 
 Rust 1.91以上、sccacheを用意してください。デスクトップ版にはSDL2の開発パッケージも必要です。
 
