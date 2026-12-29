@@ -1,0 +1,171 @@
+{
+  "version": "0.23",
+  "code": "9654a1f70d6e798bb960ae776312680324f68d49",
+  "native_linux_ci": "https://github.com/kajisho5/smidja/actions/runs/52437427952",
+  "reaper_7_86": {
+    "disk": {
+      "roundtrip": {
+        "frames": 206400,
+        "different_frames": 0,
+        "first_difference": null,
+        "first_outside": null,
+        "peak_absolute_difference": 0.0,
+        "passed": true
+      },
+      "reaper_pcm": {
+        "frames": 206400,
+        "different_frames": 0,
+        "first_difference": null,
+        "first_outside": null,
+        "peak_absolute_difference": 0.0,
+        "passed": true
+      }
+    },
+    "move": {
+      "roundtrip": {
+        "frames": 213565,
+        "different_frames": 0,
+        "first_difference": null,
+        "first_outside": null,
+        "peak_absolute_difference": 0.0,
+        "passed": true
+      },
+      "reaper_pcm": {
+        "frames": 213565,
+        "different_frames": 0,
+        "first_difference": null,
+        "first_outside": null,
+        "peak_absolute_difference": 0.0,
+        "passed": true
+      }
+    },
+    "muted": {
+      "roundtrip": {
+        "frames": 213565,
+        "different_frames": 0,
+        "first_difference": null,
+        "first_outside": null,
+        "peak_absolute_difference": 0.0,
+        "passed": true
+      },
+      "reaper_pcm": {
+        "frames": 213565,
+        "different_frames": 0,
+        "first_difference": null,
+        "first_outside": null,
+        "peak_absolute_difference": 0.0,
+        "passed": true
+      }
+    }
+  },
+  "qemu_aarch64_vs_x86_64": {
+    "disk": {
+      "frames": 206400,
+      "pcm_sha256": "bcb359eb09c4670915cc13adbdc1f838909c67be4eff63622348e89d38352991",
+      "project_sha256": "3f46673fb8fcac55125468508d54f6045066649da2fbfb5c98f225e7909824f1"
+    },
+    "notes": {
+      "frames": 240000,
+      "pcm_sha256": "274367dd2f1759e0cfbf3fa4517d28fe16168296fb73ab9e7fd41c1690166d69",
+      "project_sha256": "ec857c1da78014d554fbc80aadd7c187f958da53ddfe79b78f43834f5c153a96"
+    },
+    "expression": {
+      "frames": 192000,
+      "pcm_sha256": "159528e15ffcd35f2d8716c2431ab0366bff1a116916757b3097a94eaa589706",
+      "project_sha256": "c9e3c3cfae3066c94544bb19cd13cd1129b7973153e253a6b57af2840e02a928"
+    },
+    "practice": {
+      "frames": 519126,
+      "pcm_sha256": "b3dfe738ecb46a415a17db47711bc53d94f50491566a1918f57feb05d06ce2c5",
+      "project_sha256": "37804a3e9f0db5c4c46078c119a62c3b95cbf1afb58000a515819ac8f15ad3d8"
+    }
+  },
+  "pipewire_virtual": {
+    "cal": [
+      {
+        "attempt": 1,
+        "complete": true,
+        "error": null,
+        "frames": 72000,
+        "monitor": {
+          "peak_pipewire_errors": 0,
+          "samples": 2
+        }
+      }
+    ],
+    "calibration": {
+      "version": 1,
+      "rate": 48000,
+      "source": "0",
+      "reference_sha256": "0e9586213a08b11904dbe6b534bbb1e70cbf409bbb72adff4552f459d664a8e8",
+      "return_sha256": "901d3fc5edb514c5827bca11e1575053ebc51eb4533f849edd7d3dfe56d6da27",
+      "sent_frame": 12000,
+      "received_frame": 12649,
+      "delay_frames": 649
+    },
+    "aligned": {
+      "frames": 48000,
+      "different_frames": 0,
+      "first_difference": null,
+      "first_outside": null,
+      "peak_absolute_difference": 0.0,
+      "passed": true
+    },
+    "rec": [
+      {
+        "attempt": 1,
+        "complete": false,
+        "error": "recording interrupted, partial take saved",
+        "frames": 64000,
+        "monitor": {
+          "peak_pipewire_errors": 0,
+          "samples": 4
+        }
+      },
+      {
+        "attempt": 2,
+        "complete": true,
+        "error": null,
+        "frames": 120000,
+        "monitor": {
+          "peak_pipewire_errors": 0,
+          "samples": 3
+        }
+      }
+    ],
+    "xrun": [
+      {
+        "attempt": 1,
+        "complete": true,
+        "error": null,
+        "frames": 120000,
+        "monitor": {
+          "peak_pipewire_errors": 71,
+          "samples": 3
+        }
+      }
+    ]
+  },
+  "fixture": {
+    "unity": {
+      "same_audio": true,
+      "same_document": false,
+      "same_wav": true
+    },
+    "attenuated": {
+      "same_audio": false,
+      "same_document": false,
+      "same_wav": false
+    },
+    "normal": {
+      "same_audio": true,
+      "same_document": true,
+      "same_wav": true
+    },
+    "dry": {
+      "same_audio": false,
+      "same_document": true,
+      "same_wav": false
+    }
+  }
+}

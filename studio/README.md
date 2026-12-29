@@ -570,7 +570,7 @@ s=./target/release/smidja
 "$s" mix score.json score.wav
 ```
 
-UTF-8のscore-partwiseを読み込む。ファイルとMXL内の楽譜はそれぞれ最大8 MiB。複数パート、和音、休符、声部、タイ、移調、テンポ指定、一部の強弱とペダルを扱う。反復記号はあらかじめ展開する。小節境界での拍子変更に対応。微分音と小節の途中での拍子変更は未対応。装飾用のgrace音符は省略する。PDF・画像の認識、五線譜表示、MusicXMLへの再出力は未対応。元の譜面も保管しておく。
+UTF-8のscore-partwiseを読み込む。ファイルとMXL内の楽譜はそれぞれ最大8 MiB。複数パート、和音、休符、声部、タイ、移調、テンポ指定、一部の強弱とペダルを扱う。反復記号はあらかじめ展開する。小節境界での拍子変更に対応。微分音と小節の途中での拍子変更は未対応。装飾用のgrace音符は省略する。PNGとPDFは42節の確認画面を使う。五線譜の編集表示とMusicXMLへの再出力は未対応。元の譜面も保管しておく。
 
 ## 32　長尺のMIDI、録音、機材と配線
 
@@ -651,7 +651,7 @@ Preview/index.htmlをブラウザーで開き、受け手が聴ける内容を�
 
 動画にはFFmpegのlibx264とshowwavesが必要。48 kHzのステレオ音声を1,600フレーム単位で左右の波形にして、毎秒30コマで1280×720または720×1280に出力する。音声は32ビット浮動小数点PCM。字幕はUTF-8のSRTを独立したトラックに入れ、不要なときはファイル名を - にする。MKVでPCM再生に対応するプレイヤーを使う。画面録画と映像の配置は38節を参照。
 
-RPPはこの版が書き出す小さな構成を対象とする。48 kHz、固定テンポと拍子、各トラックで同じフォルダーのWAVを1種類使用、位置・長さ・素材オフセット・ゲイン・ミュートを扱う。RPPとWAVを一緒に渡す。パン、フェード、機材、MIDI、複雑な配線は書き出し前に音声化する。未知のフィールドを読み飛ばさず、読み込みで停止した行を表示する。一般のREAPER保存ファイルの読み込みやREAPER本体での音の一致は未検証。
+RPPはこの版が書き出す小さな構成を対象とする。48 kHz、固定テンポと拍子、各トラックで同じフォルダーのWAVを1種類使用、位置・長さ・素材オフセット・ゲイン・ミュートを扱う。RPPとWAVを一緒に渡す。パン、フェード、機材、MIDI、複雑な配線は書き出し前に音声化する。未知のフィールドを読み飛ばさず、読み込みで停止した行を表示する。REAPER 7.86での再保存と3曲の書き出しを検証した。対応範囲は46節を参照。
 
 ## 37　Disk Editorでの録音、ループと機材の交換
 
@@ -722,3 +722,82 @@ score_previewまたはscore_recipeの成功後、返されたfolderを使ってs
 ```
 
 sideはbeforeかafter。音量を比較用に調整した内蔵音源の試聴を、1回につき最長2秒のステレオWAV（48 kHz、16 bit）で返す。応答のテキストにあるnext_frameを次のstart_frameに指定し、nullで終了する。聴けるのは同じ接続で最後に作成に成功した案だけ。クライアント側の音声対応や外部への送信設定も確認する。採用は引き続き画面またはCLIで行う。
+
+## 42　PNG・PDFの譜面を小節ごとに修正して取り込む
+
+```sh
+./smidja score-scan Example/scan.png 1 Review
+./smidja score-scan Example/scan.pdf 1 Page
+```
+
+入力は最大32 MiB。PNGは1ページ、PDFは指定した1ページをPopplerのpdftocairoで画像化する。PDFには信頼できるファイルを使う。ページは1から数える。次の手順ではReviewを使う。
+
+1. Review/index.htmlを開く。文字が大きいスマホでも操作できる。ページ内に原譜が入るので、他の人に渡す際はその権利も確認する。
+2. セレクトボックスで音符を選び、＋と−で音高、開始、長さ、強さ、テンポを変更する。1拍は960ティック。音が足りなければ追加、不要なら削除。元に戻すボタンで直近の修正を取り消す。
+3. 原譜と見比べて「この小節を確認」を押し、次の小節へ進む。全小節を確認して保存する。ダウンロードしたapproved.jsonをReviewフォルダーに移す。
+4. 次のコマンドで確認済みの譜面を取り込み、Pでピアノロールを開く。
+
+```sh
+./smidja score-import Review/draft.json Review/approved.json Example/checked.json
+./Start Example/checked.json
+```
+
+TabとEnter、またはF8で巡回しF9で決定。音符選択欄のF9は次の音符へ進む。これらは確認画面だけの割り当て。Englishで英語に切り替える。ブラウザーで変更できるのは候補データで、曲ファイルはRust側で再検査して作る。
+
+水平なト音記号の五線、4/4拍子、塗りつぶした符頭を想定する。1ページ最大64小節、各小節64音。小節線と符頭を検出し、横位置で拍を推定、長さは四分音符で仮置きする。臨時記号、タイ、音価、声部を認識せず、すべての小節を要確認にする。五線や小節線そのものを取りこぼしたら対象を切り抜いて再試行する。複数パートや拍子変更のある曲には31節のMusicXMLを推奨する。
+
+## 43　ミックスの提案を聴き、採用して戻す
+
+```sh
+./smidja mix-preview Example/disk-fx.json Keys 0 96000 TestMix Example/mix-steps.json FX/*.clap
+./smidja mix-apply Example/disk-fx.json TestMix/mix.patch.json Example/new.json
+./smidja mix-revert Example/new.json TestMix/mix.patch.json Example/back.json
+```
+
+TestMixのbefore.wavとafter.wavを聴く。比較時のピーク補正は両方に同じ倍率を掛ける。例はEQのhighを−6 dB、2段目をバイパス、パンを左へ0.5動かす。Disk EditorのTracksで元の曲にmix.patch.jsonをドロップしても反映できる。Zで取消、Yで再適用、Sで別名保存。提案後に曲を編集していると適用を拒否する。
+
+対象はディスクモードの1経路。開始以上、終了未満、48 kHzで最大60秒。これは**試聴する長さ**で、設定の変更はトラック全体に効く。操作はJSON配列で1〜16件。各要素はopとvalueを持つ。levelとsendは振幅0〜4、panは−1〜1、muteとbypassはtrueかfalse。sendとbypassには1から始まるslot、controlにはslotとkeyが必要。既存センドの量だけを調整し、送信先や機材の追加は行わない。
+
+MCPでは同じ範囲を指定し、次のコマンドを標準入出力で起動する。信頼するCLAPは利用者が起動時に列挙する。mix_readで設定を読み、mix_previewのstepsで提案を作る。1接続16回まで。音声は手元の出力先に保存し、クライアントには提案の識別子とファイル名を返す。MCPからは採用も取消もできない。
+
+```sh
+./smidja mix-mcp Example/disk-fx.json Keys 0 96000 MixIdeas FX/*.clap
+```
+
+## 44　強弱を変える拡張案を試す
+
+```sh
+./smidja score-extension Example/notes.json Keys 2 2 Trial Example/accent.json
+```
+
+Trial/index.htmlで試聴し、extension.jsonで対象、recipe.jsonで個別の編集を確認する。例では四分拍の先頭にあるキー番号62以下の音だけを75%の強さにする。手動の変更だけ欲しければpatch.jsonを採用できる。繰り返し使う場合は、表示されたsha256の値を次のIDに指定する。
+
+```sh
+ID=ここに表示された64文字
+./smidja extension-enable Trial MyRules "$ID" selection.velocity
+./smidja score-extension Example/notes.json Keys 2 2 AnotherTrial MyRules "$ID"
+./smidja extension-remove MyRules "$ID"
+```
+
+MCPの起動時に `--drafts` を追加するとscore_draftで試せる。音声も許可する場合は `--audio --drafts` の順。選択内の音符だけを別プロセスに渡し、キーの範囲と開始ティックの周期・余りに合う音の強さにpercentとaddを順に適用する。権限はselection.velocityだけで、ルールも展開後の操作も各16件まで。ネイティブコードは扱わない。MCPの返答には通常のset操作も含む。拡張を外しても過去に保存した試聴と採用済みの編集は残る。
+
+## 45　PipeWireの切断時に録り直す
+
+```sh
+./smidja record-retry 入力ノード名 Takes 1440000 3
+```
+
+この例は30秒分を最大3回試す。1回の長さは最長15分、最大5回。タイムアウトまたは切断時に同じ入力を開き直し、毎回先頭から録る。take-01などの部分テイクはそのまま残し、後のテイクとは連結しない。安定したノード名を推奨する。機器が戻る前に試行回数を使い切ることがある。
+
+attempt-01.jsonなどのcompleteは要求フレームの受信完了を表す。録音中にpw-topとstdbufが使える場合、録音ノードのERR欄を定期的に読み、最大値をpeak_pipewire_errorsに残す。観測なしはnull。ERRは機器単体の音飛び回数や欠落フレーム数を表さない。receipt.jsonのinput_stallsと一緒に確認する。位置補正は29節を参照。
+
+## 46　REAPERとの受け渡しと別CPUでの比較
+
+REAPER 7.86 Linux版で再保存すると追加される表示情報、既定のマスター、空のテンポ・再生速度エンベロープなどを読み分ける。テンポ点、マスターゲイン変更、アイテムのミュート、非等速再生、反転、未知のFXは取り込まない。対応外の構成はステレオにまとめたWAVで渡す。詳しい試験は研究ノート6節を参照。
+
+```sh
+./smidja session-disk Example/reference.json Example/tempo.musicxml
+./smidja mix-proof Example/reference.json Measured.json Example/tempo.proof.json
+```
+
+基準は外部機材を使わない5秒の曲。same_projectとsame_audioを別々に見る。別のCPUでの比較に持ち出せるのは素材と設定で、ネイティブのCLAPは対象CPU用のものが必要になる。
