@@ -32,6 +32,7 @@ struct View {
     count: bool,
     recording: bool,
     mic_level: microphone::Level,
+    inputs: microphone::Levels,
     screen: bool,
     help: bool,
     taps: Vec<Arc<std::sync::atomic::AtomicU32>>,
@@ -126,6 +127,7 @@ impl View {
             count: old.is_some_and(|v| v.count),
             recording: false,
             mic_level: Default::default(),
+            inputs: Default::default(),
             screen: false,
             help: false,
             taps: mixer.taps.clone(),
@@ -307,7 +309,7 @@ fn shortcuts(to: &mut Sheet) {
         SOFT,
         Side::Right,
     );
-    to.text("Ctrl+G  Go to track    /    Ctrl+Home or End  First or last    /    Ctrl+Page Up or Down  Move 6 rows", at(25., 663.), UNIT, SOFT, Side::Left);
+    to.text("Ctrl+G  Go to track    /    Ctrl+Home or End  First or last    /    Ctrl+Page Up or Down  Move 6 rows    /    Ctrl+1-8  Pin input", at(25., 663.), UNIT, SOFT, Side::Left);
     for (i, (title, bindings)) in [
         (
             "Select and edit",
@@ -398,24 +400,28 @@ impl Piece for View {
             if self.screen { ALARM } else { SOFT },
             Side::Left,
         );
-        for (i, label, x) in [
-            (0, "Tracks  T", 145.),
-            (4, "Piano  P", 245.),
-            (3, "FX  F4", 339.),
-        ] {
-            let active = self.panel.view == i;
-            to.text(
-                label,
-                at(x, 35.),
-                NAME,
-                if active { INK } else { SOFT },
-                Side::Left,
-            );
-            if active {
-                to.line(at(x, 42.), at(x + 54., 42.), 2., INK);
+        if self.recording {
+            microphone::draw_inputs(to, &self.inputs);
+        } else {
+            for (i, label, x) in [
+                (0, "Tracks  T", 145.),
+                (4, "Piano  P", 245.),
+                (3, "FX  F4", 339.),
+            ] {
+                let active = self.panel.view == i;
+                to.text(
+                    label,
+                    at(x, 35.),
+                    NAME,
+                    if active { INK } else { SOFT },
+                    Side::Left,
+                );
+                if active {
+                    to.line(at(x, 42.), at(x + 54., 42.), 2., INK);
+                }
             }
+            to.text(&clock(self.len), at(445., 35.), NAME, INK, Side::Left);
         }
-        to.text(&clock(self.len), at(445., 35.), NAME, INK, Side::Left);
         for (label, x, active) in [
             ("Click  K", 428., self.click),
             ("Count  C", 507., self.count),
@@ -636,7 +642,7 @@ impl Piece for View {
             to.text("Markers", at(24., 590.), UNIT, SOFT, Side::Left);
             to.text("Regions", at(24., 610.), UNIT, INK, Side::Left);
         } else {
-            to.text("A Insert WAV    Q Select    X Split    D Copy    U Mute clip    V Reverse    M Mute    Ctrl+J Solo    Ctrl+R Arm    Shift+R Punch",at(24.,599.),UNIT,SOFT,Side::Left);
+            to.text("A Insert WAV    Q Select    X Split    D Copy    M Mute    Ctrl+J Solo    Ctrl+R Arm    Ctrl+1-8 Input    Shift+R Punch",at(24.,599.),UNIT,SOFT,Side::Left);
         }
         to.line(at(0., 618.), at(W as f32, 618.), 1., HINT);
         to.text(
@@ -849,7 +855,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut dirty = m.document()? != saved;
     let mixer = Mixer::open(path, &m, true, plugins)?;
     let mut v = View::load(&m, path, &mixer, None, plugins)?;
-    v.prepare_page(path)?;
+    let page = v.start_page(path)?;
     let mut jump = navigation::Jump::default();
     let mut waveforms = waves::Loader::default();
     if !recovery.notice().is_empty() {
@@ -884,14 +890,19 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
     let mut drag: Option<usize> = None;
     let mut comp_target: Option<String> = None;
     player.cue.grid = m.grid;
+    v.peaks = page
+        .join()
+        .map_err(|_| anyhow::anyhow!("waveform worker failed"))??;
+    let mut wake = None;
     loop {
         let auto_stop = take.as_mut().is_some_and(|t| t.poll(&v, &mut player));
         player.pump()?;
         let auto_stop = auto_stop || mic.as_mut().is_some_and(|m| m.poll(&player));
         if let Some(rec) = &mic
-            && v.mic_level != rec.level
+            && (v.mic_level != rec.level || v.inputs != rec.inputs)
         {
             v.mic_level = rec.level;
+            v.inputs = rec.inputs;
             repaint = true;
         }
         if take.is_some() || mic.is_some() {
@@ -968,6 +979,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
         for e in (auto_stop || (writing.is_some() && !player.playing))
             .then_some(Event::Quit { timestamp: 0 })
             .into_iter()
+            .chain(wake.take())
             .chain(events.poll_iter())
         {
             if invalidates_view(&e) {
@@ -1206,30 +1218,31 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                 {
                     use monitor::Control;
                     match control {
-                        Control::Arm(i) => {
-                            if let Some(j) = v.monitor.arm.iter().position(|&r| r == i) {
-                                v.monitor.arm.remove(j);
-                                v.notice = if v.monitor.arm.is_empty() {
-                                    "Mic to new tracks".into()
-                                } else {
-                                    format!("{} inputs / check R numbers", v.monitor.arm.len())
-                                };
+                        Control::Arm(i) if v.monitor.arm.contains(&i) => {
+                            v.monitor.disarm(i);
+                            v.notice = if v.monitor.arm.is_empty() {
+                                "Mic to new tracks".into()
                             } else {
-                                ensure!(
-                                    v.monitor.arm.len() < partial::MAX_INPUTS,
-                                    "Up to 8 inputs"
-                                );
-                                let count = m.nodes[i].take_capacity(path)?;
-                                v.monitor.arm.push(i);
-                                v.notice = format!(
-                                    "Input {} to {} / {count} lanes",
-                                    v.monitor.arm.len(),
-                                    i + 1
-                                );
-                            }
+                                format!("{} inputs / check R numbers", v.monitor.arm.len())
+                            };
+                        }
+                        Control::Arm(i) | Control::Pin(i, _) => {
+                            let count = m.nodes[i].take_capacity(path)?;
+                            let pin = if let Control::Pin(_, ch) = control {
+                                Some(ch)
+                            } else {
+                                None
+                            };
+                            let channel = v.monitor.assign(i, pin)?;
+                            v.notice = format!(
+                                "{} {} to {} / {count} lanes",
+                                if pin.is_some() { "Pinned" } else { "Input" },
+                                channel + 1,
+                                i + 1
+                            );
                         }
                         Control::ClearArm => {
-                            v.monitor.arm.clear();
+                            v.monitor.clear_arms();
                             v.notice = "Mic to new tracks".into();
                         }
                         Control::Solo(_) | Control::ClearSolo => {
@@ -1257,7 +1270,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             v.monitor.solo = solo;
                         }
                     }
-                    if let Control::Solo(i) | Control::Arm(i) = control {
+                    if let Control::Solo(i) | Control::Arm(i) | Control::Pin(i, _) = control {
                         v.timeline.selected = Some((i, 0));
                         v.selection.clear();
                         v.insert_here = None;
@@ -1519,7 +1532,7 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
                             &sdl,
                             path,
                             &m,
-                            &v.monitor.arm,
+                            &v.monitor.routes(),
                             &mut player,
                             shift.then_some(v.marks),
                         )?);
@@ -2337,6 +2350,23 @@ pub fn run(path: &Path, base: Mix, plugins: &[&str]) -> Result<()> {
             }
             repaint = true;
         }
-        thread::sleep(Duration::from_millis(if take.is_some() { 2 } else { 8 }));
+        // SDL wakes immediately on input. Never sleep through queue priming,
+        // previews, waveform completion or any live transport work.
+        if !repaint
+            && !player.playing
+            && player.preview.is_none()
+            && player.pending.is_none()
+            && !v.screen
+            && !waveforms.busy()
+            && take.is_none()
+            && mic.is_none()
+            && writing.is_none()
+            && drag.is_none()
+            && (player.next == player.horizon() || player.buffered() >= player.chunk() * 3)
+        {
+            wake = events.wait_event_timeout(200);
+        } else {
+            thread::sleep(Duration::from_millis(if take.is_some() { 2 } else { 8 }));
+        }
     }
 }

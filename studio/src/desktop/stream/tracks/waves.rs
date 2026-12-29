@@ -49,14 +49,28 @@ impl View {
         assets
     }
 
-    // The initial frame and offline snapshots include all visible waveforms.
+    // Only immutable asset IDs cross into the worker. SDL stays on the main thread.
+    pub(super) fn start_page(&self, path: &Path) -> Result<thread::JoinHandle<Result<Peaks>>> {
+        let assets = self.visible_assets();
+        let path = path.to_owned();
+        Ok(thread::Builder::new()
+            .name("smidja-first-page".into())
+            .spawn(move || load_page(&path, assets))?)
+    }
     pub(super) fn prepare_page(&mut self, path: &Path) -> Result<()> {
-        for asset in self.visible_assets() {
-            let peak = crate::mix::multitrack::overview(path, asset, transport::BINS, || false)?;
-            self.peaks.insert(asset, Arc::new(peak));
-        }
+        self.peaks = load_page(path, self.visible_assets())?;
         Ok(())
     }
+}
+
+fn load_page(path: &Path, assets: BTreeSet<Asset>) -> Result<Peaks> {
+    assets
+        .into_iter()
+        .map(|asset| {
+            let peak = crate::mix::multitrack::overview(path, asset, transport::BINS, || false)?;
+            Ok((asset, Arc::new(peak)))
+        })
+        .collect()
 }
 
 struct Task {
@@ -71,6 +85,9 @@ pub(super) struct Loader {
 }
 
 impl Loader {
+    pub(super) fn busy(&self) -> bool {
+        self.task.is_some()
+    }
     pub(super) fn update(&mut self, view: &mut View, path: &Path, refresh: bool) -> Result<bool> {
         let done = self.task.as_ref().is_some_and(|t| t.worker.is_finished());
         if !refresh && !done {
@@ -172,5 +189,31 @@ fn scrolling_replaces_only_the_visible_waveforms() -> Result<()> {
             (i + 1) as f32 / 32.
         );
     }
+    Ok(())
+}
+
+#[test]
+fn first_page_matches_snapshot_across_disk_blocks() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("mix.json");
+    let mut mix = Mix::empty();
+    mix.enable_disk();
+    let mut frames = vec![[0.; 2]; 33_001];
+    frames[16_383][1] = -0.75;
+    frames[16_384][0] = 0.5;
+    frames[33_000][0] = 0.25;
+    mix.add_audio(&path, "row", &frames, 0)?;
+    let mixer = Mixer::open(&path, &mix, true, &[])?;
+    let mut view = View::load(&mix, &path, &mixer, None, &[])?;
+    let page = view.start_page(&path)?.join().unwrap()?;
+    view.prepare_page(&path)?;
+    assert_eq!(page, view.peaks);
+    let asset = view.bases[0].unwrap();
+    let (step, peaks) = crate::mix::multitrack::overview(&path, asset, 7, || false)?;
+    let expected: Vec<_> = frames
+        .chunks(step)
+        .map(|chunk| chunk.iter().flatten().fold(0f32, |v, x| v.max(x.abs())))
+        .collect();
+    assert_eq!(peaks, expected);
     Ok(())
 }

@@ -6,19 +6,75 @@ use super::*;
 pub(super) struct Monitor {
     pub solo: Vec<usize>,
     pub arm: Vec<usize>,
+    // Explicit inputs stay put when an earlier row is disarmed.
+    pins: std::collections::BTreeMap<usize, usize>,
 }
 
 pub(super) enum Control {
     Solo(usize),
     Arm(usize),
+    Pin(usize, usize),
     ClearSolo,
     ClearArm,
+}
+
+impl Monitor {
+    /// (row, physical input), both zero-based, in take order.
+    pub(super) fn routes(&self) -> Vec<(usize, usize)> {
+        let mut free = (0..partial::MAX_INPUTS).filter(|ch| !self.pins.values().any(|n| n == ch));
+        self.arm
+            .iter()
+            .map(|&row| {
+                let channel = self
+                    .pins
+                    .get(&row)
+                    .copied()
+                    .unwrap_or_else(|| free.next().unwrap());
+                (row, channel)
+            })
+            .collect()
+    }
+
+    pub(super) fn assign(&mut self, row: usize, pin: Option<usize>) -> Result<usize> {
+        if let Some(ch) = pin {
+            ensure!(ch < partial::MAX_INPUTS, "Invalid input");
+            ensure!(
+                !self
+                    .pins
+                    .iter()
+                    .any(|(&other, &used)| other != row && used == ch),
+                "Input {} already pinned",
+                ch + 1
+            );
+        }
+        if !self.arm.contains(&row) {
+            ensure!(self.arm.len() < partial::MAX_INPUTS, "Up to 8 inputs");
+            self.arm.push(row);
+        }
+        if let Some(ch) = pin {
+            self.pins.insert(row, ch);
+        }
+        Ok(self
+            .routes()
+            .into_iter()
+            .find(|&(r, _)| r == row)
+            .unwrap()
+            .1)
+    }
+    pub(super) fn disarm(&mut self, row: usize) {
+        self.arm.retain(|&r| r != row);
+        self.pins.remove(&row);
+    }
+    pub(super) fn clear_arms(&mut self) {
+        self.arm.clear();
+        self.pins.clear();
+    }
 }
 
 impl View {
     pub(super) fn targets(&self, mix: &Mix) -> Monitor {
         let resolve = |i: usize| mix.nodes.iter().position(|n| n.id == self.labels[i].0);
-        Monitor {
+        let mut monitor = Monitor {
             solo: self
                 .monitor
                 .solo
@@ -26,20 +82,23 @@ impl View {
                 .copied()
                 .filter_map(resolve)
                 .collect(),
-            arm: self
-                .monitor
-                .arm
-                .iter()
-                .copied()
-                .filter_map(resolve)
-                .filter(|&i| {
-                    let n = &mix.nodes[i];
-                    n.asset().is_ok()
-                        && n.arrangement.frozen.is_none()
-                        && n.arrangement.follow.is_none()
-                })
-                .collect(),
+            ..Default::default()
+        };
+        for &row in &self.monitor.arm {
+            if let Some(i) = resolve(row) {
+                let n = &mix.nodes[i];
+                if n.asset().is_ok()
+                    && n.arrangement.frozen.is_none()
+                    && n.arrangement.follow.is_none()
+                {
+                    monitor.arm.push(i);
+                    if let Some(&input) = self.monitor.pins.get(&row) {
+                        monitor.pins.insert(i, input);
+                    }
+                }
+            }
         }
+        monitor
     }
 
     pub(super) fn control(&self, e: &Event) -> Option<Control> {
@@ -56,6 +115,19 @@ impl View {
                 }
                 let selected = self.timeline.selected.map(|(i, _)| i);
                 let clear = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+                let digits = [
+                    Keycode::Num1,
+                    Keycode::Num2,
+                    Keycode::Num3,
+                    Keycode::Num4,
+                    Keycode::Num5,
+                    Keycode::Num6,
+                    Keycode::Num7,
+                    Keycode::Num8,
+                ];
+                if let Some(ch) = digits.iter().position(|&k| k == key) {
+                    return Some(Control::Pin(selected?, ch));
+                }
                 match key {
                     Keycode::J if clear => Some(Control::ClearSolo),
                     Keycode::J => Some(Control::Solo(
@@ -105,7 +177,15 @@ impl View {
     }
 
     pub(super) fn draw_targets(&self, to: &mut Sheet, i: usize, y: f32) {
-        let channel = self.monitor.arm.iter().position(|&r| r == i);
+        let channel = self
+            .monitor
+            .routes()
+            .into_iter()
+            .find(|&(r, _)| r == i)
+            .map(|(_, ch)| ch);
+        if self.monitor.pins.contains_key(&i) {
+            to.line(at(123., y + 39.), at(147., y + 39.), 2., ALARM);
+        }
         let name = channel.map_or_else(|| "R".to_string(), |c| format!("R{}", c + 1));
         for (x, key, on) in [
             (110., "S", self.monitor.solo.contains(&i)),
@@ -160,6 +240,28 @@ pub(super) fn build(
 mod tests {
     use super::*;
 
+    #[test]
+    fn explicit_inputs_survive_removal_and_never_share_a_channel() -> Result<()> {
+        let mut m = Monitor::default();
+        m.assign(1, None)?;
+        m.assign(2, None)?;
+        m.assign(3, Some(0))?;
+        m.assign(4, Some(7))?;
+        assert_eq!(m.routes(), [(1, 1), (2, 2), (3, 0), (4, 7)]);
+        assert!(m.assign(5, Some(7)).is_err());
+        assert!(m.assign(5, Some(8)).is_err());
+        m.disarm(1);
+        assert_eq!(m.routes(), [(2, 1), (3, 0), (4, 7)]);
+        m.disarm(3);
+        assert_eq!(m.routes(), [(2, 0), (4, 7)]);
+        for i in 10..16 {
+            m.assign(i, None)?;
+        }
+        assert!(m.assign(16, None).is_err());
+        m.clear_arms();
+        assert_eq!(m.assign(3, None)?, 0);
+        Ok(())
+    }
     #[test]
     fn solo_taps_tracks_and_buses_after_level_without_touching_exports() -> Result<()> {
         let d = tempfile::tempdir()?;

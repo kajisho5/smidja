@@ -256,8 +256,19 @@ impl Drop for Editor {
 }
 
 fn open(exe: &Path, case: &Scenario) -> Result<(Editor, f64)> {
+    open_editor(exe, case, false)
+}
+
+fn open_editor(exe: &Path, case: &Scenario, capture: bool) -> Result<(Editor, f64)> {
     let start = Instant::now();
     let mut command = Command::new(exe);
+    if capture {
+        command
+            .env("SDL_AUDIODRIVER", "disk")
+            .env("SDL_DISKAUDIOFILEIN", "in.f32")
+            .env("SDL_DISKAUDIOFILE", "monitor.f32")
+            .env("SDL_DISKAUDIODELAY", "10");
+    }
     if case.soak.is_some() {
         command
             .env("SDL_AUDIODRIVER", "disk")
@@ -357,7 +368,13 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
     );
     let original = fs::read(PROJECT)?;
     let before: serde_json::Value = serde_json::from_slice(&original)?;
-    let (editor, _) = open(exe, case)?;
+    // Different samples on each of eight simulated inputs. Only inputs 8 and 2
+    // should be stored. Unselected ones must not leak into the mono takes.
+    let frame: Vec<_> = (1..=8)
+        .flat_map(|i| (i as f32 / 16.).to_ne_bytes())
+        .collect();
+    fs::write("in.f32", frame.repeat(5 * RATE as usize))?;
+    let (editor, _) = open_editor(exe, case, true)?;
     tool(
         "xdotool",
         &[
@@ -368,11 +385,12 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
             "4",
             "Return",
             "ctrl+r",
+            "ctrl+8",
             "ctrl+j",
             "ctrl+g",
             "7",
             "Return",
-            "ctrl+r",
+            "ctrl+2",
             "ctrl+j",
             "ctrl+shift+j",
             "ctrl+End",
@@ -391,7 +409,7 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
                 .all(|(i, row)| i == 3 || i == 6 || row == &before["nodes"][i]),
         "armed recording changed other tracks"
     );
-    for i in [3, 6] {
+    for (i, ch) in [(3, 8), (6, 2)] {
         let lanes = rows[i]["arrangement"]["lanes"]
             .as_array()
             .context("no recorded lanes")?;
@@ -403,6 +421,19 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
                 && rows[i]["arrangement"]["clips"][0] == lanes[1]["clips"][0],
             "missing recorded comp or backup"
         );
+        let clip = &lanes[1]["clips"][0];
+        let hash = clip["asset"]["sha256"]
+            .as_str()
+            .context("missing recording hash")?;
+        let mut wav = hound::WavReader::open(format!("asset-{hash}.wav"))?;
+        ensure!(
+            wav.spec().channels == 2 && Some(wav.duration() as u64) == clip["frames"].as_u64(),
+            "unexpected recording format or length"
+        );
+        let expected = ch as f32 / 16.;
+        for v in wav.samples::<f32>() {
+            ensure!(v? == expected, "recorded wrong input on track {}", i + 1);
+        }
     }
     ensure!(
         rows[3]["arrangement"]["clips"][0]["frames"]
@@ -413,7 +444,9 @@ fn check_armed_recording(exe: &Path, case: &Scenario) -> Result<()> {
         fs::read(PROJECT)? == original,
         "recording changed original session"
     );
-    println!("Verified virtual recording on armed tracks 4 and 7, undo, redo and save");
+    println!(
+        "Verified virtual recording from inputs 8 and 2 on armed tracks 4 and 7, undo, redo and save"
+    );
     Ok(())
 }
 

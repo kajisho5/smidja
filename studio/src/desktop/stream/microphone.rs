@@ -10,8 +10,15 @@ use anyhow::Context;
 use partial::{PACKET, Packet};
 use sdl2::audio::{AudioCallback, AudioDevice};
 use std::time::Instant;
+#[derive(Default)]
+struct ChannelMeters {
+    meters: [Meter; partial::MAX_INPUTS],
+    peaks: [f32; partial::MAX_INPUTS],
+}
 struct Input {
     channels: usize,
+    selected: Vec<usize>,
+    inputs: ChannelMeters,
     send: SyncSender<Packet>,
     phones: Option<headphones::Return>,
     frames: usize,
@@ -29,13 +36,17 @@ impl AudioCallback for Input {
             self.lost = true;
             return;
         }
-        let packet = PACKET / width * width;
+        let outputs = self.selected.len();
+        let packet = PACKET / outputs * width;
         if let Some(r) = &mut self.phones {
             // Monitor a mono fold-down, keeping the original channels for disk.
             for samples in data.chunks(packet) {
                 let mut mono = [0.; PACKET];
                 for (dst, frame) in mono.iter_mut().zip(samples.chunks_exact(width)) {
-                    *dst = frame.iter().sum::<f32>() / width as f32;
+                    *dst = self.selected.iter().map(|&ch| frame[ch]).sum::<f32>() / outputs as f32;
+                    if !dst.is_finite() {
+                        *dst = 0.;
+                    }
                 }
                 r.monitor(&mono[..samples.len() / width]);
             }
@@ -49,15 +60,27 @@ impl AudioCallback for Input {
                 break;
             }
             let mut buf = [0.; PACKET];
-            buf[..samples.len()].copy_from_slice(samples);
-            if !samples.iter().all(|v| v.is_finite())
-                || self.send.try_send((buf, samples.len())).is_err()
+            let n = samples.len() / width * outputs;
+            for (frame, dest) in samples
+                .chunks_exact(width)
+                .zip(buf[..n].chunks_exact_mut(outputs))
             {
+                for (&ch, v) in self.selected.iter().zip(dest) {
+                    *v = frame[ch];
+                }
+            }
+            if !buf[..n].iter().all(|v| v.is_finite()) || self.send.try_send((buf, n)).is_err() {
                 self.lost = true;
                 break;
             }
-            for frame in samples.chunks_exact(width) {
-                let peak = frame.iter().fold(0f32, |peak, s| peak.max(s.abs()));
+            for frame in buf[..n].chunks_exact(outputs) {
+                let mut peak = 0f32;
+                for (&ch, value) in self.selected.iter().zip(frame) {
+                    let v = value.abs();
+                    peak = peak.max(v);
+                    self.inputs.meters[ch].observe(v);
+                    self.inputs.peaks[ch] = self.inputs.peaks[ch].max(v);
+                }
                 self.meter.observe(peak);
                 self.pending_peak = self.pending_peak.max(peak);
             }
@@ -176,6 +199,45 @@ impl Level {
         to.text(&format!("{db} dBFS"), at(799., 38.), UNIT, INK, Side::Right);
     }
 }
+pub(super) type Levels = [Option<Level>; partial::MAX_INPUTS];
+
+pub(super) fn draw_inputs(to: &mut Sheet, inputs: &Levels) {
+    for (index, level) in inputs.iter().enumerate() {
+        let Some(level) = level else { continue };
+        let x = 141. + index as f32 * 51.;
+        let color = if level.clipped || level.stalled {
+            ALARM
+        } else if level.quiet {
+            SOFT
+        } else {
+            INK
+        };
+        let value = if level.stalled {
+            "--".into()
+        } else if level.clipped {
+            "!".into()
+        } else {
+            level
+                .db
+                .filter(|v| *v >= -80)
+                .map_or_else(|| "—".into(), |v| v.to_string())
+        };
+        to.text(
+            &format!("R{}", index + 1),
+            at(x, 29.),
+            UNIT,
+            color,
+            Side::Left,
+        );
+        to.text(&value, at(x + 43., 29.), UNIT, color, Side::Right);
+        to.line(at(x, 39.), at(x + 43., 39.), 4., HINT);
+        let span = (level.db.unwrap_or(-60) + 60).clamp(0, 60) as f32 * 43. / 60.;
+        if span > 0. {
+            to.line(at(x, 39.), at(x + span, 39.), 4., color);
+        }
+    }
+}
+
 pub(super) struct Mic {
     device: AudioDevice<Input>,
     writer: thread::JoinHandle<Result<Takes>>,
@@ -187,6 +249,7 @@ pub(super) struct Mic {
     refills: usize,
     progress: (usize, Instant),
     pub level: Level,
+    pub inputs: Levels,
     updated: Instant,
     lost: bool,
 }
@@ -195,7 +258,7 @@ impl Mic {
         sdl: &sdl2::Sdl,
         path: &Path,
         mix: &Mix,
-        armed: &[usize],
+        routes: &[(usize, usize)],
         p: &mut Stream,
         punch: Option<Cycle>,
     ) -> Result<Self> {
@@ -213,8 +276,22 @@ impl Mic {
         } else {
             start
         };
-        let channels = armed.len().max(1);
-        ensure!(channels <= partial::MAX_INPUTS, "Too many inputs");
+        let (armed, mut selected): (Vec<_>, Vec<_>) = routes.iter().copied().unzip();
+        if selected.is_empty() {
+            selected.push(0);
+        }
+        for (index, &ch) in selected.iter().enumerate() {
+            ensure!(
+                ch < partial::MAX_INPUTS && !selected[..index].contains(&ch),
+                "Invalid input assignment"
+            );
+        }
+        let channels = selected.iter().max().unwrap() + 1;
+        let outputs = selected.len();
+        let mut inputs = Levels::default();
+        for &ch in &selected {
+            inputs[ch] = Some(Level::default());
+        }
         let mut capacity = if armed.is_empty() {
             crate::mix::MAX_NODES - mix.nodes.len()
         } else {
@@ -249,6 +326,8 @@ impl Mic {
                 },
                 move |_| Input {
                     channels,
+                    selected,
+                    inputs: Default::default(),
                     send,
                     phones,
                     frames: 0,
@@ -265,7 +344,7 @@ impl Mic {
             "Need {channels} inputs at 48 kHz"
         );
         device.lock().skip = latency::offset(&audio, device.spec().samples)?;
-        let writer = writer(path, rx, channels)?;
+        let writer = writer(path, rx, outputs)?;
         p.activate();
         p.end = punch.map_or(LIMIT, |c| c.last);
         p.seek(playback)?;
@@ -278,7 +357,8 @@ impl Mic {
             start,
             span,
             punch: punch.is_some(),
-            armed: armed.to_vec(),
+            armed,
+            inputs,
             active: false,
             refills: p.refills,
             progress: (0, Instant::now()),
@@ -305,6 +385,12 @@ impl Mic {
                 input.meter,
                 self.active && self.progress.1.elapsed() > Duration::from_millis(300),
             );
+            for (ch, level) in self.inputs.iter_mut().enumerate() {
+                if let Some(meter) = level {
+                    let peak = std::mem::take(&mut input.inputs.peaks[ch]);
+                    *meter = Level::new(peak, input.inputs.meters[ch], self.level.stalled);
+                }
+            }
             self.updated = Instant::now();
         }
         self.lost = input.lost
@@ -403,6 +489,8 @@ mod tests {
             let handle = writer(&path, rx, channels)?;
             let mut input = Input {
                 channels,
+                selected: (0..channels).collect(),
+                inputs: Default::default(),
                 send: tx,
                 phones: None,
                 frames: 0,
@@ -438,10 +526,58 @@ mod tests {
     }
 
     #[test]
+    fn sparse_recording_uses_only_selected_channels_for_audio_and_meters() {
+        let (send, rx) = mpsc::sync_channel(8);
+        let mut input = Input {
+            channels: 8,
+            selected: vec![7, 1, 4],
+            inputs: Default::default(),
+            send,
+            phones: None,
+            frames: 0,
+            skip: 1,
+            limit: 399,
+            lost: false,
+            meter: Meter::default(),
+            pending_peak: 0.,
+        };
+        let mut pcm = vec![1.; 8];
+        for i in 0..512 {
+            pcm.extend_from_slice(&[
+                f32::NAN,
+                -0.25,
+                5.,
+                2.,
+                0.,
+                0.,
+                0.,
+                if i == 382 { 1. } else { 0.125 },
+            ]);
+        }
+        input.callback(&mut pcm);
+        assert_eq!(input.frames, 399);
+        assert!(!input.lost);
+        assert_eq!(input.inputs.peaks, [0., 0.25, 0., 0., 0., 0., 0., 1.]);
+        assert_eq!(input.inputs.meters[7].full_scale, 1);
+        assert_eq!(input.inputs.meters[1].full_scale, 0);
+        assert_eq!(input.inputs.meters[4].quiet, 399);
+        assert_eq!(input.meter.full_scale, 1);
+        let mut recorded = vec![];
+        for (buf, n) in rx.try_iter() {
+            recorded.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(recorded.len(), 399 * 3);
+        for (i, frame) in recorded.as_chunks::<3>().0.iter().enumerate() {
+            assert_eq!(*frame, [if i == 382 { 1. } else { 0.125 }, -0.25, 0.]);
+        }
+    }
+    #[test]
     fn an_invalid_channel_stops_the_whole_packet() {
         let (send, rx) = mpsc::sync_channel(4);
         let mut input = Input {
             channels: 2,
+            selected: (0..2).collect(),
+            inputs: Default::default(),
             send,
             phones: None,
             frames: 0,
@@ -464,6 +600,8 @@ mod tests {
         let (send, rx) = mpsc::sync_channel(1);
         let mut input = Input {
             channels: 1,
+            selected: (0..1).collect(),
+            inputs: Default::default(),
             send,
             phones: None,
             skip: 3,
@@ -489,6 +627,8 @@ mod tests {
         let (send, _rx) = mpsc::sync_channel(2);
         let mut input = Input {
             channels: 1,
+            selected: (0..1).collect(),
+            inputs: Default::default(),
             send,
             phones: None,
             frames: 0,

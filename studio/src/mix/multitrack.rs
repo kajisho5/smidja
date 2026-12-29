@@ -263,9 +263,15 @@ pub fn overview(
         ensure!(!cancelled(), "waveform cancelled");
         let chunk = &mut buf[..BLOCK.min(input.len() - at)];
         input.read_into(at, chunk)?;
-        for (i, pair) in chunk.iter().enumerate() {
-            let v = &mut peaks[(at + i) / step];
-            *v = v.max(pair[0].abs()).max(pair[1].abs());
+        // Reduce whole bin fragments. A bin can straddle a disk block boundary.
+        let mut offset = 0;
+        while offset < chunk.len() {
+            let index = (at + offset) / step;
+            let end = ((index + 1) * step - at).min(chunk.len());
+            peaks[index] = chunk[offset..end]
+                .iter()
+                .fold(peaks[index], |peak, [l, r]| peak.max(l.abs()).max(r.abs()));
+            offset = end;
         }
     }
     Ok((step, peaks))
